@@ -98,15 +98,40 @@ export function isCleanProductionHost(): boolean {
 }
 
 export async function isProductionInstallerPending(): Promise<boolean> {
+  if (!isCleanProductionHost()) {
+    return false;
+  }
   try {
+    // Si l'installation a déjà été explicitement finalisée et verrouillée, ne jamais rouvrir l'assistant
+    const compRows = await db
+      .select({ ws: companySettings.workspaceModulesConfig })
+      .from(companySettings)
+      .limit(1);
+    if ((compRows[0]?.ws as any)?._installation?.completed === true) {
+      return false;
+    }
+
     const existingLangs = await db.select({ id: languages.id }).from(languages).limit(1);
     if (existingLangs.length === 0) {
-      return isCleanProductionHost();
+      return true;
     }
-    const existingEmps = await db.select({ id: employees.id }).from(employees).limit(1);
-    return existingEmps.length === 0 && isCleanProductionHost();
+
+    // Vérifie qu'au moins un Super Administrateur actif dispose d'un mot de passe haché pour la connexion autonome
+    const empRows = await db
+      .select({
+        id: employees.id,
+        isSuperAdmin: employees.isSuperAdmin,
+        isActive: employees.isActive,
+        passwordHash: employees.passwordHash,
+      })
+      .from(employees);
+    const hasConfiguredSuperAdmin = empRows.some(
+      (e) => e.isSuperAdmin && e.isActive && Boolean(e.passwordHash && e.passwordHash.length > 0)
+    );
+    return !hasConfiguredSuperAdmin;
   } catch {
-    return false;
+    // En mode production (Clever Cloud), si la table languages n'existe pas encore, l'installation est bien requise
+    return true;
   }
 }
 

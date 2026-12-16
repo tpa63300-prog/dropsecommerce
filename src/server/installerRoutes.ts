@@ -103,7 +103,7 @@ export function createPublicPlatformRouter() {
       let dbError: string | null = null;
       try {
         const resTables = await db.execute(
-          sql`SELECT COUNT(*)::int AS c FROM information_schema.tables WHERE table_schema = 'public'`
+          sql`SELECT COUNT(*)::int AS c FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`
         );
         dbConnected = true;
         tableCount = Number((resTables.rows?.[0] as any)?.c || 0);
@@ -111,7 +111,11 @@ export function createPublicPlatformRouter() {
         dbError = e?.message || 'Connexion PostgreSQL impossible';
       }
 
-      const needsInstall = dbConnected ? await isProductionInstallerPending() : false;
+      const needsInstall = dbConnected
+        ? tableCount < 50 && isCleanProductionHost()
+          ? true
+          : await isProductionInstallerPending()
+        : isCleanProductionHost();
       let installedAt: string | null = null;
       if (dbConnected && !needsInstall) {
         try {
