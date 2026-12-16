@@ -7,7 +7,6 @@ import zlib from 'zlib';
 import dns from 'dns/promises';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { eq, desc, asc, lt } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
@@ -165,6 +164,15 @@ import {
   sanitizeCustomerRow,
   sanitizeEmployeeRow,
 } from './src/server/passwordUtils.ts';
+import { createPublicPlatformRouter } from './src/server/installerRoutes.ts';
+import {
+  getPublicS3Status,
+  testS3StorageConnection,
+  parseValidatedImageDataUrl,
+  uploadImageBuffer,
+  offloadDataUrlToS3IfConfigured,
+  readS3ObjectForProxy,
+} from './src/server/s3Storage.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOADS_DIR = path.resolve(__dirname, 'uploads');
@@ -348,14 +356,67 @@ async function startServer() {
     express.static(UPLOADS_DIR, { maxAge: '1d' })
   );
 
-  // Health route (no DB probe on startup)
-  app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'logiciel-ecommerce-dropshipping' });
+  // Routes publiques d'installation production, healthcheck & authentification admin native
+  app.use('/api', createPublicPlatformRouter());
+
+  // Proxy média S3 / Cellar (fallback sécurisé si le bucket n'est pas en lecture publique directe)
+  app.get('/api/media/s3/*', async (req, res) => {
+    try {
+      const key = String((req.params as any)[0] || '');
+      const obj = await readS3ObjectForProxy(key);
+      if (!obj) {
+        return res.status(404).end();
+      }
+      res.setHeader('Content-Type', obj.contentType);
+      res.setHeader('Cache-Control', obj.cacheControl);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(obj.body);
+    } catch {
+      return res.status(404).end();
+    }
   });
 
   // Protected API router
   const api = express.Router();
   api.use(requireAuth);
+
+  // Stockage photos Cellar S3 / Cloudflare R2 (statut, test live & upload direct)
+  api.get('/storage/status', (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'settings', 'read')) return;
+    res.json(getPublicS3Status());
+  });
+
+  api.post('/storage/test', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    try {
+      const result = await testS3StorageConnection();
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({
+        ok: false,
+        message: err?.message || 'Échec de connexion au stockage S3 Cellar.',
+      });
+    }
+  });
+
+  api.post('/storage/upload-image', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    try {
+      const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
+      const folder = typeof req.body?.folder === 'string' ? req.body.folder : 'products';
+      const parsed = parseValidatedImageDataUrl(dataUrl);
+      const uploaded = await uploadImageBuffer({
+        buffer: parsed.buffer,
+        mimeType: parsed.mimeType,
+        ext: parsed.ext,
+        folder,
+        localUploadsDir: UPLOADS_DIR,
+      });
+      res.json({ ok: true, ...uploaded });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Erreur lors de l’envoi de l’image.' });
+    }
+  });
 
   // =========================================================================
   // BOOTSTRAP & DASHBOARD
@@ -1052,10 +1113,15 @@ async function startServer() {
       if (isUpdate) await db.delete(productImages).where(eq(productImages.productId, productId));
       const validImgs = d.images.filter((i) => sanitizeUrl(i.url));
       if (validImgs.length > 0) {
+        const resolvedUrls = await Promise.all(
+          validImgs.map((img) =>
+            offloadDataUrlToS3IfConfigured(sanitizeUrl(img.url), 'products', UPLOADS_DIR)
+          )
+        );
         await db.insert(productImages).values(
           validImgs.map((img, idx) => ({
             productId,
-            url: sanitizeUrl(img.url),
+            url: resolvedUrls[idx] || sanitizeUrl(img.url),
             metaTitle: img.metaTitle,
             altText: img.altText,
             legend: img.legend,
@@ -4548,6 +4614,7 @@ async function startServer() {
 
   // Vite dev middleware or static dist
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
@@ -4623,7 +4690,7 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Back-office serveur actif sur http://0.0.0.0:${PORT}`);
     startInternalCronScheduler();

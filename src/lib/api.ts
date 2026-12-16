@@ -1,6 +1,7 @@
 import { auth } from './firebase.ts';
 
 let simulatedEmployeeId: number | null = null;
+let nativeAdminToken: string | null = null;
 
 export function setSimulatedEmployeeId(id: number | null) {
   simulatedEmployeeId = id;
@@ -10,17 +11,30 @@ export function getSimulatedEmployeeId(): number | null {
   return simulatedEmployeeId;
 }
 
+export function setNativeAdminToken(token: string | null) {
+  nativeAdminToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getNativeAdminToken(): string | null {
+  return nativeAdminToken;
+}
+
 export async function apiFetch<T = any>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Session non authentifiée. Veuillez vous connecter.');
+  let token = nativeAdminToken;
+  if (!token) {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('Session non authentifiée. Veuillez vous connecter.');
+    }
+    token = await user.getIdToken();
   }
-  const token = await user.getIdToken();
+
   const headers = new Headers(options.headers || {});
   headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Requested-With', 'XMLHttpRequest');
   if (simulatedEmployeeId !== null) {
     headers.set('X-Simulate-Employee-Id', String(simulatedEmployeeId));
   }

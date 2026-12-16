@@ -4,6 +4,9 @@ import { eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { users, employees, employeeLogs, type EmployeePermissions } from '../db/schema.ts';
+import { parseCookies, verifyEmployeeSession } from '../server/passwordUtils.ts';
+
+export const NATIVE_ADMIN_BEARER_PREFIX = 'erp_sess_';
 
 export const FULL_ADMIN_PERMISSIONS: EmployeePermissions = {
   catalog: { read: true, write: true, delete: true },
@@ -32,6 +35,7 @@ export interface EffectiveEmployee {
 
 export interface AuthRequest extends Request {
   user?: DecodedIdToken;
+  authMode?: 'firebase' | 'native_admin';
   dbUser?: {
     id: number;
     uid: string;
@@ -67,16 +71,117 @@ export async function getOrCreateUser(uid: string, email: string, displayName?: 
   }
 }
 
+function isSameOriginMutation(req: Request): boolean {
+  const method = (req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with']) return true;
+  const origin = req.headers.origin;
+  const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (!origin || !expectedHost) return false;
+  try {
+    return new URL(origin).host === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+async function applySimulationHeaderIfAllowed(req: AuthRequest, realEmp: EffectiveEmployee): Promise<EffectiveEmployee> {
+  const simHeader = req.headers['x-simulate-employee-id'];
+  if (realEmp.isSuperAdmin && simHeader && typeof simHeader === 'string' && /^\d+$/.test(simHeader)) {
+    const simRows = await db.select().from(employees).where(eq(employees.id, Number(simHeader))).limit(1);
+    if (simRows.length > 0) {
+      const s = simRows[0];
+      return {
+        id: s.id,
+        email: s.email,
+        name: `${s.firstName} ${s.lastName}`.trim(),
+        roleName: s.roleName,
+        isSuperAdmin: s.isSuperAdmin,
+        isActive: s.isActive,
+        permissions: s.isSuperAdmin ? FULL_ADMIN_PERMISSIONS : (s.permissions || {}),
+        requireLoginCredentials: s.requireLoginCredentials ?? true,
+        sessionTimeoutMinutes: s.sessionTimeoutMinutes ?? 480,
+        hiddenMenus: s.isSuperAdmin ? [] : (Array.isArray(s.hiddenMenus) ? s.hiddenMenus : []),
+        allowAllModules: s.isSuperAdmin ? true : (s.allowAllModules ?? true),
+        allowedModuleCodes: Array.isArray(s.allowedModuleCodes) ? s.allowedModuleCodes : [],
+      };
+    }
+  }
+  return realEmp;
+}
+
 export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+  // 1. Authentification native Administrateur (production autonome Clever Cloud / VPS)
+  let nativeRawToken = '';
+  let authenticatedViaCookieOnly = false;
+  if (bearerToken.startsWith(NATIVE_ADMIN_BEARER_PREFIX)) {
+    nativeRawToken = bearerToken.slice(NATIVE_ADMIN_BEARER_PREFIX.length);
+  } else if (!bearerToken) {
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies.erp_admin_session) {
+      nativeRawToken = cookies.erp_admin_session;
+      authenticatedViaCookieOnly = true;
+    }
+  }
+
+  if (nativeRawToken) {
+    if (authenticatedViaCookieOnly && !isSameOriginMutation(req)) {
+      return res.status(403).json({ error: 'Requête refusée : origine non autorisée.' });
+    }
+    const payload = verifyEmployeeSession(nativeRawToken);
+    if (!payload || !payload.email) {
+      return res.status(401).json({ error: 'Session administrateur expirée ou invalide. Veuillez vous reconnecter.' });
+    }
+    try {
+      const empRows = payload.empId
+        ? await db.select().from(employees).where(eq(employees.id, payload.empId)).limit(1)
+        : await db.select().from(employees).where(eq(employees.email, payload.email)).limit(1);
+      if (empRows.length === 0) {
+        return res.status(401).json({ error: 'Compte administrateur introuvable. Veuillez vous reconnecter.' });
+      }
+      const e = empRows[0];
+      if (!e.isActive) {
+        return res.status(403).json({ error: 'Votre compte employé est désactivé. Contactez un administrateur.' });
+      }
+      const displayName = `${e.firstName} ${e.lastName}`.trim() || e.email;
+      const dbUser = await getOrCreateUser(`native_emp_${e.id}`, e.email, displayName);
+      req.dbUser = dbUser;
+      req.authMode = 'native_admin';
+
+      const realEmp: EffectiveEmployee = {
+        id: e.id,
+        email: e.email,
+        name: displayName,
+        roleName: e.roleName,
+        isSuperAdmin: e.isSuperAdmin,
+        isActive: e.isActive,
+        permissions: e.isSuperAdmin ? FULL_ADMIN_PERMISSIONS : (e.permissions || {}),
+        requireLoginCredentials: false, // Déjà authentifié par email + mot de passe natif
+        sessionTimeoutMinutes: e.sessionTimeoutMinutes ?? 480,
+        hiddenMenus: e.isSuperAdmin ? [] : (Array.isArray(e.hiddenMenus) ? e.hiddenMenus : []),
+        allowAllModules: e.isSuperAdmin ? true : (e.allowAllModules ?? true),
+        allowedModuleCodes: Array.isArray(e.allowedModuleCodes) ? e.allowedModuleCodes : [],
+      };
+      req.employee = await applySimulationHeaderIfAllowed(req, realEmp);
+      return next();
+    } catch (err) {
+      console.error('Native admin auth error:', err);
+      return res.status(401).json({ error: 'Impossible de vérifier la session administrateur.' });
+    }
+  }
+
+  // 2. Authentification Firebase Google (prévisualisation AI Studio / SSO Google)
+  if (!bearerToken) {
     return res.status(401).json({ error: 'Authentification requise : jeton manquant.' });
   }
 
-  const token = authHeader.split('Bearer ')[1];
   try {
-    const decodedToken = await adminAuth.verifyIdToken(token);
+    const decodedToken = await adminAuth.verifyIdToken(bearerToken);
     req.user = decodedToken;
+    req.authMode = 'firebase';
     const email = decodedToken.email || 'admin@local';
     const displayName = decodedToken.name || email.split('@')[0];
     const dbUser = await getOrCreateUser(decodedToken.uid, email, displayName);
@@ -123,31 +228,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
       return res.status(403).json({ error: 'Votre compte employé est désactivé. Contactez un administrateur.' });
     }
 
-    // Allow Super Admin to preview/test another employee role safely
-    const simHeader = req.headers['x-simulate-employee-id'];
-    if (realEmp.isSuperAdmin && simHeader && typeof simHeader === 'string' && /^\d+$/.test(simHeader)) {
-      const simRows = await db.select().from(employees).where(eq(employees.id, Number(simHeader))).limit(1);
-      if (simRows.length > 0) {
-        const s = simRows[0];
-        req.employee = {
-          id: s.id,
-          email: s.email,
-          name: `${s.firstName} ${s.lastName}`.trim(),
-          roleName: s.roleName,
-          isSuperAdmin: s.isSuperAdmin,
-          isActive: s.isActive,
-          permissions: s.isSuperAdmin ? FULL_ADMIN_PERMISSIONS : (s.permissions || {}),
-          requireLoginCredentials: s.requireLoginCredentials ?? true,
-          sessionTimeoutMinutes: s.sessionTimeoutMinutes ?? 480,
-          hiddenMenus: s.isSuperAdmin ? [] : (Array.isArray(s.hiddenMenus) ? s.hiddenMenus : []),
-          allowAllModules: s.isSuperAdmin ? true : (s.allowAllModules ?? true),
-          allowedModuleCodes: Array.isArray(s.allowedModuleCodes) ? s.allowedModuleCodes : [],
-        };
-        return next();
-      }
-    }
-
-    req.employee = realEmp;
+    req.employee = await applySimulationHeaderIfAllowed(req, realEmp);
     return next();
   } catch (error) {
     console.error('Firebase token verification error:', error);

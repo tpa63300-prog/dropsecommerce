@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo, startTransition, Suspense, lazy } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase.ts';
-import { apiFetch, getSimulatedEmployeeId, setSimulatedEmployeeId } from './lib/api.ts';
+import { apiFetch, getSimulatedEmployeeId, setSimulatedEmployeeId, setNativeAdminToken } from './lib/api.ts';
 import { BootstrapData, type AdminShortcutItem, type Supplier, type SupplierImportDraft } from './types/erp.ts';
 import { AuthGate } from './components/AuthGate.tsx';
+import { InstallWizardView, type InstallStatusPayload } from './components/InstallWizardView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import type { SettingsTab } from './components/SettingsView.tsx';
 import { resolveSettingsTabOrGroupDefault } from './lib/settingsHierarchy.ts';
@@ -144,10 +145,20 @@ const SECTION_TITLES: Record<NativeNavSection, { group: string; title: string }>
 
 export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [nativeAdminUser, setNativeAdminUser] = useState<{
+    id: number;
+    email: string;
+    firstName: string;
+    lastName: string;
+    roleName: string;
+  } | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [platformReady, setPlatformReady] = useState(false);
+  const [installStatus, setInstallStatus] = useState<InstallStatusPayload | null>(null);
   const [data, setData] = useState<BootstrapData | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const isAdminAuthenticated = Boolean(firebaseUser || nativeAdminUser);
 
   // Paramètres URL (?view=store, ?unsubscribe=..., ?editProduct=<id>)
   const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -291,7 +302,7 @@ export default function App() {
 
   // Vérification automatique pour CHAQUE employé connecté de la modale informative de mise à jour (logiciel / modules)
   useEffect(() => {
-    if (storefrontMode || employeeLocked || !firebaseUser || !data?.currentEmployee?.id) return;
+    if (storefrontMode || employeeLocked || !isAdminAuthenticated || !data?.currentEmployee?.id) return;
     let cancelled = false;
     apiFetch<{
       hasUnreadNotice?: boolean;
@@ -315,7 +326,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [storefrontMode, employeeLocked, firebaseUser, data?.currentEmployee?.id]);
+  }, [storefrontMode, employeeLocked, isAdminAuthenticated, data?.currentEmployee?.id]);
 
   // Détection universelle des champs en cours d'édition / paramétrage non enregistrés dans <main>
   useEffect(() => {
@@ -459,18 +470,74 @@ export default function App() {
       });
   }, [data, loadBootstrap, showToast]);
 
+  const refreshInstallStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/install/status', { credentials: 'include' });
+      if (res.ok) {
+        const json = (await res.json()) as InstallStatusPayload;
+        setInstallStatus(json);
+      }
+    } catch {
+      // ignore transient startup error
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [instRes, meRes] = await Promise.all([
+          fetch('/api/install/status', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch('/api/auth/admin-me', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+        if (!active) return;
+        if (instRes) setInstallStatus(instRes as InstallStatusPayload);
+        if (meRes?.authenticated && meRes?.token && meRes?.employee) {
+          setNativeAdminToken(meRes.token);
+          setNativeAdminUser(meRes.employee);
+          loadBootstrap();
+        }
+      } finally {
+        if (active) setPlatformReady(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadBootstrap]);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
       if (user) {
         loadBootstrap();
-      } else {
-        setData(null);
       }
     });
     return () => unsub();
   }, [loadBootstrap]);
+
+  const handleFullSignOut = useCallback(async () => {
+    try {
+      await fetch('/api/auth/admin-logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+    } catch {
+      // ignore
+    }
+    setNativeAdminToken(null);
+    setNativeAdminUser(null);
+    setData(null);
+    setEmployeeLocked(false);
+    setSessionExpiresAt(null);
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore when not signed into Firebase
+    }
+  }, []);
 
   // Synchronise dynamiquement le Favicon navigateur (Back-office & Vitrine)
   useEffect(() => {
@@ -498,10 +565,10 @@ export default function App() {
     }
   };
 
-  // Vérifie le cookie de session employé & son expiration personnalisée
+  // Vérifie le cookie de session employé & son expiration personnalisée (uniquement pour connexion SSO Google)
   useEffect(() => {
     const currEmp = data?.currentEmployee;
-    if (!firebaseUser || !currEmp) return;
+    if (!firebaseUser || nativeAdminUser || !currEmp) return;
     if (!currEmp.requireLoginCredentials) {
       setEmployeeLocked(false);
       setSessionExpiresAt(null);
@@ -531,7 +598,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [firebaseUser, data?.currentEmployee?.id, data?.currentEmployee?.requireLoginCredentials]);
+  }, [firebaseUser, nativeAdminUser, data?.currentEmployee?.id, data?.currentEmployee?.requireLoginCredentials]);
 
   // Minuteur d'expiration automatique du cookie de session employé
   useEffect(() => {
@@ -703,6 +770,22 @@ export default function App() {
     return map;
   }, [resolvedAllMenus, data?.modules, uiCfg]);
 
+  if (platformReady && installStatus?.needsInstall) {
+    return (
+      <InstallWizardView
+        status={installStatus}
+        onRefreshStatus={refreshInstallStatus}
+        onInstalled={({ token, employee }) => {
+          setNativeAdminToken(token);
+          setNativeAdminUser(employee);
+          setInstallStatus((prev) => (prev ? { ...prev, needsInstall: false, installed: true } : null));
+          setStorefrontMode(false);
+          loadBootstrap();
+        }}
+      />
+    );
+  }
+
   if (storefrontMode) {
     return (
       <Suspense
@@ -714,12 +797,17 @@ export default function App() {
       >
         <StorefrontView
           initialUnsubscribeToken={initialUnsubToken}
-          isAdminMode={Boolean(firebaseUser)}
-          adminEmployeeName={data?.currentEmployee?.name || firebaseUser?.displayName || 'Administrateur'}
-          adminRoleName={data?.currentEmployee?.roleName || 'Super Administrateur'}
-          onBackToAdmin={firebaseUser ? () => setStorefrontMode(false) : undefined}
+          isAdminMode={isAdminAuthenticated}
+          adminEmployeeName={
+            data?.currentEmployee?.name ||
+            (nativeAdminUser ? `${nativeAdminUser.firstName} ${nativeAdminUser.lastName}`.trim() : null) ||
+            firebaseUser?.displayName ||
+            'Administrateur'
+          }
+          adminRoleName={data?.currentEmployee?.roleName || nativeAdminUser?.roleName || 'Super Administrateur'}
+          onBackToAdmin={isAdminAuthenticated ? () => setStorefrontMode(false) : undefined}
           onEditProductInAdmin={
-            firebaseUser
+            isAdminAuthenticated
               ? (productId: number) => {
                   setEditProductIdFromStorefront(productId);
                   setStorefrontMode(false);
@@ -727,14 +815,23 @@ export default function App() {
                 }
               : undefined
           }
-          onAdminLayoutSaved={firebaseUser ? loadBootstrap : undefined}
+          onAdminLayoutSaved={isAdminAuthenticated ? loadBootstrap : undefined}
         />
       </Suspense>
     );
   }
 
-  if (!authReady || !firebaseUser) {
-    return <AuthGate loading={!authReady} />;
+  if (!platformReady || !authReady || !isAdminAuthenticated) {
+    return (
+      <AuthGate
+        loading={!platformReady || !authReady}
+        onNativeLoginSuccess={({ token, employee }) => {
+          setNativeAdminToken(token);
+          setNativeAdminUser(employee);
+          loadBootstrap();
+        }}
+      />
+    );
   }
 
   const emp = data?.currentEmployee;
@@ -1303,10 +1400,13 @@ export default function App() {
 
         <div className="shrink-0 p-4 border-t border-slate-800 text-xs">
           <div className="font-medium text-white truncate">
-            {emp?.name || firebaseUser.displayName || 'Administrateur'}
+            {emp?.name ||
+              (nativeAdminUser ? `${nativeAdminUser.firstName} ${nativeAdminUser.lastName}`.trim() : null) ||
+              firebaseUser?.displayName ||
+              'Administrateur'}
           </div>
           <div className="text-slate-400 truncate text-[11px]">
-            {emp?.roleName || 'Super Administrateur'}
+            {emp?.roleName || nativeAdminUser?.roleName || 'Super Administrateur'}
           </div>
           {emp?.requireLoginCredentials && (
             <button
@@ -1329,7 +1429,7 @@ export default function App() {
           )}
           <button
             type="button"
-            onClick={() => signOut(auth)}
+            onClick={() => void handleFullSignOut()}
             className="mt-2 w-full py-1.5 px-2.5 rounded border border-slate-700 hover:bg-slate-800 text-slate-300 text-xs flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -2279,7 +2379,7 @@ export default function App() {
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
-                onClick={() => signOut(auth)}
+                onClick={() => void handleFullSignOut()}
                 className="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer"
               >
                 Se déconnecter complètement

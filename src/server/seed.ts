@@ -73,6 +73,43 @@ export const DEFAULT_ORDER_LAYOUT: OrderLayoutBlock[] = [
 
 let seedPromise: Promise<void> | null = null;
 
+export interface ProductionInstallOptions {
+  companyName: string;
+  tradeName: string;
+  email: string;
+  phone?: string;
+  siret?: string;
+  vatNumber?: string;
+  address?: string;
+  postalCode?: string;
+  city?: string;
+  countryIso?: string;
+  website?: string;
+  currency?: string;
+  adminFirstName: string;
+  adminLastName: string;
+  adminEmail: string;
+  adminPasswordHash: string;
+  includeSampleData?: boolean;
+}
+
+export function isCleanProductionHost(): boolean {
+  return process.env.SKIP_DEMO_SEED === 'true' || Boolean(process.env.POSTGRESQL_ADDON_URI);
+}
+
+export async function isProductionInstallerPending(): Promise<boolean> {
+  try {
+    const existingLangs = await db.select({ id: languages.id }).from(languages).limit(1);
+    if (existingLangs.length === 0) {
+      return isCleanProductionHost();
+    }
+    const existingEmps = await db.select({ id: employees.id }).from(employees).limit(1);
+    return existingEmps.length === 0 && isCleanProductionHost();
+  } catch {
+    return false;
+  }
+}
+
 export async function ensureSeeded(): Promise<void> {
   if (!seedPromise) {
     seedPromise = runSeed().catch((err) => {
@@ -86,13 +123,73 @@ export async function ensureSeeded(): Promise<void> {
 async function runSeed(): Promise<void> {
   const existingLangs = await db.select().from(languages).limit(1);
   if (existingLangs.length === 0) {
+    // En production fraîche (Clever Cloud / SKIP_DEMO_SEED=true), on attend l'assistant d'installation /install
+    if (isCleanProductionHost()) {
+      console.log('Base PostgreSQL vierge détectée en mode production : en attente de l’assistant d’installation.');
+      return;
+    }
     await seedInitialCore();
   }
   // Always ensure newly added v2 tables & fields are populated idempotently
   await backfillUpgrades();
 }
 
-async function seedInitialCore(): Promise<void> {
+export async function runProductionInstallation(opts: ProductionInstallOptions): Promise<void> {
+  const existingLangs = await db.select({ id: languages.id }).from(languages).limit(1);
+  if (existingLangs.length === 0) {
+    await seedInitialCore(opts);
+  }
+  // Crée le compte Super Administrateur réel AVANT backfillUpgrades (évite l'insertion d'employés fictifs)
+  const existingAdmin = await db
+    .select({ id: employees.id })
+    .from(employees)
+    .where(eq(employees.email, opts.adminEmail.trim().toLowerCase()))
+    .limit(1);
+  if (existingAdmin.length === 0) {
+    await db.insert(employees).values({
+      firstName: opts.adminFirstName.trim(),
+      lastName: opts.adminLastName.trim(),
+      email: opts.adminEmail.trim().toLowerCase(),
+      passwordHash: opts.adminPasswordHash,
+      requireLoginCredentials: false,
+      sessionTimeoutMinutes: 480,
+      roleName: 'Super Administrateur',
+      isSuperAdmin: true,
+      isActive: true,
+      permissions: FULL_ADMIN_PERMISSIONS,
+    });
+  }
+  await backfillUpgrades();
+  // Enregistre la preuve d'installation verrouillée
+  const compRows = await db.select().from(companySettings).limit(1);
+  if (compRows.length > 0) {
+    const curWs = (compRows[0].workspaceModulesConfig || {}) as Record<string, any>;
+    await db
+      .update(companySettings)
+      .set({
+        workspaceModulesConfig: {
+          ...curWs,
+          _installation: {
+            completed: true,
+            installedAt: new Date().toISOString(),
+            installedBy: opts.adminEmail.trim().toLowerCase(),
+            includeSampleData: Boolean(opts.includeSampleData),
+          },
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(companySettings.id, compRows[0].id));
+  }
+  seedPromise = Promise.resolve();
+}
+
+async function seedInitialCore(installOpts?: ProductionInstallOptions): Promise<void> {
+  const isCleanProd = Boolean(installOpts);
+  const year = new Date().getFullYear();
+  const companyName = installOpts?.companyName?.trim() || 'NovaCommerce Distribution SAS';
+  const tradeName = installOpts?.tradeName?.trim() || 'Logiciel e-commerce dropshipping';
+  const vatNumber = installOpts?.vatNumber?.trim() || (isCleanProd ? '' : 'FR52894210547');
+
   // 1. Langues (10 langues configurables)
   await db.insert(languages).values([
     { isoCode: 'fr', name: 'Français', nativeName: 'Français', isDefault: true, isActive: true, sortOrder: 1 },
@@ -109,18 +206,18 @@ async function seedInitialCore(): Promise<void> {
 
   // 2. Société
   await db.insert(companySettings).values({
-    companyName: 'NovaCommerce Distribution SAS',
-    tradeName: 'Logiciel e-commerce dropshipping',
-    siret: '894 210 547 00024',
-    vatNumber: 'FR52894210547',
-    address: '42 Avenue de la République',
-    postalCode: '75011',
-    city: 'Paris',
-    countryIso: 'FR',
-    email: 'contact@novacommerce-pro.fr',
-    phone: '+33 1 84 60 12 90',
-    website: 'https://novacommerce-pro.fr',
-    currency: 'EUR',
+    companyName,
+    tradeName,
+    siret: installOpts?.siret?.trim() || (isCleanProd ? '' : '894 210 547 00024'),
+    vatNumber,
+    address: installOpts?.address?.trim() || (isCleanProd ? '' : '42 Avenue de la République'),
+    postalCode: installOpts?.postalCode?.trim() || (isCleanProd ? '' : '75011'),
+    city: installOpts?.city?.trim() || (isCleanProd ? '' : 'Paris'),
+    countryIso: installOpts?.countryIso?.trim().toUpperCase() || 'FR',
+    email: installOpts?.email?.trim() || 'contact@novacommerce-pro.fr',
+    phone: installOpts?.phone?.trim() || (isCleanProd ? '' : '+33 1 84 60 12 90'),
+    website: installOpts?.website?.trim() || (isCleanProd ? '' : 'https://novacommerce-pro.fr'),
+    currency: installOpts?.currency?.trim().toUpperCase() || 'EUR',
     timezone: 'Europe/Paris',
     prepDelayMin: 1,
     prepDelayMax: 2,
@@ -137,12 +234,12 @@ async function seedInitialCore(): Promise<void> {
     {
       type: 'purchase_order',
       name: 'Bon de commande',
-      prefix: 'CDE-2026-',
-      nextNumber: 1001,
+      prefix: `CDE-${year}-`,
+      nextNumber: isCleanProd ? 1 : 1001,
       accentColor: '#4338CA',
       headerText: 'Bon de commande client — Document émis à la réception de commande',
       legalMentions: 'Bon de commande valant confirmation d’enregistrement et récapitulatif des articles commandés.',
-      footerText: 'NovaCommerce Distribution SAS — Capital 50 000 € — RCS Paris',
+      footerText: companyName,
       showLogo: true,
       showVatBreakdown: true,
       isSystem: true,
@@ -151,12 +248,12 @@ async function seedInitialCore(): Promise<void> {
     {
       type: 'invoice',
       name: 'Facture client',
-      prefix: 'FA-2026-',
-      nextNumber: 1042,
+      prefix: `FA-${year}-`,
+      nextNumber: isCleanProd ? 1 : 1042,
       accentColor: '#1D4ED8',
       headerText: 'Facture acquittée — Document officiel comptable',
-      legalMentions: 'TVA intracommunautaire FR52894210547. En cas de retard de paiement, indemnité forfaitaire de 40 € pour frais de recouvrement.',
-      footerText: 'NovaCommerce Distribution SAS — Capital 50 000 € — RCS Paris',
+      legalMentions: `${vatNumber ? `TVA intracommunautaire ${vatNumber}. ` : ''}En cas de retard de paiement, indemnité forfaitaire de 40 € pour frais de recouvrement.`,
+      footerText: companyName,
       showLogo: true,
       showVatBreakdown: true,
       isSystem: true,
@@ -165,12 +262,12 @@ async function seedInitialCore(): Promise<void> {
     {
       type: 'delivery_slip',
       name: 'Bon de livraison',
-      prefix: 'BL-2026-',
-      nextNumber: 2085,
+      prefix: `BL-${year}-`,
+      nextNumber: isCleanProd ? 1 : 2085,
       accentColor: '#0F766E',
       headerText: 'Bordereau de colisage et d’expédition',
       legalMentions: 'Veuillez vérifier l’état du colis en présence du transporteur avant signature.',
-      footerText: 'Service client disponible du lundi au vendredi de 9h à 18h.',
+      footerText: `${tradeName} — Service client`,
       showLogo: true,
       showVatBreakdown: false,
       isActive: true,
@@ -178,12 +275,12 @@ async function seedInitialCore(): Promise<void> {
     {
       type: 'credit_slip',
       name: 'Avoir / Remboursement',
-      prefix: 'AV-2026-',
-      nextNumber: 312,
+      prefix: `AV-${year}-`,
+      nextNumber: isCleanProd ? 1 : 312,
       accentColor: '#B45309',
       headerText: 'Note de crédit client',
       legalMentions: 'Remboursement effectué sur le moyen de paiement d’origine sous 3 à 5 jours ouvrés.',
-      footerText: 'NovaCommerce Distribution SAS — Service Comptabilité',
+      footerText: `${companyName} — Service Comptabilité`,
       showLogo: true,
       showVatBreakdown: true,
       isActive: true,
@@ -436,163 +533,175 @@ async function seedInitialCore(): Promise<void> {
     autoSeoOnImport: true,
   });
 
-  // 10. Catégories
-  const insertedCats = await db
-    .insert(categories)
-    .values([
-      { name: 'Objets Connectés', slug: 'objets-connectes', description: 'Montres connectées et accessoires intelligents.', sortOrder: 1 },
-      { name: 'Audio & Hi-Fi', slug: 'audio-hifi', description: 'Écouteurs sans fil ANC, casques et enceintes.', sortOrder: 2 },
-      { name: 'Charge & Énergie', slug: 'charge-energie', description: 'Chargeurs rapides GaN et câbles USB-C.', sortOrder: 3 },
-      { name: 'Éclairage & Bureau', slug: 'eclairage-bureau', description: 'Lampes LED architecturales et accessoires.', sortOrder: 4 },
-    ])
-    .returning();
+  if (!isCleanProd || installOpts?.includeSampleData) {
+    // 10. Catégories
+    const insertedCats = await db
+      .insert(categories)
+      .values([
+        { name: 'Objets Connectés', slug: 'objets-connectes', description: 'Montres connectées et accessoires intelligents.', sortOrder: 1 },
+        { name: 'Audio & Hi-Fi', slug: 'audio-hifi', description: 'Écouteurs sans fil ANC, casques et enceintes.', sortOrder: 2 },
+        { name: 'Charge & Énergie', slug: 'charge-energie', description: 'Chargeurs rapides GaN et câbles USB-C.', sortOrder: 3 },
+        { name: 'Éclairage & Bureau', slug: 'eclairage-bureau', description: 'Lampes LED architecturales et accessoires.', sortOrder: 4 },
+      ])
+      .returning();
 
-  // 11. Marques
-  const insertedBrands = await db
-    .insert(brands)
-    .values([
-      { name: 'ChronoTech', slug: 'chronotech', description: 'Horlogerie connectée haute précision', website: 'https://chronotech.example' },
-      { name: 'Auralis Audio', slug: 'auralis-audio', description: 'Acoustique nomade et réduction de bruit active', website: 'https://auralis.example' },
-      { name: 'VoltGaN', slug: 'voltgan', description: 'Alimentation rapide nitrure de gallium', website: 'https://voltgan.example' },
-      { name: 'LumiArc', slug: 'lumiarc', description: 'Luminaires architecturaux LED basse consommation', website: 'https://lumiarc.example' },
-    ])
-    .returning();
+    // 11. Marques
+    const insertedBrands = await db
+      .insert(brands)
+      .values([
+        { name: 'ChronoTech', slug: 'chronotech', description: 'Horlogerie connectée haute précision', website: 'https://chronotech.example' },
+        { name: 'Auralis Audio', slug: 'auralis-audio', description: 'Acoustique nomade et réduction de bruit active', website: 'https://auralis.example' },
+        { name: 'VoltGaN', slug: 'voltgan', description: 'Alimentation rapide nitrure de gallium', website: 'https://voltgan.example' },
+        { name: 'LumiArc', slug: 'lumiarc', description: 'Luminaires architecturaux LED basse consommation', website: 'https://lumiarc.example' },
+      ])
+      .returning();
 
-  // 12. Fournisseurs
-  const insertedSuppliers = await db
-    .insert(suppliers)
-    .values([
-      { name: 'Dépôt Interne Paris', code: 'depot_paris', type: 'internal', currency: 'EUR', defaultLeadTimeDays: 1, defaultBufferStock: 0, defaultShippingCostHt: 0 },
-      { name: 'Sunsky Online', code: 'sunsky_online', type: 'dropshipping', website: 'https://www.sunsky-online.com', currency: 'USD', defaultLeadTimeDays: 4, defaultBufferStock: 5, defaultShippingCostHt: 5.5, moduleCode: 'sunsky_online' },
-      { name: 'BigBuy Europe', code: 'bigbuy_eu', type: 'dropshipping', website: 'https://www.bigbuy.eu/fr/', currency: 'EUR', defaultLeadTimeDays: 3, defaultBufferStock: 4, defaultShippingCostHt: 6.2, moduleCode: 'bigbuy_dropshipping' },
-    ])
-    .returning();
+    // 12. Fournisseurs
+    const insertedSuppliers = await db
+      .insert(suppliers)
+      .values([
+        { name: 'Dépôt Interne', code: 'depot_interne', type: 'internal', currency: 'EUR', defaultLeadTimeDays: 1, defaultBufferStock: 0, defaultShippingCostHt: 0 },
+        { name: 'Sunsky Online', code: 'sunsky_online', type: 'dropshipping', website: 'https://www.sunsky-online.com', currency: 'USD', defaultLeadTimeDays: 4, defaultBufferStock: 5, defaultShippingCostHt: 5.5, moduleCode: 'sunsky_online' },
+        { name: 'BigBuy Europe', code: 'bigbuy_eu', type: 'dropshipping', website: 'https://www.bigbuy.eu/fr/', currency: 'EUR', defaultLeadTimeDays: 3, defaultBufferStock: 4, defaultShippingCostHt: 6.2, moduleCode: 'bigbuy_dropshipping' },
+      ])
+      .returning();
 
-  // 13. Règles de marge
-  const insertedRules = await db
-    .insert(marginRules)
-    .values([
-      { name: 'Marge Standard Catalogue (+55% arrondi .90)', priority: 10, calcType: 'percentage', value: 55, includeSupplierShipping: true, roundingRule: '0.90' },
-      { name: 'High-Tech Sunsky — Port inclus livraison offerte (+42%)', priority: 5, calcType: 'percentage', value: 42, supplierId: insertedSuppliers[1].id, includeSupplierShipping: true, freeShippingByAddingCost: true, roundingRule: '0.99' },
-    ])
-    .returning();
+    // 13. Règles de marge
+    const insertedRules = await db
+      .insert(marginRules)
+      .values([
+        { name: 'Marge Standard Catalogue (+55% arrondi .90)', priority: 10, calcType: 'percentage', value: 55, includeSupplierShipping: true, roundingRule: '0.90' },
+        { name: 'High-Tech Sunsky — Port inclus livraison offerte (+42%)', priority: 5, calcType: 'percentage', value: 42, supplierId: insertedSuppliers[1].id, includeSupplierShipping: true, freeShippingByAddingCost: true, roundingRule: '0.99' },
+      ])
+      .returning();
 
-  const p1Price = calculateProductPricing({
-    purchasePriceHt: 68.5, supplierShippingCostHt: 5.5, taxRate: 20, calcType: 'percentage', ruleValue: 42, includeSupplierShipping: true, freeShippingByAddingCost: true, roundingRule: '0.99',
-  });
-  const p2Price = calculateProductPricing({
-    purchasePriceHt: 34.0, supplierShippingCostHt: 4.5, taxRate: 20, calcType: 'percentage', ruleValue: 55, includeSupplierShipping: true, freeShippingByAddingCost: false, roundingRule: '0.90',
-  });
-  const p3Price = calculateProductPricing({
-    purchasePriceHt: 21.5, supplierShippingCostHt: 3.9, taxRate: 20, calcType: 'percentage', ruleValue: 55, includeSupplierShipping: true, freeShippingByAddingCost: true, roundingRule: '0.90',
-  });
-  const p4Price = calculateProductPricing({
-    purchasePriceHt: 29.0, supplierShippingCostHt: 6.2, taxRate: 20, calcType: 'coefficient', ruleValue: 2.1, includeSupplierShipping: false, freeShippingByAddingCost: false, roundingRule: '0.90',
-  });
+    const p1Price = calculateProductPricing({
+      purchasePriceHt: 68.5, supplierShippingCostHt: 5.5, taxRate: 20, calcType: 'percentage', ruleValue: 42, includeSupplierShipping: true, freeShippingByAddingCost: true, roundingRule: '0.99',
+    });
+    const p2Price = calculateProductPricing({
+      purchasePriceHt: 34.0, supplierShippingCostHt: 4.5, taxRate: 20, calcType: 'percentage', ruleValue: 55, includeSupplierShipping: true, freeShippingByAddingCost: false, roundingRule: '0.90',
+    });
+    const p3Price = calculateProductPricing({
+      purchasePriceHt: 21.5, supplierShippingCostHt: 3.9, taxRate: 20, calcType: 'percentage', ruleValue: 55, includeSupplierShipping: true, freeShippingByAddingCost: true, roundingRule: '0.90',
+    });
+    const p4Price = calculateProductPricing({
+      purchasePriceHt: 29.0, supplierShippingCostHt: 6.2, taxRate: 20, calcType: 'coefficient', ruleValue: 2.1, includeSupplierShipping: false, freeShippingByAddingCost: false, roundingRule: '0.90',
+    });
 
-  const insertedProducts = await db
-    .insert(products)
-    .values([
-      {
-        sku: 'CT-WATCH-PRO-44', ean13: '3760284910012', name: 'Montre Connectée Titane ChronoTech Pro 44mm', slug: 'montre-connectee-titane-chronotech-pro-44mm',
-        shortDescription: 'Écran AMOLED 1.96", GPS double bande, boîtier titane brossé, autonomie 12 jours.',
-        description: 'La ChronoTech Pro 44mm associe un boîtier en alliage de titane ultra-léger à un capteur cardiaque optique de dernière génération.',
-        metaTitle: 'Montre Connectée Titane ChronoTech Pro 44mm', metaDescription: 'Montre connectée titane GPS & AMOLED.',
-        categoryId: insertedCats[0].id, brandId: insertedBrands[0].id, taxRuleId: defaultTax.id, marginRuleId: insertedRules[1].id, defaultSupplierId: insertedSuppliers[1].id,
-        purchasePriceHt: 68.5, supplierShippingCostHt: 5.5, includeShippingInPrice: true, ...p1Price,
-        internalStock: 4, virtualStock: 145, bufferStock: 5, depotLocation: 'Allée A · Rayon 2 · Casier 14',
-        supplierWarehouseStocks: [
-          { countryCode: 'FR', label: 'Entrepôt France', stock: 18, leadTimeDays: 2 },
-          { countryCode: 'DE', label: 'Entrepôt Allemagne', stock: 35, leadTimeDays: 3 },
-          { countryCode: 'CN', label: 'Entrepôt Chine', stock: 92, leadTimeDays: 7 },
-        ],
-        hasVariants: true, sourceModule: 'sunsky_online', externalProductId: 'S-SW-4409',
-      },
-      {
-        sku: 'AUR-ANC-PRO-02', ean13: '3760284910029', name: 'Écouteurs Sans Fil Auralis ANC Pro — 45 dB', slug: 'ecouteurs-sans-fil-auralis-anc-pro',
-        shortDescription: 'Réduction active du bruit hybride 45 dB, Bluetooth 5.4 multipoint.',
-        description: 'Immersion sonore haute définition avec 6 microphones antibruit et boîtier charge sans fil 36h.',
-        metaTitle: 'Écouteurs Sans Fil Auralis ANC Pro 45 dB', metaDescription: 'Écouteurs Bluetooth ANC 45 dB.',
-        categoryId: insertedCats[1].id, brandId: insertedBrands[1].id, taxRuleId: defaultTax.id, marginRuleId: insertedRules[0].id, defaultSupplierId: insertedSuppliers[1].id,
-        purchasePriceHt: 34.0, supplierShippingCostHt: 4.5, ...p2Price,
-        internalStock: 0, virtualStock: 210, bufferStock: 8, depotLocation: 'Non stocké (Dropshipping direct)',
-        supplierWarehouseStocks: [
-          { countryCode: 'DE', label: 'Entrepôt Allemagne', stock: 40, leadTimeDays: 4 },
-          { countryCode: 'CN', label: 'Entrepôt Chine', stock: 170, leadTimeDays: 7 },
-        ],
-        hasVariants: true, sourceModule: 'sunsky_online', externalProductId: 'S-BT-8821',
-      },
-      {
-        sku: 'VG-GAN-100W-4P', ean13: '3760284910036', name: 'Chargeur Rapide GaN 100W 4 Ports USB-C + Câble 2m', slug: 'chargeur-rapide-gan-100w-4-ports-usb-c',
-        shortDescription: 'Technologie GaN III compacte, 3x USB-C + 1x USB-A, câble tressé 100W inclus.',
-        description: 'Un seul chargeur ultra-compact pour PC portable, tablette et smartphone.',
-        metaTitle: 'Chargeur Rapide GaN 100W 4 Ports USB-C', metaDescription: 'Chargeur GaN 100W PD 3.0.',
-        categoryId: insertedCats[2].id, brandId: insertedBrands[2].id, taxRuleId: defaultTax.id, marginRuleId: insertedRules[0].id, defaultSupplierId: insertedSuppliers[0].id,
-        purchasePriceHt: 21.5, supplierShippingCostHt: 3.9, includeShippingInPrice: true, ...p3Price,
-        internalStock: 38, virtualStock: 320, bufferStock: 10, depotLocation: 'Allée B · Rayon 1 · Bac 03',
-        hasVariants: false,
-      },
-      {
-        sku: 'LA-DESK-ALU-01', ean13: '3760284910043', name: 'Lampe de Bureau LED Architecturale LumiArc', slug: 'lampe-bureau-led-architecturale-lumiarc',
-        shortDescription: 'Indice IRC > 95, variateur tactile 5 températures, aluminium anodisé.',
-        description: 'Éclairage sans scintillement haute fidélité chromatique pour bureau et studio.',
-        metaTitle: 'Lampe de Bureau LED Architecturale LumiArc', metaDescription: 'Lampe LED aluminium anodisé IRC 95.',
-        categoryId: insertedCats[3].id, brandId: insertedBrands[3].id, taxRuleId: defaultTax.id, marginRuleId: insertedRules[0].id, defaultSupplierId: insertedSuppliers[2].id,
-        purchasePriceHt: 29.0, supplierShippingCostHt: 6.2, ...p4Price,
-        internalStock: 12, virtualStock: 64, bufferStock: 4, depotLocation: 'Allée C · Zone Éclairage · Étagère 4',
-        hasVariants: false,
-      },
-    ])
-    .returning();
+    const insertedProducts = await db
+      .insert(products)
+      .values([
+        {
+          sku: 'CT-WATCH-PRO-44', ean13: '3760284910012', name: 'Montre Connectée Titane ChronoTech Pro 44mm', slug: 'montre-connectee-titane-chronotech-pro-44mm',
+          shortDescription: 'Écran AMOLED 1.96", GPS double bande, boîtier titane brossé, autonomie 12 jours.',
+          description: 'La ChronoTech Pro 44mm associe un boîtier en alliage de titane ultra-léger à un capteur cardiaque optique de dernière génération.',
+          metaTitle: 'Montre Connectée Titane ChronoTech Pro 44mm', metaDescription: 'Montre connectée titane GPS & AMOLED.',
+          categoryId: insertedCats[0].id, brandId: insertedBrands[0].id, taxRuleId: defaultTax.id, marginRuleId: insertedRules[1].id, defaultSupplierId: insertedSuppliers[1].id,
+          purchasePriceHt: 68.5, supplierShippingCostHt: 5.5, includeShippingInPrice: true, ...p1Price,
+          internalStock: 4, virtualStock: 145, bufferStock: 5, depotLocation: 'Allée A · Rayon 2 · Casier 14',
+          supplierWarehouseStocks: [
+            { countryCode: 'FR', label: 'Entrepôt France', stock: 18, leadTimeDays: 2 },
+            { countryCode: 'DE', label: 'Entrepôt Allemagne', stock: 35, leadTimeDays: 3 },
+            { countryCode: 'CN', label: 'Entrepôt Chine', stock: 92, leadTimeDays: 7 },
+          ],
+          hasVariants: true, sourceModule: 'sunsky_online', externalProductId: 'S-SW-4409',
+        },
+        {
+          sku: 'AUR-ANC-PRO-02', ean13: '3760284910029', name: 'Écouteurs Sans Fil Auralis ANC Pro — 45 dB', slug: 'ecouteurs-sans-fil-auralis-anc-pro',
+          shortDescription: 'Réduction active du bruit hybride 45 dB, Bluetooth 5.4 multipoint.',
+          description: 'Immersion sonore haute définition avec 6 microphones antibruit et boîtier charge sans fil 36h.',
+          metaTitle: 'Écouteurs Sans Fil Auralis ANC Pro 45 dB', metaDescription: 'Écouteurs Bluetooth ANC 45 dB.',
+          categoryId: insertedCats[1].id, brandId: insertedBrands[1].id, taxRuleId: defaultTax.id, marginRuleId: insertedRules[0].id, defaultSupplierId: insertedSuppliers[1].id,
+          purchasePriceHt: 34.0, supplierShippingCostHt: 4.5, ...p2Price,
+          internalStock: 0, virtualStock: 210, bufferStock: 8, depotLocation: 'Non stocké (Dropshipping direct)',
+          supplierWarehouseStocks: [
+            { countryCode: 'DE', label: 'Entrepôt Allemagne', stock: 40, leadTimeDays: 4 },
+            { countryCode: 'CN', label: 'Entrepôt Chine', stock: 170, leadTimeDays: 7 },
+          ],
+          hasVariants: true, sourceModule: 'sunsky_online', externalProductId: 'S-BT-8821',
+        },
+        {
+          sku: 'VG-GAN-100W-4P', ean13: '3760284910036', name: 'Chargeur Rapide GaN 100W 4 Ports USB-C + Câble 2m', slug: 'chargeur-rapide-gan-100w-4-ports-usb-c',
+          shortDescription: 'Technologie GaN III compacte, 3x USB-C + 1x USB-A, câble tressé 100W inclus.',
+          description: 'Un seul chargeur ultra-compact pour PC portable, tablette et smartphone.',
+          metaTitle: 'Chargeur Rapide GaN 100W 4 Ports USB-C', metaDescription: 'Chargeur GaN 100W PD 3.0.',
+          categoryId: insertedCats[2].id, brandId: insertedBrands[2].id, taxRuleId: defaultTax.id, marginRuleId: insertedRules[0].id, defaultSupplierId: insertedSuppliers[0].id,
+          purchasePriceHt: 21.5, supplierShippingCostHt: 3.9, includeShippingInPrice: true, ...p3Price,
+          internalStock: 38, virtualStock: 320, bufferStock: 10, depotLocation: 'Allée B · Rayon 1 · Bac 03',
+          hasVariants: false,
+        },
+        {
+          sku: 'LA-DESK-ALU-01', ean13: '3760284910043', name: 'Lampe de Bureau LED Architecturale LumiArc', slug: 'lampe-bureau-led-architecturale-lumiarc',
+          shortDescription: 'Indice IRC > 95, variateur tactile 5 températures, aluminium anodisé.',
+          description: 'Éclairage sans scintillement haute fidélité chromatique pour bureau et studio.',
+          metaTitle: 'Lampe de Bureau LED Architecturale LumiArc', metaDescription: 'Lampe LED aluminium anodisé IRC 95.',
+          categoryId: insertedCats[3].id, brandId: insertedBrands[3].id, taxRuleId: defaultTax.id, marginRuleId: insertedRules[0].id, defaultSupplierId: insertedSuppliers[2].id,
+          purchasePriceHt: 29.0, supplierShippingCostHt: 6.2, ...p4Price,
+          internalStock: 12, virtualStock: 64, bufferStock: 4, depotLocation: 'Allée C · Zone Éclairage · Étagère 4',
+          hasVariants: false,
+        },
+      ])
+      .returning();
 
-  await db.insert(productImages).values([
-    { productId: insertedProducts[0].id, url: '/src/assets/images/product_smartwatch_pro_1796414360048.jpg', metaTitle: 'Montre connectée titane ChronoTech Pro 44mm', altText: 'Montre connectée titane', isCover: true, position: 1 },
-    { productId: insertedProducts[1].id, url: '/src/assets/images/product_earbuds_anc_1796414359949.jpg', metaTitle: 'Écouteurs sans fil Auralis ANC Pro', altText: 'Écouteurs Bluetooth ANC', isCover: true, position: 1 },
-    { productId: insertedProducts[2].id, url: '/src/assets/images/product_gan_charger_1796414361139.jpg', metaTitle: 'Chargeur rapide GaN 100W 4 ports USB-C', altText: 'Chargeur GaN 100W', isCover: true, position: 1 },
-    { productId: insertedProducts[3].id, url: '/src/assets/images/product_desk_lamp_1796414362668.jpg', metaTitle: 'Lampe de bureau LED LumiArc aluminium', altText: 'Lampe LED bureau', isCover: true, position: 1 },
-  ]);
+    await db.insert(productImages).values([
+      { productId: insertedProducts[0].id, url: '/src/assets/images/product_smartwatch_pro_1796414360048.jpg', metaTitle: 'Montre connectée titane ChronoTech Pro 44mm', altText: 'Montre connectée titane', isCover: true, position: 1 },
+      { productId: insertedProducts[1].id, url: '/src/assets/images/product_earbuds_anc_1796414359949.jpg', metaTitle: 'Écouteurs sans fil Auralis ANC Pro', altText: 'Écouteurs Bluetooth ANC', isCover: true, position: 1 },
+      { productId: insertedProducts[2].id, url: '/src/assets/images/product_gan_charger_1796414361139.jpg', metaTitle: 'Chargeur rapide GaN 100W 4 ports USB-C', altText: 'Chargeur GaN 100W', isCover: true, position: 1 },
+      { productId: insertedProducts[3].id, url: '/src/assets/images/product_desk_lamp_1796414362668.jpg', metaTitle: 'Lampe de bureau LED LumiArc aluminium', altText: 'Lampe LED bureau', isCover: true, position: 1 },
+    ]);
 
-  const insertedVariants = await db
-    .insert(productVariants)
-    .values([
-      { productId: insertedProducts[0].id, sku: 'CT-WATCH-PRO-44-BLK', ean13: '3760284910111', label: 'Noir Titane — 44mm', attributes: { Couleur: 'Noir Titane', Boîtier: '44mm' }, purchasePriceHt: 68.5, supplierShippingCostHt: 5.5, salePriceHt: p1Price.salePriceHt, salePriceTtc: p1Price.salePriceTtc, internalStock: 4, virtualStock: 92, bufferStock: 5, stockActivationMode: 'internal_or_virtual', isDefault: true },
-      { productId: insertedProducts[0].id, sku: 'CT-WATCH-PRO-46-SLV', ean13: '3760284910128', label: 'Argent Titane — 46mm', attributes: { Couleur: 'Argent Titane', Boîtier: '46mm' }, purchasePriceHt: 73.0, supplierShippingCostHt: 5.5, salePriceHt: 112.49, salePriceTtc: 134.99, internalStock: 0, virtualStock: 53, bufferStock: 5, stockActivationMode: 'virtual_only', isDefault: false },
-    ])
-    .returning();
+    const insertedVariants = await db
+      .insert(productVariants)
+      .values([
+        { productId: insertedProducts[0].id, sku: 'CT-WATCH-PRO-44-BLK', ean13: '3760284910111', label: 'Noir Titane — 44mm', attributes: { Couleur: 'Noir Titane', Boîtier: '44mm' }, purchasePriceHt: 68.5, supplierShippingCostHt: 5.5, salePriceHt: p1Price.salePriceHt, salePriceTtc: p1Price.salePriceTtc, internalStock: 4, virtualStock: 92, bufferStock: 5, stockActivationMode: 'internal_or_virtual', isDefault: true },
+        { productId: insertedProducts[0].id, sku: 'CT-WATCH-PRO-46-SLV', ean13: '3760284910128', label: 'Argent Titane — 46mm', attributes: { Couleur: 'Argent Titane', Boîtier: '46mm' }, purchasePriceHt: 73.0, supplierShippingCostHt: 5.5, salePriceHt: 112.49, salePriceTtc: 134.99, internalStock: 0, virtualStock: 53, bufferStock: 5, stockActivationMode: 'virtual_only', isDefault: false },
+      ])
+      .returning();
 
-  await db.insert(productSupplierLinks).values([
-    { productId: insertedProducts[0].id, variantId: insertedVariants[0].id, supplierId: insertedSuppliers[1].id, supplierSku: 'S-SW-4409-BLK', supplierProductUrl: 'https://www.sunsky-online.com/p/S-SW-4409', purchasePriceHt: 68.5, shippingCostHt: 5.5, virtualStock: 92, bufferStock: 5, leadTimeDays: 6, isPrimary: true },
-  ]);
+    await db.insert(productSupplierLinks).values([
+      { productId: insertedProducts[0].id, variantId: insertedVariants[0].id, supplierId: insertedSuppliers[1].id, supplierSku: 'S-SW-4409-BLK', supplierProductUrl: 'https://www.sunsky-online.com/p/S-SW-4409', purchasePriceHt: 68.5, shippingCostHt: 5.5, virtualStock: 92, bufferStock: 5, leadTimeDays: 6, isPrimary: true },
+    ]);
 
-  const insertedCustomers = await db
-    .insert(customers)
-    .values([
-      { firstName: 'Claire', lastName: 'Moreau', email: 'claire.moreau@exemple.fr', phone: '+33 6 12 45 78 90', marketplaceSource: 'boutique_directe', address: '18 Rue des Lilas', postalCode: '69003', city: 'Lyon', countryIso: 'FR' },
-      { firstName: 'Julien', lastName: 'Lefèvre', email: 'j.lefevre-amz@marketplace.amazon.fr', phone: '+33 6 44 21 09 33', marketplaceSource: 'amazon', marketplaceCustomerId: 'AMZ-FR-994812', address: '7 Boulevard Victor Hugo', postalCode: '31000', city: 'Toulouse', countryIso: 'FR' },
-    ])
-    .returning();
+    if (!isCleanProd) {
+      const insertedCustomers = await db
+        .insert(customers)
+        .values([
+          { firstName: 'Claire', lastName: 'Moreau', email: 'claire.moreau@exemple.fr', phone: '+33 6 12 45 78 90', marketplaceSource: 'boutique_directe', address: '18 Rue des Lilas', postalCode: '69003', city: 'Lyon', countryIso: 'FR' },
+          { firstName: 'Julien', lastName: 'Lefèvre', email: 'j.lefevre-amz@marketplace.amazon.fr', phone: '+33 6 44 21 09 33', marketplaceSource: 'amazon', marketplaceCustomerId: 'AMZ-FR-994812', address: '7 Boulevard Victor Hugo', postalCode: '31000', city: 'Toulouse', countryIso: 'FR' },
+        ])
+        .returning();
 
-  const insertedOrders = await db
-    .insert(orders)
-    .values([
-      {
-        reference: 'CMD-2026-0841', customerId: insertedCustomers[0].id, marketplaceSource: 'boutique_directe', statusId: insertedStatuses[1].id, carrierId: insertedCarriers[0].id,
-        subtotalHt: p1Price.salePriceHt + p3Price.salePriceHt, shippingHt: 0, taxTotal: Number(((p1Price.salePriceHt + p3Price.salePriceHt) * 0.2).toFixed(2)),
-        totalTtc: Number((p1Price.salePriceTtc + p3Price.salePriceTtc).toFixed(2)), costTotalHt: 95.5, estimatedMarginHt: 59.4,
-        shippingAddress: { firstName: 'Claire', lastName: 'Moreau', address1: '18 Rue des Lilas', postalCode: '69003', city: 'Lyon', countryIso: 'FR', phone: '+33 6 12 45 78 90' },
-        billingAddress: { firstName: 'Claire', lastName: 'Moreau', address1: '18 Rue des Lilas', postalCode: '69003', city: 'Lyon', countryIso: 'FR' },
-        internalNote: 'Commande prioritaire : vérifier la gravure du boîtier avant expédition.',
-      },
-    ])
-    .returning();
+      const insertedOrders = await db
+        .insert(orders)
+        .values([
+          {
+            reference: 'CMD-2026-0841', customerId: insertedCustomers[0].id, marketplaceSource: 'boutique_directe', statusId: insertedStatuses[1].id, carrierId: insertedCarriers[0].id,
+            subtotalHt: p1Price.salePriceHt + p3Price.salePriceHt, shippingHt: 0, taxTotal: Number(((p1Price.salePriceHt + p3Price.salePriceHt) * 0.2).toFixed(2)),
+            totalTtc: Number((p1Price.salePriceTtc + p3Price.salePriceTtc).toFixed(2)), costTotalHt: 95.5, estimatedMarginHt: 59.4,
+            shippingAddress: { firstName: 'Claire', lastName: 'Moreau', address1: '18 Rue des Lilas', postalCode: '69003', city: 'Lyon', countryIso: 'FR', phone: '+33 6 12 45 78 90' },
+            billingAddress: { firstName: 'Claire', lastName: 'Moreau', address1: '18 Rue des Lilas', postalCode: '69003', city: 'Lyon', countryIso: 'FR' },
+            internalNote: 'Commande prioritaire : vérifier la gravure du boîtier avant expédition.',
+          },
+        ])
+        .returning();
 
-  await db.insert(orderItems).values([
-    { orderId: insertedOrders[0].id, productId: insertedProducts[2].id, supplierId: insertedSuppliers[0].id, sku: 'VG-GAN-100W-4P', productName: insertedProducts[2].name, quantity: 1, unitPriceHt: p3Price.salePriceHt, unitPriceTtc: p3Price.salePriceTtc, unitCostHt: 21.5, taxRate: 20, stockSource: 'internal', supplierOrderRef: 'DEPOT-PAR-0841', supplierOrderStatus: 'stock_interne_pret' },
-  ]);
+      await db.insert(orderItems).values([
+        { orderId: insertedOrders[0].id, productId: insertedProducts[2].id, supplierId: insertedSuppliers[0].id, sku: 'VG-GAN-100W-4P', productName: insertedProducts[2].name, quantity: 1, unitPriceHt: p3Price.salePriceHt, unitPriceTtc: p3Price.salePriceTtc, unitCostHt: 21.5, taxRate: 20, stockSource: 'internal', supplierOrderRef: 'DEPOT-PAR-0841', supplierOrderStatus: 'stock_interne_pret' },
+      ]);
 
-  await db.insert(orderHistory).values([
-    { orderId: insertedOrders[0].id, statusId: insertedStatuses[1].id, statusName: insertedStatuses[1].name, comment: 'Paiement validé.', emailSent: true, pdfAttached: 'invoice', createdBy: 'Système' },
-  ]);
+      await db.insert(orderHistory).values([
+        { orderId: insertedOrders[0].id, statusId: insertedStatuses[1].id, statusName: insertedStatuses[1].name, comment: 'Paiement validé.', emailSent: true, pdfAttached: 'invoice', createdBy: 'Système' },
+      ]);
+    }
+  } else {
+    // Installation production vierge : 1 dépôt interne + 1 règle de marge par défaut uniquement
+    await db.insert(suppliers).values([
+      { name: 'Dépôt Interne', code: 'depot_interne', type: 'internal', currency: 'EUR', defaultLeadTimeDays: 1, defaultBufferStock: 0, defaultShippingCostHt: 0 },
+    ]);
+    await db.insert(marginRules).values([
+      { name: 'Marge Standard Catalogue (+50% arrondi .90)', priority: 10, calcType: 'percentage', value: 50, includeSupplierShipping: true, roundingRule: '0.90' },
+    ]);
+  }
 
   const moduleRows = Object.values(CONNECTOR_REGISTRY).map((def) => {
     const isPayment = def.category.startsWith('payment_');
@@ -606,14 +715,14 @@ async function seedInitialCore(): Promise<void> {
       description: def.description,
       capabilities: def.capabilities,
       isInstalled: isPayment ? true : ['sunsky_online', 'amazon_sp_api'].includes(def.code),
-      isEnabled: isPayment ? false : def.code === 'sunsky_online',
+      isEnabled: isPayment ? false : !isCleanProd && def.code === 'sunsky_online',
       config: def.defaultConfig || {},
       webhookUrl: `/api/webhooks/modules/${def.code}`,
       lastSyncStatus: 'jamais',
     };
   });
   await db.insert(modules).values(moduleRows);
-  await db.insert(moduleLogs).values([{ moduleCode: 'sunsky_online', level: 'info', action: 'init', message: 'Module Sunsky Online prêt.' }]);
+  await db.insert(moduleLogs).values([{ moduleCode: 'sunsky_online', level: 'info', action: 'init', message: 'Module Sunsky Online initialisé.' }]);
 }
 
 async function backfillUpgrades(): Promise<void> {

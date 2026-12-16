@@ -3,7 +3,16 @@ import crypto from 'crypto';
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET || process.env.DATABASE_URL || EPHEMERAL_FALLBACK_SECRET;
+  const raw =
+    process.env.SESSION_SECRET ||
+    process.env.POSTGRESQL_ADDON_URI ||
+    process.env.DATABASE_URL ||
+    EPHEMERAL_FALLBACK_SECRET;
+  return crypto.createHash('sha256').update(`erp-session-v1:${raw}`).digest('hex');
+}
+
+export function buildAdminCookieHeader(token: string, maxAgeSeconds: number): string {
+  return `erp_admin_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`;
 }
 
 export function hashPassword(plain: string): string {

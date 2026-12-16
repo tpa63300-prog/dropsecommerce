@@ -1,0 +1,352 @@
+import express from 'express';
+import { eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db, getDatabaseConnectionSummary } from '../db/index.ts';
+import { companySettings, employees } from '../db/schema.ts';
+import {
+  isProductionInstallerPending,
+  runProductionInstallation,
+  isCleanProductionHost,
+} from './seed.ts';
+import {
+  hashPassword,
+  verifyPassword,
+  signEmployeeSession,
+  verifyEmployeeSession,
+  parseCookies,
+  buildAdminCookieHeader,
+  sanitizeEmployeeRow,
+} from './passwordUtils.ts';
+import { getPublicS3Status, testS3StorageConnection } from './s3Storage.ts';
+import { NATIVE_ADMIN_BEARER_PREFIX } from '../middleware/auth.ts';
+
+// Anti-brute-force léger en mémoire sur /api/auth/admin-login
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkLoginRateLimit(key: string): boolean {
+  const now = Date.now();
+  const entry = loginAttempts.get(key);
+  if (!entry || entry.resetAt < now) {
+    loginAttempts.set(key, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 12) return false;
+  entry.count += 1;
+  return true;
+}
+
+function clearLoginRateLimit(key: string) {
+  loginAttempts.delete(key);
+}
+
+const installCompleteSchema = z.object({
+  adminFirstName: z.string().trim().min(1, 'Prénom administrateur requis').max(80),
+  adminLastName: z.string().trim().min(1, 'Nom administrateur requis').max(80),
+  adminEmail: z.string().trim().email('Adresse email administrateur invalide').max(180),
+  adminPassword: z
+    .string()
+    .min(10, 'Le mot de passe doit contenir au moins 10 caractères.')
+    .max(128),
+  companyName: z.string().trim().min(2, 'Raison sociale requise').max(160),
+  tradeName: z.string().trim().min(2, 'Nom commercial de la boutique requis').max(160),
+  email: z.string().trim().email('Email de contact boutique invalide').max(180),
+  phone: z.string().trim().max(40).optional().default(''),
+  siret: z.string().trim().max(40).optional().default(''),
+  vatNumber: z.string().trim().max(40).optional().default(''),
+  address: z.string().trim().max(240).optional().default(''),
+  postalCode: z.string().trim().max(20).optional().default(''),
+  city: z.string().trim().max(100).optional().default(''),
+  countryIso: z.string().trim().min(2).max(3).optional().default('FR'),
+  website: z.string().trim().max(200).optional().default(''),
+  currency: z.string().trim().min(3).max(3).optional().default('EUR'),
+  includeSampleData: z.boolean().optional().default(false),
+});
+
+const adminLoginSchema = z.object({
+  email: z.string().trim().email('Adresse email invalide'),
+  password: z.string().min(1, 'Mot de passe requis').max(128),
+});
+
+let installInFlight = false;
+
+export function createPublicPlatformRouter() {
+  const r = express.Router();
+
+  // 1. Health check public (Clever Cloud / monitoring)
+  r.get('/health', async (_req, res) => {
+    try {
+      await db.execute(sql`SELECT 1`);
+      const needsInstall = await isProductionInstallerPending();
+      res.json({
+        ok: true,
+        db: 'connected',
+        dbInfo: getDatabaseConnectionSummary(),
+        storage: getPublicS3Status(),
+        needsInstall,
+        nodeVersion: process.version,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      res.status(503).json({
+        ok: false,
+        db: 'error',
+        error: err?.message || 'Base PostgreSQL inaccessible',
+      });
+    }
+  });
+
+  // 2. État de l'installation (public, sans secrets)
+  r.get('/install/status', async (_req, res) => {
+    try {
+      let dbConnected = false;
+      let tableCount = 0;
+      let dbError: string | null = null;
+      try {
+        const resTables = await db.execute(
+          sql`SELECT COUNT(*)::int AS c FROM information_schema.tables WHERE table_schema = 'public'`
+        );
+        dbConnected = true;
+        tableCount = Number((resTables.rows?.[0] as any)?.c || 0);
+      } catch (e: any) {
+        dbError = e?.message || 'Connexion PostgreSQL impossible';
+      }
+
+      const needsInstall = dbConnected ? await isProductionInstallerPending() : false;
+      let installedAt: string | null = null;
+      if (dbConnected && !needsInstall) {
+        try {
+          const compRows = await db.select({ ws: companySettings.workspaceModulesConfig }).from(companySettings).limit(1);
+          installedAt = (compRows[0]?.ws as any)?._installation?.installedAt || null;
+        } catch {
+          // ignore
+        }
+      }
+
+      res.json({
+        needsInstall,
+        installed: !needsInstall,
+        installedAt,
+        isProductionHost: isCleanProductionHost(),
+        db: {
+          connected: dbConnected,
+          tableCount,
+          error: dbError,
+          ...getDatabaseConnectionSummary(),
+        },
+        storage: getPublicS3Status(),
+        nodeVersion: process.version,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur vérification statut installation' });
+    }
+  });
+
+  // 3. Test Cellar S3 pendant l'assistant d'installation uniquement (verrouillé après installation)
+  r.post('/install/test-storage', async (_req, res) => {
+    try {
+      const pending = await isProductionInstallerPending();
+      if (!pending) {
+        return res.status(403).json({ error: 'Installation déjà finalisée. Utilisez l’espace Administration.' });
+      }
+      const result = await testS3StorageConnection();
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(400).json({
+        ok: false,
+        message: err?.message || 'Impossible de joindre le stockage S3 Cellar.',
+      });
+    }
+  });
+
+  // 4. Finalisation atomique et unique de l'installation production
+  r.post('/install/complete', async (req, res) => {
+    try {
+      const pending = await isProductionInstallerPending();
+      if (!pending) {
+        return res.status(409).json({
+          error: 'Le logiciel est déjà installé et verrouillé. Connectez-vous avec votre compte Super Administrateur.',
+        });
+      }
+      if (installInFlight) {
+        return res.status(409).json({ error: 'Installation déjà en cours, veuillez patienter quelques secondes.' });
+      }
+
+      const parsed = installCompleteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0];
+        return res.status(400).json({
+          error: firstIssue?.message || 'Données d’installation invalides.',
+          details: parsed.error.flatten(),
+        });
+      }
+
+      const d = parsed.data;
+      const hasUpper = /[A-Z]/.test(d.adminPassword);
+      const hasLower = /[a-z]/.test(d.adminPassword);
+      const hasDigit = /\d/.test(d.adminPassword);
+      if (!hasUpper || !hasLower || !hasDigit) {
+        return res.status(400).json({
+          error: 'Le mot de passe administrateur doit contenir au moins 1 majuscule, 1 minuscule et 1 chiffre.',
+        });
+      }
+
+      installInFlight = true;
+      try {
+        const passwordHash = hashPassword(d.adminPassword);
+        await runProductionInstallation({
+          companyName: d.companyName,
+          tradeName: d.tradeName,
+          email: d.email,
+          phone: d.phone,
+          siret: d.siret,
+          vatNumber: d.vatNumber,
+          address: d.address,
+          postalCode: d.postalCode,
+          city: d.city,
+          countryIso: d.countryIso,
+          website: d.website,
+          currency: d.currency,
+          adminFirstName: d.adminFirstName,
+          adminLastName: d.adminLastName,
+          adminEmail: d.adminEmail,
+          adminPasswordHash: passwordHash,
+          includeSampleData: d.includeSampleData,
+        });
+
+        const [createdAdmin] = await db
+          .select()
+          .from(employees)
+          .where(eq(employees.email, d.adminEmail.trim().toLowerCase()))
+          .limit(1);
+
+        if (!createdAdmin) {
+          throw new Error('Compte Super Administrateur introuvable après installation.');
+        }
+
+        const timeoutSec = 8 * 60 * 60;
+        const exp = Date.now() + timeoutSec * 1000;
+        const rawToken = signEmployeeSession({
+          empId: createdAdmin.id,
+          email: createdAdmin.email,
+          exp,
+        });
+
+        res.setHeader('Set-Cookie', buildAdminCookieHeader(rawToken, timeoutSec));
+        return res.json({
+          ok: true,
+          token: `${NATIVE_ADMIN_BEARER_PREFIX}${rawToken}`,
+          expiresAt: exp,
+          employee: sanitizeEmployeeRow(createdAdmin),
+        });
+      } finally {
+        installInFlight = false;
+      }
+    } catch (err: any) {
+      console.error('Production installation error:', err);
+      return res.status(500).json({
+        error: err?.message || 'Erreur lors de la finalisation de l’installation.',
+      });
+    }
+  });
+
+  // 5. Connexion Administrateur native (Email + Mot de passe haché scrypt)
+  r.post('/auth/admin-login', async (req, res) => {
+    try {
+      const parsed = adminLoginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Identifiants invalides.' });
+      }
+      const email = parsed.data.email.trim().toLowerCase();
+      const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+      const rateKey = `${ip}:${email}`;
+      if (!checkLoginRateLimit(rateKey)) {
+        return res.status(429).json({
+          error: 'Trop de tentatives de connexion. Veuillez patienter 15 minutes avant de réessayer.',
+        });
+      }
+
+      const rows = await db
+        .select()
+        .from(employees)
+        .where(sql`LOWER(${employees.email}) = ${email}`)
+        .limit(1);
+
+      if (rows.length === 0) {
+        return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
+      }
+      const emp = rows[0];
+      if (!emp.isActive) {
+        return res.status(403).json({ error: 'Ce compte administrateur est désactivé.' });
+      }
+      if (!emp.passwordHash || !verifyPassword(parsed.data.password, emp.passwordHash)) {
+        return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
+      }
+
+      clearLoginRateLimit(rateKey);
+      const timeoutMin = Math.max(15, Math.min(43200, emp.sessionTimeoutMinutes || 480));
+      const timeoutSec = timeoutMin * 60;
+      const exp = Date.now() + timeoutSec * 1000;
+      const rawToken = signEmployeeSession({
+        empId: emp.id,
+        email: emp.email,
+        exp,
+      });
+
+      res.setHeader('Set-Cookie', buildAdminCookieHeader(rawToken, timeoutSec));
+      return res.json({
+        ok: true,
+        token: `${NATIVE_ADMIN_BEARER_PREFIX}${rawToken}`,
+        expiresAt: exp,
+        employee: sanitizeEmployeeRow(emp),
+      });
+    } catch (err: any) {
+      console.error('Native admin login error:', err);
+      return res.status(500).json({ error: 'Erreur lors de la connexion administrateur.' });
+    }
+  });
+
+  // 6. Vérification / restauration de session administrateur native au rechargement de page
+  r.get('/auth/admin-me', async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      let rawToken = '';
+      if (authHeader && authHeader.startsWith(`Bearer ${NATIVE_ADMIN_BEARER_PREFIX}`)) {
+        rawToken = authHeader.slice(`Bearer ${NATIVE_ADMIN_BEARER_PREFIX}`.length).trim();
+      } else {
+        const cookies = parseCookies(req.headers.cookie);
+        if (cookies.erp_admin_session) {
+          rawToken = cookies.erp_admin_session;
+        }
+      }
+      if (!rawToken) {
+        return res.json({ authenticated: false, employee: null, token: null });
+      }
+      const payload = verifyEmployeeSession(rawToken);
+      if (!payload || !payload.email) {
+        return res.json({ authenticated: false, employee: null, token: null });
+      }
+      const empRows = payload.empId
+        ? await db.select().from(employees).where(eq(employees.id, payload.empId)).limit(1)
+        : await db.select().from(employees).where(eq(employees.email, payload.email)).limit(1);
+      if (empRows.length === 0 || !empRows[0].isActive) {
+        return res.json({ authenticated: false, employee: null, token: null });
+      }
+      return res.json({
+        authenticated: true,
+        token: `${NATIVE_ADMIN_BEARER_PREFIX}${rawToken}`,
+        expiresAt: payload.exp,
+        employee: sanitizeEmployeeRow(empRows[0]),
+      });
+    } catch {
+      return res.json({ authenticated: false, employee: null, token: null });
+    }
+  });
+
+  // 7. Déconnexion administrateur native
+  r.post('/auth/admin-logout', (_req, res) => {
+    res.setHeader('Set-Cookie', buildAdminCookieHeader('', 0));
+    res.json({ ok: true });
+  });
+
+  return r;
+}
