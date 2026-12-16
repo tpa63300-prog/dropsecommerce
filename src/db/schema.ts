@@ -1126,6 +1126,47 @@ export const attributeValues = pgTable('attribute_values', {
 ]);
 
 // ============================================================================
+// CARACTÉRISTIQUES PRODUITS (STYLE PRESTASHOP 8.1 : MATIÈRE, ORIGINE, PUISSANCE...)
+// ============================================================================
+export const productFeatures = pgTable('product_features', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(), // ex: Matière, Origine, Puissance, Composition
+  publicName: text('public_name').notNull(), // affiché sur la fiche technique vitrine
+  unit: text('unit').notNull().default(''), // unité optionnelle (W, kg, cm, mAh...)
+  showInProductSheet: boolean('show_in_product_sheet').notNull().default(true),
+  showInFilters: boolean('show_in_filters').notNull().default(true),
+  translations: jsonb('translations').$type<Record<string, { name: string; publicName: string }>>().notNull().default({}),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_product_features_active_sort').on(t.isActive, t.sortOrder),
+]);
+
+export const productFeatureValues = pgTable('product_feature_values', {
+  id: serial('id').primaryKey(),
+  featureId: integer('feature_id').references(() => productFeatures.id, { onDelete: 'cascade' }).notNull(),
+  value: text('value').notNull(), // valeur prédéfinie (ex: Aluminium anodisé, France, USB-C...)
+  translations: jsonb('translations').$type<Record<string, string>>().notNull().default({}),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+}, (t) => [
+  index('idx_product_feature_values_feat').on(t.featureId, t.sortOrder),
+]);
+
+export const productFeatureAssignments = pgTable('product_feature_assignments', {
+  id: serial('id').primaryKey(),
+  productId: integer('product_id').references(() => products.id, { onDelete: 'cascade' }).notNull(),
+  featureId: integer('feature_id').references(() => productFeatures.id, { onDelete: 'cascade' }).notNull(),
+  featureValueId: integer('feature_value_id').references(() => productFeatureValues.id, { onDelete: 'set null' }),
+  customValue: text('custom_value').notNull().default(''),
+  sortOrder: integer('sort_order').notNull().default(0),
+}, (t) => [
+  index('idx_prod_feat_assign_prod').on(t.productId, t.sortOrder),
+  index('idx_prod_feat_assign_feat').on(t.featureId),
+]);
+
+// ============================================================================
 // MATCHING CENTRALISÉ DES MODULES (FOURNISSEURS, MARKETPLACES, EBP, PAIEMENTS)
 // ============================================================================
 export const moduleMappings = pgTable('module_mappings', {

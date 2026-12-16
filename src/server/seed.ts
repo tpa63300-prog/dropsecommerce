@@ -37,6 +37,8 @@ import {
   footerLinks,
   attributeGroups,
   attributeValues,
+  productFeatures,
+  productFeatureValues,
   moduleMappings,
   companyDocSections,
   accountingAccounts,
@@ -1680,6 +1682,83 @@ async function backfillUpgrades(): Promise<void> {
       { groupId: gPlug.id, name: 'Prise EU (Type C/E)', sortOrder: 1 },
       { groupId: gPlug.id, name: 'USB-C Power Delivery', sortOrder: 2 },
       { groupId: gPlug.id, name: 'Prise UK (Type G)', sortOrder: 3 },
+    ]);
+  }
+
+  // 20b. Seed PrestaShop-style Product Features & Values (Caractéristiques techniques)
+  const existingFeatures = await db.select().from(productFeatures);
+  if (existingFeatures.length === 0) {
+    const [fMaterial] = await db.insert(productFeatures).values({
+      name: 'Matière',
+      publicName: 'Matière',
+      unit: '',
+      showInProductSheet: true,
+      showInFilters: true,
+      sortOrder: 1,
+      isActive: true,
+    }).returning();
+    const [fOrigin] = await db.insert(productFeatures).values({
+      name: 'Origine / Fabrication',
+      publicName: 'Origine',
+      unit: '',
+      showInProductSheet: true,
+      showInFilters: true,
+      sortOrder: 2,
+      isActive: true,
+    }).returning();
+    const [fConnectivity] = await db.insert(productFeatures).values({
+      name: 'Connectivité',
+      publicName: 'Connectivité',
+      unit: '',
+      showInProductSheet: true,
+      showInFilters: true,
+      sortOrder: 3,
+      isActive: true,
+    }).returning();
+    const [fPower] = await db.insert(productFeatures).values({
+      name: 'Alimentation / Puissance',
+      publicName: 'Alimentation',
+      unit: '',
+      showInProductSheet: true,
+      showInFilters: true,
+      sortOrder: 4,
+      isActive: true,
+    }).returning();
+    const [fProtection] = await db.insert(productFeatures).values({
+      name: 'Indice de protection / Norme',
+      publicName: 'Protection',
+      unit: '',
+      showInProductSheet: true,
+      showInFilters: true,
+      sortOrder: 5,
+      isActive: true,
+    }).returning();
+
+    await db.insert(productFeatureValues).values([
+      { featureId: fMaterial.id, value: 'Aluminium anodisé', sortOrder: 1 },
+      { featureId: fMaterial.id, value: 'Acier inoxydable 304', sortOrder: 2 },
+      { featureId: fMaterial.id, value: 'ABS haute résistance', sortOrder: 3 },
+      { featureId: fMaterial.id, value: 'Silicone alimentaire', sortOrder: 4 },
+      { featureId: fMaterial.id, value: 'Coton Bio 100%', sortOrder: 5 },
+      { featureId: fMaterial.id, value: 'Cuir véritable', sortOrder: 6 },
+      { featureId: fOrigin.id, value: 'France', sortOrder: 1 },
+      { featureId: fOrigin.id, value: 'Union Européenne', sortOrder: 2 },
+      { featureId: fOrigin.id, value: 'Allemagne', sortOrder: 3 },
+      { featureId: fOrigin.id, value: 'Italie', sortOrder: 4 },
+      { featureId: fOrigin.id, value: 'Import International', sortOrder: 5 },
+      { featureId: fConnectivity.id, value: 'USB-C', sortOrder: 1 },
+      { featureId: fConnectivity.id, value: 'Bluetooth 5.3', sortOrder: 2 },
+      { featureId: fConnectivity.id, value: 'Wi-Fi 6', sortOrder: 3 },
+      { featureId: fConnectivity.id, value: 'Filaire', sortOrder: 4 },
+      { featureId: fConnectivity.id, value: 'Sans fil', sortOrder: 5 },
+      { featureId: fPower.id, value: 'Batterie rechargeable', sortOrder: 1 },
+      { featureId: fPower.id, value: 'Secteur 230V', sortOrder: 2 },
+      { featureId: fPower.id, value: 'USB 5V', sortOrder: 3 },
+      { featureId: fPower.id, value: 'Solaire', sortOrder: 4 },
+      { featureId: fProtection.id, value: 'IP54 (Éclaboussures)', sortOrder: 1 },
+      { featureId: fProtection.id, value: 'IP65 (Étanche poussière/eau)', sortOrder: 2 },
+      { featureId: fProtection.id, value: 'IP67 (Immersion temporaire)', sortOrder: 3 },
+      { featureId: fProtection.id, value: 'IP68 (Étanche total)', sortOrder: 4 },
     ]);
   }
 

@@ -7,6 +7,8 @@ import { recordAiUsage } from './ai.ts';
 import {
   attributeGroups,
   attributeValues,
+  productFeatures,
+  productFeatureValues,
   moduleMappings,
   companyDocSections,
   companyDocuments,
@@ -270,6 +272,163 @@ export function createAdvancedAdminRouter() {
     } catch (e) {
       console.error(e);
       res.status(500).json({ error: 'Erreur suppression valeur d’attribut.' });
+    }
+  });
+
+  // =========================================================================
+  // 1b. CARACTÉRISTIQUES PRODUITS (STYLE PRESTASHOP 8.1)
+  // =========================================================================
+  router.get('/features', async (_req, res) => {
+    try {
+      const [feats, vals] = await Promise.all([
+        db.select().from(productFeatures).orderBy(asc(productFeatures.sortOrder), asc(productFeatures.id)),
+        db.select().from(productFeatureValues).orderBy(asc(productFeatureValues.sortOrder), asc(productFeatureValues.id)),
+      ]);
+      res.json(feats.map((f) => ({ ...f, values: vals.filter((v) => v.featureId === f.id) })));
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur chargement des caractéristiques.' });
+    }
+  });
+
+  const featureSchema = z.object({
+    name: z.string().min(1).max(120),
+    publicName: z.string().min(1).max(120),
+    unit: z.string().max(32).default(''),
+    showInProductSheet: z.boolean().default(true),
+    showInFilters: z.boolean().default(true),
+    translations: z.record(z.string(), z.object({ name: z.string(), publicName: z.string() })).default({}),
+    sortOrder: z.number().int().min(0).default(10),
+    isActive: z.boolean().default(true),
+  });
+
+  router.post('/features', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const s = featureSchema.safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Caractéristique invalide.' });
+    try {
+      const [created] = await db.insert(productFeatures).values({
+        name: s.data.name.trim(),
+        publicName: s.data.publicName.trim(),
+        unit: s.data.unit.trim(),
+        showInProductSheet: s.data.showInProductSheet,
+        showInFilters: s.data.showInFilters,
+        translations: s.data.translations,
+        sortOrder: s.data.sortOrder,
+        isActive: s.data.isActive,
+      }).returning();
+      await logEmployeeAction(req, 'create', 'product_feature', `Caractéristique créée : ${created.name}`);
+      res.status(201).json({ ...created, values: [] });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur création de la caractéristique.' });
+    }
+  });
+
+  router.put('/features/:id', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    const s = featureSchema.partial().safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Données invalides.' });
+    try {
+      const patch: Record<string, unknown> = {};
+      if (s.data.name !== undefined) patch.name = s.data.name.trim();
+      if (s.data.publicName !== undefined) patch.publicName = s.data.publicName.trim();
+      if (s.data.unit !== undefined) patch.unit = s.data.unit.trim();
+      if (s.data.showInProductSheet !== undefined) patch.showInProductSheet = s.data.showInProductSheet;
+      if (s.data.showInFilters !== undefined) patch.showInFilters = s.data.showInFilters;
+      if (s.data.translations !== undefined) patch.translations = s.data.translations;
+      if (s.data.sortOrder !== undefined) patch.sortOrder = s.data.sortOrder;
+      if (s.data.isActive !== undefined) patch.isActive = s.data.isActive;
+      const [updated] = await db.update(productFeatures).set(patch).where(eq(productFeatures.id, id)).returning();
+      if (!updated) return res.status(404).json({ error: 'Caractéristique introuvable.' });
+      await logEmployeeAction(req, 'update', 'product_feature', `Caractéristique modifiée : ${updated.name}`);
+      res.json(updated);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur modification de la caractéristique.' });
+    }
+  });
+
+  router.delete('/features/:id', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'delete')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      const [deleted] = await db.delete(productFeatures).where(eq(productFeatures.id, id)).returning();
+      if (!deleted) return res.status(404).json({ error: 'Caractéristique introuvable.' });
+      await logEmployeeAction(req, 'delete', 'product_feature', `Caractéristique supprimée : ${deleted.name}`);
+      res.json({ deleted: true });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur suppression de la caractéristique.' });
+    }
+  });
+
+  const featureValueSchema = z.object({
+    featureId: z.number().int().positive(),
+    value: z.string().min(1).max(200),
+    translations: z.record(z.string(), z.string()).default({}),
+    sortOrder: z.number().int().min(0).default(10),
+    isActive: z.boolean().default(true),
+  });
+
+  router.post('/features/values', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const s = featureValueSchema.safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Valeur de caractéristique invalide.' });
+    try {
+      const [created] = await db.insert(productFeatureValues).values({
+        featureId: s.data.featureId,
+        value: s.data.value.trim(),
+        translations: s.data.translations,
+        sortOrder: s.data.sortOrder,
+        isActive: s.data.isActive,
+      }).returning();
+      await logEmployeeAction(req, 'create', 'product_feature_value', `Valeur de caractéristique ajoutée : ${created.value}`);
+      res.status(201).json(created);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur création valeur de caractéristique.' });
+    }
+  });
+
+  router.put('/features/values/:id', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    const s = featureValueSchema.partial().safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Données invalides.' });
+    try {
+      const patch: Record<string, unknown> = {};
+      if (s.data.featureId !== undefined) patch.featureId = s.data.featureId;
+      if (s.data.value !== undefined) patch.value = s.data.value.trim();
+      if (s.data.translations !== undefined) patch.translations = s.data.translations;
+      if (s.data.sortOrder !== undefined) patch.sortOrder = s.data.sortOrder;
+      if (s.data.isActive !== undefined) patch.isActive = s.data.isActive;
+      const [updated] = await db.update(productFeatureValues).set(patch).where(eq(productFeatureValues.id, id)).returning();
+      if (!updated) return res.status(404).json({ error: 'Valeur introuvable.' });
+      await logEmployeeAction(req, 'update', 'product_feature_value', `Valeur de caractéristique modifiée : ${updated.value}`);
+      res.json(updated);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur modification valeur de caractéristique.' });
+    }
+  });
+
+  router.delete('/features/values/:id', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'delete')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      const [deleted] = await db.delete(productFeatureValues).where(eq(productFeatureValues.id, id)).returning();
+      if (!deleted) return res.status(404).json({ error: 'Valeur introuvable.' });
+      await logEmployeeAction(req, 'delete', 'product_feature_value', `Valeur de caractéristique supprimée : ${deleted.value}`);
+      res.json({ deleted: true });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur suppression valeur de caractéristique.' });
     }
   });
 

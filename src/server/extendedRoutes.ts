@@ -46,6 +46,9 @@ import {
   savTickets,
   giftCards,
   loyaltyLedger,
+  productFeatures,
+  productFeatureValues,
+  productFeatureAssignments,
 } from '../db/schema.ts';
 import { enforcePermission, logEmployeeAction, type AuthRequest } from '../middleware/auth.ts';
 import { generateProductManualFromScratch, translateManualFromImageOrText } from './ai.ts';
@@ -1170,6 +1173,9 @@ export function createStorefrontPublicRouter(): Router {
         warrantyRows,
         conditionRows,
         finalizedVideoRows,
+        featureRows,
+        featureValueRows,
+        featureAssignRows,
       ] = await Promise.all([
         db.select().from(companySettings).limit(1),
         db.select().from(languages).where(eq(languages.isActive, true)).orderBy(languages.sortOrder),
@@ -1194,7 +1200,13 @@ export function createStorefrontPublicRouter(): Router {
         db.select().from(productWarranties).where(eq(productWarranties.isActive, true)).orderBy(productWarranties.sortOrder),
         db.select().from(productConditions).where(eq(productConditions.isActive, true)).orderBy(productConditions.sortOrder),
         db.select().from(aiVideoProjects).where(eq(aiVideoProjects.status, 'finalized')),
+        db.select().from(productFeatures).where(eq(productFeatures.isActive, true)).orderBy(productFeatures.sortOrder).catch(() => []),
+        db.select().from(productFeatureValues).where(eq(productFeatureValues.isActive, true)).orderBy(productFeatureValues.sortOrder).catch(() => []),
+        db.select().from(productFeatureAssignments).orderBy(productFeatureAssignments.sortOrder).catch(() => []),
       ]);
+
+      const featureById = new Map(featureRows.map((f) => [f.id, f]));
+      const featureValById = new Map(featureValueRows.map((v) => [v.id, v]));
 
       const publicPaymentMethods = activeModuleRows
         .filter((m) => m.category.startsWith('payment_'))
@@ -1317,6 +1329,27 @@ export function createStorefrontPublicRouter(): Router {
                 isDefault: v.isDefault,
               })),
             hasManual: manualRows.some((m) => m.productId === p.id && m.status === 'finalise'),
+            features: featureAssignRows
+              .filter((fa) => fa.productId === p.id)
+              .map((fa) => {
+                const feat = featureById.get(fa.featureId);
+                if (!feat) return null;
+                const valRow = fa.featureValueId ? featureValById.get(fa.featureValueId) : null;
+                const resolvedVal = (fa.customValue || '').trim() || valRow?.value || '';
+                if (!resolvedVal) return null;
+                return {
+                  featureId: feat.id,
+                  name: feat.name,
+                  publicName: feat.publicName || feat.name,
+                  unit: feat.unit || '',
+                  value: resolvedVal,
+                  showInProductSheet: feat.showInProductSheet,
+                  showInFilters: feat.showInFilters,
+                  translations: feat.translations || {},
+                  valueTranslations: valRow?.translations || {},
+                };
+              })
+              .filter((x): x is NonNullable<typeof x> => Boolean(x)),
           };
         });
 

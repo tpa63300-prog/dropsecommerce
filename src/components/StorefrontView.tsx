@@ -179,6 +179,17 @@ interface StorefrontProduct {
     virtualStock: number;
     isDefault: boolean;
   }[];
+  features?: {
+    featureId: number;
+    name: string;
+    publicName: string;
+    unit: string;
+    value: string;
+    showInProductSheet: boolean;
+    showInFilters: boolean;
+    translations?: Record<string, { name: string; publicName: string }>;
+    valueTranslations?: Record<string, string>;
+  }[];
   hasManual: boolean;
   warrantyId?: number | null;
   conditionId?: number | null;
@@ -4429,23 +4440,65 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
           </div>
         );
 
-      case 'description':
+      case 'description': {
+        const sheetFeatures = (prod.features || []).filter((f) => f.showInProductSheet !== false);
         return (
-          <div
-            key={block.key}
-            className="p-5 rounded-md border space-y-2"
-            style={{ borderColor: theme.borderColor, backgroundColor: theme.surfaceBg }}
-          >
-            <h2 className="text-base font-bold" style={{ color: theme.textColor, fontFamily: theme.fontDisplay }}>
-              Description détaillée
-            </h2>
-            <SafeRichHtmlDisplay
-              html={loc.description || loc.shortDescription || 'Fiche technique complète disponible.'}
-              className="text-sm leading-relaxed"
-              style={{ color: theme.textColor }}
-            />
+          <div key={block.key} className="space-y-4">
+            <div
+              className="p-5 rounded-md border space-y-2"
+              style={{ borderColor: theme.borderColor, backgroundColor: theme.surfaceBg }}
+            >
+              <h2 className="text-base font-bold" style={{ color: theme.textColor, fontFamily: theme.fontDisplay }}>
+                Description détaillée
+              </h2>
+              <SafeRichHtmlDisplay
+                html={loc.description || loc.shortDescription || 'Fiche technique complète disponible.'}
+                className="text-sm leading-relaxed"
+                style={{ color: theme.textColor }}
+              />
+            </div>
+            {sheetFeatures.length > 0 && (
+              <div
+                className="p-5 rounded-md border space-y-3"
+                style={{ borderColor: theme.borderColor, backgroundColor: theme.surfaceBg }}
+              >
+                <h2 className="text-base font-bold" style={{ color: theme.textColor, fontFamily: theme.fontDisplay }}>
+                  Fiche technique &amp; Caractéristiques
+                </h2>
+                <div className="overflow-hidden rounded border" style={{ borderColor: theme.borderColor }}>
+                  <table className="w-full text-sm">
+                    <tbody>
+                      {sheetFeatures.map((feat, fIdx) => {
+                        const featLabel =
+                          (lang !== 'fr' && (feat.translations?.[lang]?.publicName || feat.translations?.[lang]?.name)) ||
+                          feat.publicName ||
+                          feat.name;
+                        const featVal =
+                          (lang !== 'fr' && feat.valueTranslations?.[lang]) || feat.value;
+                        return (
+                          <tr
+                            key={`${feat.featureId}-${fIdx}`}
+                            style={{
+                              backgroundColor: fIdx % 2 === 0 ? 'transparent' : 'rgba(148, 163, 184, 0.08)',
+                              borderTop: fIdx > 0 ? `1px solid ${theme.borderColor}` : undefined,
+                            }}
+                          >
+                            <td className="px-4 py-2.5 font-semibold w-2/5 opacity-80">{featLabel}</td>
+                            <td className="px-4 py-2.5">
+                              {featVal}
+                              {feat.unit ? ` ${feat.unit}` : ''}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         );
+      }
 
       case 'related_products': {
         const related = catalog.products.filter((x) => x.id !== prod.id).slice(0, 4);

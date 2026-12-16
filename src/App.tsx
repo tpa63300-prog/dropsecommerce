@@ -129,7 +129,7 @@ const SECTION_TITLES: Record<NativeNavSection, { group: string; title: string }>
   catalog: { group: 'Vendre', title: 'Catalogue Produits' },
   all_drafts: { group: 'Vendre', title: 'Tous les brouillons' },
   categories: { group: 'Vendre', title: 'Catégorie & Sous-cat.' },
-  combinations: { group: 'Vendre', title: 'Combinaisons de produits' },
+  combinations: { group: 'Vendre', title: 'Combinaisons & Caractéristiques' },
   customers: { group: 'Vendre', title: 'Clients & Sources' },
   documents: { group: 'Vendre', title: 'Documents PDF (Bons de commande, Factures, BL, Avoirs)' },
   dropship_suppliers: { group: 'Vendre', title: 'Fournisseurs dropship' },

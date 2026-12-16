@@ -248,7 +248,7 @@ export const DEFAULT_ADMIN_MENU_ITEMS: AdminMenuItemConfig[] = [
   { id: 'catalog', label: 'Catalogue', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 3, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.catalog) },
   { id: 'all_drafts', label: 'Tous les brouillons', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 4, allowedRoles: [], customTabs: [] },
   { id: 'categories', label: 'Catégorie & Sous-cat.', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 5, allowedRoles: [], customTabs: [] },
-  { id: 'combinations', label: 'Combinaisons de produits', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 6, allowedRoles: [], customTabs: [] },
+  { id: 'combinations', label: 'Combinaisons & Caractéristiques', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 6, allowedRoles: [], customTabs: [] },
   { id: 'customers', label: 'Clients', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 7, allowedRoles: [], customTabs: [] },
   { id: 'documents', label: 'Documents PDF', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 9, allowedRoles: [], customTabs: [] },
   { id: 'dropship_suppliers', label: 'Fournisseurs dropship', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 10, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.dropship_suppliers) },
@@ -428,10 +428,15 @@ export function resolveAdminMenuItems(uiCfg?: AdminUiConfig | null): AdminMenuIt
     const hit = savedById.get(def.id);
     const sid = resolveSectionIdForGroup(hit?.group || def.group, hit?.sectionId || def.sectionId, sections);
     const secLabel = sectionById.get(sid)?.label || def.group;
+    const upgradedLabel =
+      def.id === 'combinations' && (!hit?.label || hit.label === 'Combinaisons de produits')
+        ? def.label
+        : hit?.label || def.label;
     return {
       ...def,
       ...(hit || {}),
       id: def.id,
+      label: upgradedLabel,
       order: hasReorgMenus && typeof hit?.order === 'number' ? hit.order : def.order,
       isCustom: false,
       sectionId: sid,

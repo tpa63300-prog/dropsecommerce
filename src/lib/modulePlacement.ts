@@ -42,7 +42,7 @@ export const ADMIN_MENU_CATALOG: AdminMenuCatalogItem[] = [
   { id: 'catalog', label: 'Catalogue', group: 'Vendre' },
   { id: 'all_drafts', label: 'Tous les brouillons', group: 'Vendre' },
   { id: 'categories', label: 'Catégorie & Sous-cat.', group: 'Vendre' },
-  { id: 'combinations', label: 'Combinaisons de produits', group: 'Vendre' },
+  { id: 'combinations', label: 'Combinaisons & Caractéristiques', group: 'Vendre' },
   { id: 'customers', label: 'Clients', group: 'Vendre' },
   { id: 'documents', label: 'Documents PDF', group: 'Vendre' },
   { id: 'dropship_suppliers', label: 'Fournisseurs dropship', group: 'Vendre' },

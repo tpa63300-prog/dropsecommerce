@@ -54,6 +54,9 @@ import {
   contactMessages,
   attributeGroups,
   attributeValues,
+  productFeatures,
+  productFeatureValues,
+  productFeatureAssignments,
   moduleMappings,
   companyDocSections,
   companyDocuments,
@@ -571,6 +574,9 @@ async function startServer() {
         conditionRows,
         cronLogRows,
         openSavTicketRows,
+        featureRows,
+        featureValRows,
+        featureAssignRows,
       ] = await Promise.all([
         db.select().from(aiVideoProjects).orderBy(desc(aiVideoProjects.updatedAt)),
         db.select().from(externalScrapeSites).orderBy(desc(externalScrapeSites.updatedAt)),
@@ -584,6 +590,9 @@ async function startServer() {
         db.select().from(productConditions).orderBy(asc(productConditions.sortOrder), asc(productConditions.id)),
         db.select().from(cronExecutionLogs).orderBy(desc(cronExecutionLogs.createdAt)).limit(100),
         db.select({ id: savTickets.id, status: savTickets.status }).from(savTickets).catch(() => []),
+        db.select().from(productFeatures).orderBy(asc(productFeatures.sortOrder), asc(productFeatures.id)).catch(() => []),
+        db.select().from(productFeatureValues).orderBy(asc(productFeatureValues.sortOrder), asc(productFeatureValues.id)).catch(() => []),
+        db.select().from(productFeatureAssignments).orderBy(asc(productFeatureAssignments.sortOrder), asc(productFeatureAssignments.id)).catch(() => []),
       ]);
 
       // Indexation O(N) en mémoire pour supporter des milliers de produits/commandes sans boucles imbriquées O(N²)
@@ -604,6 +613,7 @@ async function startServer() {
       const packItemsByProd = groupByKey(packRows, (pk) => pk.packProductId);
       const variantsByProd = groupByKey(variantRows, (v) => v.productId);
       const linksByProd = groupByKey(linkRows, (l) => l.productId);
+      const featuresByProd = groupByKey(featureAssignRows, (fa) => fa.productId);
       const rangesByCarrier = groupByKey(rangeRows, (r) => r.carrierId);
 
       const enrichedProducts = productRows.map((p) => ({
@@ -613,6 +623,7 @@ async function startServer() {
         packItems: packItemsByProd.get(p.id) || [],
         variants: variantsByProd.get(p.id) || [],
         supplierLinks: linksByProd.get(p.id) || [],
+        features: featuresByProd.get(p.id) || [],
       }));
 
       const enrichedCarriers = carrierRows.map((c) => ({
@@ -819,6 +830,10 @@ async function startServer() {
         attributeGroups: attrGroupRows.map((g) => ({
           ...g,
           values: attrValRows.filter((v) => v.groupId === g.id),
+        })),
+        productFeatures: featureRows.map((f) => ({
+          ...f,
+          values: featureValRows.filter((v) => v.featureId === f.id),
         })),
         moduleMappings: mappingRows,
         companyDocSections: docSectionRows,
@@ -1150,6 +1165,12 @@ async function startServer() {
       leadTimeDays: z.number().int().min(0).default(5),
       isPrimary: z.boolean().default(false),
     })).optional(),
+    features: z.array(z.object({
+      featureId: z.number().int().positive(),
+      featureValueId: z.number().int().positive().nullable().optional(),
+      customValue: z.string().max(240).optional().default(''),
+      sortOrder: z.number().int().min(0).optional().default(0),
+    })).optional(),
   });
 
   async function saveProductChildren(productId: number, d: z.infer<typeof productPayloadSchema>, isUpdate: boolean) {
@@ -1276,6 +1297,26 @@ async function startServer() {
             bufferStock: l.bufferStock,
             leadTimeDays: l.leadTimeDays,
             isPrimary: l.isPrimary,
+          }))
+        );
+      }
+    }
+
+    if (d.features !== undefined) {
+      if (isUpdate) {
+        await db.delete(productFeatureAssignments).where(eq(productFeatureAssignments.productId, productId));
+      }
+      const cleanFeats = d.features.filter(
+        (f) => f.featureId > 0 && (f.featureValueId != null || (f.customValue || '').trim().length > 0)
+      );
+      if (cleanFeats.length > 0) {
+        await db.insert(productFeatureAssignments).values(
+          cleanFeats.map((f, idx) => ({
+            productId,
+            featureId: f.featureId,
+            featureValueId: f.featureValueId ?? null,
+            customValue: (f.customValue || '').trim(),
+            sortOrder: f.sortOrder ?? idx + 1,
           }))
         );
       }

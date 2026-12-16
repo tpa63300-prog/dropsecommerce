@@ -14,7 +14,9 @@ import {
   Power,
   ChevronRight,
   Save,
+  SlidersHorizontal,
 } from 'lucide-react';
+import { FeaturesManagerTab } from './FeaturesManagerTab.tsx';
 
 interface Props {
   data: BootstrapData;
@@ -40,8 +42,10 @@ export function CombinationsManagerView({
   canDelete,
 }: Props) {
   const groups = data.attributeGroups || [];
+  const features = data.productFeatures || [];
   const activeLangs = data.languages.filter((l) => l.isActive);
 
+  const [subTab, setSubTab] = useState<'attributes' | 'features'>('attributes');
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(groups[0]?.id ?? null);
   const [rayonFilter, setRayonFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -202,8 +206,68 @@ export function CombinationsManagerView({
 
   return (
     <div className="space-y-4">
-      {/* Header action bar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+      {/* Onglets style PrestaShop 8.1 : Attributs & Combinaisons | Caractéristiques */}
+      <div className="bg-white border border-slate-200 rounded-lg p-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSubTab('attributes')}
+            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition ${
+              subTab === 'attributes'
+                ? 'bg-[#1D4ED8] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Attributs &amp; Combinaisons</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                subTab === 'attributes' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {groups.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('features')}
+            className={`px-3.5 py-2 rounded-md text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition ${
+              subTab === 'features'
+                ? 'bg-[#1D4ED8] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Caractéristiques</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                subTab === 'features' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {features.length}
+            </span>
+          </button>
+        </div>
+        <div className="text-[11px] text-slate-500 px-2 hidden md:block">
+          {subTab === 'attributes'
+            ? 'Attributs = déclinaisons choisies par le client (Couleur, Taille, Capacité…)'
+            : 'Caractéristiques = fiche technique fixe du produit (Matière, Origine, Puissance…)'}
+        </div>
+      </div>
+
+      {subTab === 'features' ? (
+        <FeaturesManagerTab
+          data={data}
+          onRefresh={onRefresh}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canWrite={canWrite}
+          canDelete={canDelete}
+        />
+      ) : (
+        <>
+          {/* Header action bar */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
             <Layers className="w-4 h-4 text-[#1D4ED8]" />
@@ -765,6 +829,8 @@ export function CombinationsManagerView({
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

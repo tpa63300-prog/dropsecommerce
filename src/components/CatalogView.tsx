@@ -12,6 +12,7 @@ import {
   ProductPackItem,
   ProductVariant,
   ProductSupplierLink,
+  ProductFeatureAssignment,
   SupplierWarehouseStock,
   MarketplaceStockEntry,
   Supplier,
@@ -985,7 +986,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             {forcedTab === 'supplier_drafts' && `Brouillons fournisseurs dropshipping (${supplierDrafts.length + supplierDraftProducts.length})`}
             {forcedTab === 'manual_drafts' && `Produits brouillons créés manuellement (${manualDraftProducts.length})`}
             {forcedTab === 'categories' && `Catégorie & Sous-cat. (${data.categories.length})`}
-            {forcedTab === 'combinations' && `Combinaisons de produits (${(data.attributeGroups || []).length})`}
+            {forcedTab === 'combinations' && `Combinaisons & Caractéristiques (${(data.attributeGroups || []).length} attributs · ${(data.productFeatures || []).length} caractéristiques)`}
           </div>
         )}
 
@@ -3925,6 +3926,14 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
   const [packProductPick, setPackProductPick] = useState<number | null>(null);
 
   const [variants, setVariants] = useState<ProductVariant[]>(product?.variants || []);
+  const [productFeaturesAssign, setProductFeaturesAssign] = useState<ProductFeatureAssignment[]>(
+    (product?.features || []).map((f, idx) => ({
+      featureId: f.featureId,
+      featureValueId: f.featureValueId ?? null,
+      customValue: f.customValue || '',
+      sortOrder: f.sortOrder ?? idx + 1,
+    }))
+  );
   const [supplierLinks, setSupplierLinks] = useState<ProductSupplierLink[]>(product?.supplierLinks || []);
   const [warehouses, setWarehouses] = useState<SupplierWarehouseStock[]>(product?.supplierWarehouseStocks || []);
   const [marketplaceStocks, setMarketplaceStocks] = useState<MarketplaceStockEntry[]>(product?.marketplaceStocks || []);
@@ -4163,6 +4172,9 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
         packItems: form.isPack ? packItems : [],
         variants,
         supplierLinks,
+        features: productFeaturesAssign.filter(
+          (f) => f.featureId > 0 && (f.featureValueId != null || (f.customValue || '').trim().length > 0)
+        ),
       };
       let savedRecord: Product | undefined;
       if (persistedProductId) {
@@ -4921,6 +4933,145 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                       ))}
                     </select>
                   </div>
+                </div>
+
+                {/* Caractéristiques techniques (style PrestaShop 8.1 : valeur prédéfinie ou valeur personnalisée) */}
+                <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-800">
+                      Caractéristiques produit (Fiche technique PrestaShop)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const activeFeats = (data.productFeatures || []).filter((f) => f.isActive);
+                        const firstFeat = activeFeats[0];
+                        if (!firstFeat) {
+                          onToast('Créez d’abord une caractéristique dans le menu « Combinaisons & Caractéristiques ».', 'error');
+                          return;
+                        }
+                        setProductFeaturesAssign((prev) => [
+                          ...prev,
+                          {
+                            featureId: firstFeat.id,
+                            featureValueId: firstFeat.values?.find((v) => v.isActive)?.id ?? null,
+                            customValue: '',
+                            sortOrder: prev.length + 1,
+                          },
+                        ]);
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-blue-50 text-[#1D4ED8] border border-blue-200 rounded hover:bg-blue-100 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Ajouter une caractéristique
+                    </button>
+                  </div>
+
+                  {productFeaturesAssign.length === 0 ? (
+                    <div className="text-[11px] text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-md px-3 py-2">
+                      Aucune caractéristique affectée. Ajoutez des propriétés fixes (Matière, Origine, Puissance…) qui apparaîtront dans la fiche technique de la boutique.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {productFeaturesAssign.map((row, idx) => {
+                        const featDef = (data.productFeatures || []).find((f) => f.id === row.featureId);
+                        const predefinedVals = (featDef?.values || []).filter((v) => v.isActive);
+                        return (
+                          <div
+                            key={idx}
+                            className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 bg-slate-50 border border-slate-200 rounded-md"
+                          >
+                            <div className="sm:col-span-4">
+                              <select
+                                value={row.featureId}
+                                onChange={(e) => {
+                                  const nextFeatId = Number(e.target.value);
+                                  const nextFeat = (data.productFeatures || []).find((f) => f.id === nextFeatId);
+                                  setProductFeaturesAssign((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            featureId: nextFeatId,
+                                            featureValueId: nextFeat?.values?.find((v) => v.isActive)?.id ?? null,
+                                          }
+                                        : item
+                                    )
+                                  );
+                                }}
+                                className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                              >
+                                {(data.productFeatures || [])
+                                  .filter((f) => f.isActive || f.id === row.featureId)
+                                  .map((f) => (
+                                    <option key={f.id} value={f.id}>
+                                      {f.name}{f.unit ? ` (${f.unit})` : ''}
+                                    </option>
+                                  ))}
+                              </select>
+                            </div>
+                            <div className="sm:col-span-4">
+                              <select
+                                value={row.featureValueId ?? ''}
+                                onChange={(e) => {
+                                  const valId = e.target.value ? Number(e.target.value) : null;
+                                  setProductFeaturesAssign((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? { ...item, featureValueId: valId, customValue: valId ? '' : item.customValue }
+                                        : item
+                                    )
+                                  );
+                                }}
+                                className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                              >
+                                <option value="">— Valeur prédéfinie —</option>
+                                {predefinedVals.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.value}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="sm:col-span-3">
+                              <input
+                                type="text"
+                                value={row.customValue}
+                                onChange={(e) => {
+                                  const txt = e.target.value;
+                                  setProductFeaturesAssign((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            customValue: txt,
+                                            featureValueId: txt.trim() ? null : item.featureValueId,
+                                          }
+                                        : item
+                                    )
+                                  );
+                                }}
+                                placeholder="ou valeur perso..."
+                                className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProductFeaturesAssign((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                title="Retirer cette caractéristique"
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Part I : Certificats RoHS & Manuels fournisseur (Hors ligne par défaut) */}

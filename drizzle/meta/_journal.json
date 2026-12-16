@@ -8,6 +8,13 @@
       "when": 1797421861729,
       "tag": "0000_perpetual_fabian_cortez",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797426635070,
+      "tag": "0001_large_rocket_racer",
+      "breakpoints": true
     }
   ]
 }

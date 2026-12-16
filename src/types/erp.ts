@@ -884,6 +884,7 @@ export interface Product {
   packItems: ProductPackItem[];
   variants: ProductVariant[];
   supplierLinks: ProductSupplierLink[];
+  features?: ProductFeatureAssignment[];
 }
 
 export interface ProductSupplierDoc {
@@ -1568,6 +1569,37 @@ export interface AttributeGroup {
   values: AttributeValue[];
 }
 
+export interface ProductFeatureValue {
+  id: number;
+  featureId: number;
+  value: string;
+  translations: Record<string, string>;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export interface ProductFeature {
+  id: number;
+  name: string;
+  publicName: string;
+  unit: string;
+  showInProductSheet: boolean;
+  showInFilters: boolean;
+  translations: Record<string, { name: string; publicName: string }>;
+  sortOrder: number;
+  isActive: boolean;
+  values: ProductFeatureValue[];
+}
+
+export interface ProductFeatureAssignment {
+  id?: number;
+  productId?: number;
+  featureId: number;
+  featureValueId: number | null;
+  customValue: string;
+  sortOrder?: number;
+}
+
 export interface ModuleMapping {
   id: number;
   moduleCode: string;
@@ -1867,6 +1899,7 @@ export interface BootstrapData {
   footerLinks: FooterLink[];
   contactMessages: ContactMessage[];
   attributeGroups: AttributeGroup[];
+  productFeatures?: ProductFeature[];
   moduleMappings: ModuleMapping[];
   companyDocSections: CompanyDocSection[];
   companyDocuments: CompanyDocument[];
