@@ -9,8 +9,9 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "start:clever": "npx drizzle-kit push --config=src/db/drizzle.config.ts --force && npx tsx server.ts",
-    "db:push": "npx drizzle-kit push --config=src/db/drizzle.config.ts --force",
+    "start:clever": "npx tsx server.ts",
+    "db:push": "npx tsx src/db/runMigrate.ts",
+    "db:push:kit": "npx drizzle-kit push --config=src/db/drizzle.config.ts --force",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

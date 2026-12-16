@@ -19,6 +19,11 @@ import {
 } from './passwordUtils.ts';
 import { getPublicS3Status, testS3StorageConnection } from './s3Storage.ts';
 import { NATIVE_ADMIN_BEARER_PREFIX } from '../middleware/auth.ts';
+import {
+  countPublicBaseTables,
+  getLastMigrationError,
+  runProductionMigrations,
+} from '../db/migrateProduction.ts';
 
 // Anti-brute-force léger en mémoire sur /api/auth/admin-login
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -102,11 +107,8 @@ export function createPublicPlatformRouter() {
       let tableCount = 0;
       let dbError: string | null = null;
       try {
-        const resTables = await db.execute(
-          sql`SELECT COUNT(*)::int AS c FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`
-        );
+        tableCount = await countPublicBaseTables();
         dbConnected = true;
-        tableCount = Number((resTables.rows?.[0] as any)?.c || 0);
       } catch (e: any) {
         dbError = e?.message || 'Connexion PostgreSQL impossible';
       }
@@ -135,6 +137,7 @@ export function createPublicPlatformRouter() {
           connected: dbConnected,
           tableCount,
           error: dbError,
+          migrationError: getLastMigrationError(),
           ...getDatabaseConnectionSummary(),
         },
         storage: getPublicS3Status(),
@@ -142,6 +145,33 @@ export function createPublicPlatformRouter() {
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Erreur vérification statut installation' });
+    }
+  });
+
+  // 2b. Initialisation / création des 88 tables PostgreSQL en 1 clic pendant l'installation uniquement (verrouillé après installation)
+  r.post('/install/init-db', async (_req, res) => {
+    try {
+      if (!isCleanProductionHost()) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Cette action est réservée au serveur de production externe.',
+        });
+      }
+      const pending = await isProductionInstallerPending();
+      if (!pending) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Installation déjà finalisée et verrouillée.',
+        });
+      }
+      const result = await runProductionMigrations();
+      return res.status(result.ok ? 200 : 500).json(result);
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        message: err?.message || 'Erreur lors de la création des tables PostgreSQL.',
+        error: err?.message || 'Erreur lors de la création des tables PostgreSQL.',
+      });
     }
   });
 

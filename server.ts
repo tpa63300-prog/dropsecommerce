@@ -166,6 +166,10 @@ import {
 } from './src/server/passwordUtils.ts';
 import { createPublicPlatformRouter } from './src/server/installerRoutes.ts';
 import {
+  isProductionMigrationHost,
+  runProductionMigrations,
+} from './src/db/migrateProduction.ts';
+import {
   getPublicS3Status,
   testS3StorageConnection,
   parseValidatedImageDataUrl,
@@ -293,6 +297,19 @@ function isPrivateOrReservedIp(ip: string): boolean {
 }
 
 async function startServer() {
+  if (isProductionMigrationHost()) {
+    try {
+      const mig = await runProductionMigrations();
+      if (mig.ok) {
+        console.log(`[DB] ${mig.message}`);
+      } else {
+        console.error(`[DB] Migration non bloquante échouée: ${mig.error}`);
+      }
+    } catch (migErr) {
+      console.error('[DB] Erreur inattendue lors de la migration de démarrage:', migErr);
+    }
+  }
+
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);

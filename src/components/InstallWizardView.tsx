@@ -23,6 +23,7 @@ export interface InstallStatusPayload {
     connected: boolean;
     tableCount: number;
     error: string | null;
+    migrationError?: string | null;
     provider: string;
     host: string;
     database: string;
@@ -53,6 +54,10 @@ export const InstallWizardView: React.FC<InstallWizardViewProps> = ({
 }) => {
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
+  // Initialisation schéma PostgreSQL
+  const [initializingDb, setInitializingDb] = useState(false);
+  const [dbInitResult, setDbInitResult] = useState<{ ok: boolean; message: string } | null>(null);
+
   // Test Cellar S3
   const [testingS3, setTestingS3] = useState(false);
   const [s3TestResult, setS3TestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -81,6 +86,31 @@ export const InstallWizardView: React.FC<InstallWizardViewProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleInitDb = async () => {
+    setInitializingDb(true);
+    setDbInitResult(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/install/init-db', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      const data = await res.json();
+      setDbInitResult({
+        ok: Boolean(data?.ok),
+        message: data?.message || data?.error || 'Opération terminée.',
+      });
+      await onRefreshStatus();
+    } catch (err: any) {
+      setDbInitResult({
+        ok: false,
+        message: err?.message || 'Erreur réseau lors de la création des tables PostgreSQL.',
+      });
+    } finally {
+      setInitializingDb(false);
+    }
+  };
 
   const handleTestS3 = async () => {
     setTestingS3(true);
@@ -290,9 +320,33 @@ export const InstallWizardView: React.FC<InstallWizardViewProps> = ({
                     <div>Base : <span className="font-mono text-slate-800">{status.db.database}</span></div>
                     <div>Tables détectées : <strong className="text-slate-900">{status.db.tableCount}</strong></div>
                     {status.db.error && <div className="text-red-700 mt-1">{status.db.error}</div>}
+                    {status.db.migrationError && !dbReady && (
+                      <div className="text-red-700 mt-1 break-words">
+                        Détail : {status.db.migrationError}
+                      </div>
+                    )}
                     {status.db.connected && status.db.tableCount < 50 && (
-                      <div className="text-amber-800 mt-1">
-                        Vérifiez que la variable <code className="font-mono">CC_PRE_RUN_HOOK=npm run db:push</code> est bien configurée sur Clever Cloud puis redémarrez.
+                      <div className="mt-2 space-y-2">
+                        <div className="text-amber-800">
+                          Cliquez ci-dessous pour créer automatiquement les 88 tables PostgreSQL de votre boutique.
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleInitDb}
+                          disabled={initializingDb}
+                          className="px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          {initializingDb ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Database className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {initializingDb
+                              ? 'Création des tables en cours...'
+                              : 'Créer les 88 tables PostgreSQL'}
+                          </span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -344,6 +398,23 @@ export const InstallWizardView: React.FC<InstallWizardViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              {dbInitResult && (
+                <div
+                  className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                    dbInitResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}
+                >
+                  {dbInitResult.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  )}
+                  <span className="break-words">{dbInitResult.message}</span>
+                </div>
+              )}
 
               {s3TestResult && (
                 <div
