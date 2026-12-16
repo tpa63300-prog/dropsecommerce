@@ -8,11 +8,15 @@ declare global {
 
 function buildPoolConfig(): PoolConfig {
   const uri = (process.env.POSTGRESQL_ADDON_URI || process.env.DATABASE_URL || '').trim();
+  const isCleverCloud = Boolean((process.env.POSTGRESQL_ADDON_URI || '').trim());
+  const defaultPoolMax = isCleverCloud ? 4 : 15;
+  const parsedPoolMax = Number(process.env.PG_POOL_MAX);
+  const maxConnections = Number.isFinite(parsedPoolMax) && parsedPoolMax > 0 ? parsedPoolMax : defaultPoolMax;
   const baseConfig: PoolConfig = {
-    max: Number(process.env.PG_POOL_MAX) || 15,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 15000,
-    statement_timeout: 20000,
+    max: maxConnections,
+    idleTimeoutMillis: 20000,
+    connectionTimeoutMillis: 25000,
+    statement_timeout: 25000,
   };
 
   if (uri) {

@@ -451,6 +451,7 @@ async function startServer() {
         await db.delete(employeeLogs).where(lt(employeeLogs.createdAt, cutoff));
       }
 
+      // Exécution par vagues maîtrisées (compatible PostgreSQL DEV 5 connexions sur Clever Cloud tout en restant rapide)
       const [
         langRows,
         countryRows,
@@ -464,51 +465,6 @@ async function startServer() {
         badgeRows,
         statusRows,
         aiRows,
-        catRows,
-        brandRows,
-        supplierRows,
-        ruleRows,
-        productRows,
-        imageRows,
-        videoRows,
-        packRows,
-        variantRows,
-        linkRows,
-        draftRows,
-        customerRows,
-        orderRows,
-        orderItemRows,
-        orderHistRows,
-        docRows,
-        moduleRows,
-        logRows,
-        manualRows,
-        downloadRows,
-        promoRows,
-        standardRows,
-        rgpdRows,
-        subRows,
-        campRows,
-        cmsRows,
-        footerRows,
-        contactRows,
-        attrGroupRows,
-        attrValRows,
-        mappingRows,
-        docSectionRows,
-        companyDocRows,
-        videoProjectRows,
-        extScrapeSiteRows,
-        extScrapeDraftRows,
-        extScrapeLogRows,
-        supplierPoRows,
-        shippingRuleRows,
-        reviewRows,
-        currencyRows,
-        warrantyRows,
-        conditionRows,
-        cronLogRows,
-        openSavTicketRows,
       ] = await Promise.all([
         db.select().from(languages).orderBy(asc(languages.sortOrder)),
         db.select().from(countries).orderBy(asc(countries.name)),
@@ -522,6 +478,21 @@ async function startServer() {
         db.select().from(deliveryBadges).orderBy(asc(deliveryBadges.id)),
         db.select().from(orderStatuses).orderBy(asc(orderStatuses.sortOrder)),
         db.select().from(aiSettings).limit(1),
+      ]);
+
+      const [
+        catRows,
+        brandRows,
+        supplierRows,
+        ruleRows,
+        productRows,
+        imageRows,
+        videoRows,
+        packRows,
+        variantRows,
+        linkRows,
+        draftRows,
+      ] = await Promise.all([
         db.select().from(categories).orderBy(asc(categories.sortOrder), asc(categories.name)),
         db.select().from(brands).orderBy(asc(brands.name)),
         db.select().from(suppliers).orderBy(asc(suppliers.id)),
@@ -533,6 +504,21 @@ async function startServer() {
         db.select().from(productVariants).orderBy(asc(productVariants.id)),
         db.select().from(productSupplierLinks).orderBy(asc(productSupplierLinks.id)),
         db.select().from(supplierImportDrafts).orderBy(desc(supplierImportDrafts.updatedAt)),
+      ]);
+
+      const [
+        customerRows,
+        orderRows,
+        orderItemRows,
+        orderHistRows,
+        docRows,
+        moduleRows,
+        logRows,
+        manualRows,
+        downloadRows,
+        promoRows,
+        standardRows,
+      ] = await Promise.all([
         db.select().from(customers).orderBy(desc(customers.id)),
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(orderItems).orderBy(asc(orderItems.id)),
@@ -544,6 +530,21 @@ async function startServer() {
         db.select().from(customerDownloads).orderBy(desc(customerDownloads.createdAt)).limit(200),
         db.select().from(promotions).orderBy(desc(promotions.createdAt)),
         db.select().from(productStandards).orderBy(asc(productStandards.id)),
+      ]);
+
+      const [
+        rgpdRows,
+        subRows,
+        campRows,
+        cmsRows,
+        footerRows,
+        contactRows,
+        attrGroupRows,
+        attrValRows,
+        mappingRows,
+        docSectionRows,
+        companyDocRows,
+      ] = await Promise.all([
         db.select().from(rgpdRequests).orderBy(desc(rgpdRequests.createdAt)),
         db.select().from(newsletterSubscribers).orderBy(desc(newsletterSubscribers.subscribedAt)),
         db.select().from(newsletterCampaigns).orderBy(desc(newsletterCampaigns.createdAt)),
@@ -555,6 +556,22 @@ async function startServer() {
         db.select().from(moduleMappings).orderBy(asc(moduleMappings.moduleCode), asc(moduleMappings.id)),
         db.select().from(companyDocSections).orderBy(asc(companyDocSections.sortOrder), asc(companyDocSections.id)),
         db.select().from(companyDocuments).orderBy(desc(companyDocuments.createdAt)),
+      ]);
+
+      const [
+        videoProjectRows,
+        extScrapeSiteRows,
+        extScrapeDraftRows,
+        extScrapeLogRows,
+        supplierPoRows,
+        shippingRuleRows,
+        reviewRows,
+        currencyRows,
+        warrantyRows,
+        conditionRows,
+        cronLogRows,
+        openSavTicketRows,
+      ] = await Promise.all([
         db.select().from(aiVideoProjects).orderBy(desc(aiVideoProjects.updatedAt)),
         db.select().from(externalScrapeSites).orderBy(desc(externalScrapeSites.updatedAt)),
         db.select().from(externalScrapeDrafts).orderBy(desc(externalScrapeDrafts.updatedAt)),
@@ -820,7 +837,17 @@ async function startServer() {
       });
     } catch (error: unknown) {
       console.error('Bootstrap error:', error);
-      res.status(500).json({ error: 'Impossible de charger les données du back-office.' });
+      const errObj = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+      const pgCode = errObj?.code || errObj?.cause?.code || '';
+      const rawMsg = errObj?.cause?.message || errObj?.message || '';
+      const safeDetail = req.employee?.isSuperAdmin
+        ? [pgCode, rawMsg.slice(0, 180)].filter(Boolean).join(' — ')
+        : '';
+      res.status(500).json({
+        error: safeDetail
+          ? `Impossible de charger les données du back-office (${safeDetail}).`
+          : 'Impossible de charger les données du back-office.',
+      });
     }
   });
 
