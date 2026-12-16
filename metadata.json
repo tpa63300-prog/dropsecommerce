@@ -1,0 +1,6 @@
+{
+  "name": "Logiciel e-commerce dropshipping",
+  "description": "Back-office professionnel e-commerce et dropshipping multi-fournisseurs, multilingue, OMS, gestionnaire de modules API et assistance IA sur PostgreSQL.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
