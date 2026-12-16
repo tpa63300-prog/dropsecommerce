@@ -98,6 +98,7 @@ import {
   ChevronDown,
   ChevronRight,
   Plus,
+  ExternalLink,
 } from 'lucide-react';
 
 type NativeNavSection =
@@ -805,10 +806,22 @@ export default function App() {
             'Administrateur'
           }
           adminRoleName={data?.currentEmployee?.roleName || nativeAdminUser?.roleName || 'Super Administrateur'}
-          onBackToAdmin={isAdminAuthenticated ? () => setStorefrontMode(false) : undefined}
+          onBackToAdmin={
+            isAdminAuthenticated
+              ? () => {
+                  if (typeof window !== 'undefined' && window.location.search.includes('view=store')) {
+                    window.history.replaceState({}, '', '/');
+                  }
+                  setStorefrontMode(false);
+                }
+              : undefined
+          }
           onEditProductInAdmin={
             isAdminAuthenticated
               ? (productId: number) => {
+                  if (typeof window !== 'undefined' && window.location.search.includes('view=store')) {
+                    window.history.replaceState({}, '', '/');
+                  }
                   setEditProductIdFromStorefront(productId);
                   setStorefrontMode(false);
                   setSection('catalog');
@@ -1564,25 +1577,46 @@ export default function App() {
             handleNavigate(rawTarget);
           };
 
-          const renderShortcutBtn = (lnk: AdminShortcutItem, compact = false) => (
-            <button
-              key={lnk.id}
-              type="button"
-              onClick={() => triggerShortcut(lnk)}
-              title={lnk.label}
-              style={
-                lnk.color
-                  ? { borderColor: `${lnk.color}44`, color: lnk.color }
-                  : undefined
-              }
-              className={`inline-flex items-center gap-1.5 ${
-                compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
-              } border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-md whitespace-nowrap cursor-pointer shrink-0 transition-colors`}
-            >
-              <ShortcutChipIcon kind={lnk.kind} />
-              <span>{lnk.label}</span>
-            </button>
-          );
+          const renderShortcutBtn = (lnk: AdminShortcutItem, compact = false) => {
+            const commonStyle = lnk.color
+              ? { borderColor: `${lnk.color}44`, color: lnk.color }
+              : undefined;
+            const commonClass = `inline-flex items-center gap-1.5 ${
+              compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
+            } border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold rounded-md whitespace-nowrap cursor-pointer shrink-0 transition-colors`;
+
+            if (lnk.kind === 'software_action' && lnk.actionKey === 'open_storefront') {
+              return (
+                <a
+                  key={lnk.id}
+                  href="/?view=store"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`${lnk.label} (nouvel onglet)`}
+                  style={commonStyle}
+                  className={commonClass}
+                >
+                  <ShortcutChipIcon kind={lnk.kind} />
+                  <span>{lnk.label}</span>
+                  <ExternalLink className="w-3 h-3 opacity-70" />
+                </a>
+              );
+            }
+
+            return (
+              <button
+                key={lnk.id}
+                type="button"
+                onClick={() => triggerShortcut(lnk)}
+                title={lnk.label}
+                style={commonStyle}
+                className={commonClass}
+              >
+                <ShortcutChipIcon kind={lnk.kind} />
+                <span>{lnk.label}</span>
+              </button>
+            );
+          };
 
           return (
             <>
@@ -1687,17 +1721,19 @@ export default function App() {
                       </button>
                     );
                   })()}
-                  <button
-                    type="button"
-                    onClick={() => setStorefrontMode(true)}
+                  <a
+                    href="/?view=store"
+                    target="_blank"
+                    rel="noopener noreferrer"
                     style={{ backgroundColor: uiCfg.primaryColor || '#1D4ED8' }}
-                    title="Voir le Site Vitrine"
+                    title="Ouvrir le Site Vitrine dans un nouvel onglet"
                     className="px-2 sm:px-3 py-1.5 hover:opacity-90 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <Store className="w-3.5 h-3.5 shrink-0" />
                     <span className="hidden sm:inline">Voir le Site Vitrine</span>
                     <span className="sm:hidden">Vitrine</span>
-                  </button>
+                    <ExternalLink className="w-3 h-3 shrink-0 opacity-85 hidden sm:inline" />
+                  </a>
                   <button
                     type="button"
                     onClick={loadBootstrap}
