@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
 import { AdminPaginationBar } from './AdminPaginationBar.tsx';
+import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import {
   BootstrapData,
   Order,
@@ -3577,6 +3578,151 @@ const OrderDetailView: React.FC<{
         />
       )}
       <VideoPreviewModal video={orderPreviewVideo} onClose={() => setOrderPreviewVideo(null)} />
+
+      {/* Bandeau fixe d'actions commande en bas de page (PDF, Manuels, Enregistrer, Supprimer) */}
+      {(() => {
+        const orderedProductIds = new Set(order.items.map((it) => it.productId).filter(Boolean));
+        const linkedManuals = (data.productManuals || []).filter(
+          (m) => m.isActive && m.status !== 'en_preparation' && m.productId !== null && orderedProductIds.has(m.productId)
+        );
+        const poDoc = generatedDocs.find((d) => d.type === 'purchase_order');
+        const invDoc = generatedDocs.find((d) => d.type === 'invoice');
+        const blDoc = generatedDocs.find((d) => d.type === 'delivery_slip');
+        const creditDoc = generatedDocs.find((d) => d.type === 'credit_slip');
+        return (
+          <AdminStickyActionBar
+            title={order.reference}
+            subtitle={`Canal : ${MARKETPLACE_LABELS[order.marketplaceSource] || order.marketplaceSource} · Créée le ${new Date(order.createdAt).toLocaleString('fr-FR')}`}
+            badge={
+              order.status ? (
+                <span
+                  className="px-2 py-0.5 rounded text-[10px] font-bold border border-black/10"
+                  style={{
+                    backgroundColor: order.status.color || '#E2E8F0',
+                    color: order.status.textColor || '#1E293B',
+                  }}
+                >
+                  {order.status.name}
+                </span>
+              ) : null
+            }
+            groups={[
+              {
+                key: 'pdfs',
+                label: 'Documents PDF de la commande',
+                content: (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => (poDoc ? setPreviewDoc(poDoc) : openSyntheticDoc('purchase_order'))}
+                      className="px-2.5 py-1.5 border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      title={poDoc ? `Télécharger / Imprimer Bon de commande (${poDoc.number})` : 'Ouvrir le Bon de commande PDF'}
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>Bon de commande</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => (invDoc ? setPreviewDoc(invDoc) : openSyntheticDoc('invoice'))}
+                      className="px-2.5 py-1.5 border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      title={invDoc ? `Télécharger / Imprimer Facture (${invDoc.number})` : 'Ouvrir la Facture PDF'}
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>Facture</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => (blDoc ? setPreviewDoc(blDoc) : openSyntheticDoc('delivery_slip'))}
+                      className="px-2.5 py-1.5 border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      title={blDoc ? `Télécharger / Imprimer Bon de livraison (${blDoc.number})` : 'Ouvrir le Bon de livraison PDF'}
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>Bon de livraison</span>
+                    </button>
+                    {creditDoc && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDoc(creditDoc)}
+                        className="px-2.5 py-1.5 border border-red-300 bg-red-50 hover:bg-red-100 text-red-900 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span>Avoir</span>
+                      </button>
+                    )}
+                  </>
+                ),
+              },
+              ...(linkedManuals.length > 0
+                ? [
+                    {
+                      key: 'manuals',
+                      label: "Modes d'emploi liés aux produits",
+                      content: (
+                        <>
+                          {linkedManuals.map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                setManualsBannerOpen(true);
+                                onToast(`Notice « ${m.title} » ouverte en haut de la commande pour envoi ou consultation.`);
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="px-2.5 py-1.5 border border-violet-300 bg-violet-50 hover:bg-violet-100 text-violet-900 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              title={`Mode d'emploi : ${m.title}`}
+                            >
+                              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                              <span className="max-w-[140px] truncate">Notice : {m.title}</span>
+                            </button>
+                          ))}
+                        </>
+                      ),
+                    },
+                  ]
+                : []),
+              {
+                key: 'actions',
+                label: 'Enregistrer / Supprimer',
+                content: (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveShippingAndItems()}
+                      disabled={busy || !canWrite}
+                      className="px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+                    >
+                      <Save className="w-3.5 h-3.5 shrink-0" />
+                      <span>Enregistrer</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        requestDelete({
+                          title: 'Supprimer la commande',
+                          itemName: order.reference,
+                          canDelete,
+                          roleName: data.currentEmployee?.roleName,
+                          onConfirm: async () => {
+                            await apiFetch(`/api/orders/${order.id}`, { method: 'DELETE' });
+                            onToast(`Commande ${order.reference} supprimée.`);
+                            onBack();
+                            await onRefresh();
+                          },
+                        })
+                      }
+                      className="px-2.5 py-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      title="Supprimer cette commande"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Supprimer</span>
+                    </button>
+                  </>
+                ),
+              },
+            ]}
+          />
+        );
+      })()}
     </div>
   );
 };

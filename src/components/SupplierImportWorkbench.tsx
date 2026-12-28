@@ -36,11 +36,13 @@ import type {
   ProductVideo,
   ProductManual,
   ProductSupplierDoc,
+  ProductFeatureAssignment,
 } from '../types/erp.ts';
 import { WAREHOUSE_FLAGS, formatEur } from '../types/erp.ts';
 import { SearchableSelect } from './SearchableSelect.tsx';
 import { ManualStudioModal } from './ManualStudioModal.tsx';
 import { PreImportMarginChecker } from './PreImportMarginChecker.tsx';
+import { RichHtmlEditor, SafeRichHtmlDisplay } from './RichHtmlEditor.tsx';
 import {
   detectSupplierManualsAndVideos,
   type DetectedSupplierMediaItem,
@@ -101,6 +103,56 @@ interface Props {
   notify: (msg: string, type?: 'success' | 'error') => void;
 }
 
+/**
+ * Nettoie un texte fournisseur brut (entités encodées, symboles bizarres, markdown, retours chariot)
+ * pour obtenir un HTML propre directement éditable façon PrestaShop.
+ */
+function cleanSupplierTextToHtml(raw: string): string {
+  const input = String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .trim();
+  if (!input) return '';
+  if (/<(p|h2|h3|h4|ul|ol|li|br|div|strong|em)\b/i.test(input)) {
+    return input
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .trim();
+  }
+  const lines = input.split('\n');
+  const out: string[] = [];
+  let bullets: string[] = [];
+  const flushBullets = () => {
+    if (bullets.length > 0) {
+      out.push(`<ul>${bullets.map((b) => `<li>${b}</li>`).join('')}</ul>`);
+      bullets = [];
+    }
+  };
+  for (const rawLine of lines) {
+    const line = rawLine
+      .trim()
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    if (!line) {
+      flushBullets();
+      continue;
+    }
+    const bullet = line.match(/^(?:[-•*▪■▸]\s+)(.+)$/);
+    if (bullet) {
+      bullets.push(bullet[1].trim());
+    } else {
+      flushBullets();
+      out.push(`<p>${line}</p>`);
+    }
+  }
+  flushBullets();
+  return out.join('\n');
+}
+
 export function SupplierImportWorkbench({
   supplier,
   initialDraft,
@@ -148,8 +200,11 @@ export function SupplierImportWorkbench({
   const [skuApiLoading, setSkuApiLoading] = useState(false);
   const [skuApiNotice, setSkuApiNotice] = useState<string | null>(null);
   const [ean13, setEan13] = useState<string>(p.ean13 || '');
-  const [rawDescription, setRawDescription] = useState<string>(p.rawDescription || '');
-  const [shortDescription, setShortDescription] = useState<string>(p.shortDescription || '');
+  const [rawDescription, setRawDescription] = useState<string>(() => cleanSupplierTextToHtml(p.rawDescription || ''));
+  const [shortDescription, setShortDescription] = useState<string>(() => cleanSupplierTextToHtml(p.shortDescription || ''));
+  const [featureAssignments, setFeatureAssignments] = useState<ProductFeatureAssignment[]>(
+    Array.isArray(p.features) ? p.features : []
+  );
   const [categoryId, setCategoryId] = useState<number | null>(
     p.categoryId ?? initialImportOptions?.matchedCategoryId ?? null
   );
@@ -353,8 +408,8 @@ export function SupplierImportWorkbench({
           ? `${item.name} — ${matchedVariant.label || matchedVariant.sku}`
           : item.name || cleanSku
       );
-      if (item.shortDescription) setShortDescription(item.shortDescription);
-      if (item.description) setRawDescription(item.description);
+      if (item.shortDescription) setShortDescription(cleanSupplierTextToHtml(item.shortDescription));
+      if (item.description) setRawDescription(cleanSupplierTextToHtml(item.description));
       if (item.ean13) setEan13(item.ean13);
       if (item.mappedCategoryId && !categoryId) setCategoryId(Number(item.mappedCategoryId));
       else if (item.matchedCategoryId && !categoryId) setCategoryId(Number(item.matchedCategoryId));
@@ -516,15 +571,23 @@ export function SupplierImportWorkbench({
       const res = await apiFetch<any>('/api/ai/research-product-descriptions', {
         method: 'POST',
         body: JSON.stringify({
+          title: rawTitle.trim(),
           productTitle: rawTitle.trim(),
+          sku: supplierSku.trim(),
+          supplierName: supplier.name,
           brand: brandName,
           category: catName,
+          categoryName: catName,
           ean13: ean13.trim(),
           rawDescription: rawDescription.slice(0, 1500),
           language: 'fr',
         }),
       });
-      setAiDescResult(res);
+      setAiDescResult({
+        ...res,
+        shortDescription: cleanSupplierTextToHtml(res?.shortDescription || ''),
+        longDescription: cleanSupplierTextToHtml(res?.longDescription || res?.detailedDescription || ''),
+      });
     } catch (e: any) {
       notify(e.message || 'Erreur lors de la recherche IA de descriptions.', 'error');
     } finally {
@@ -948,6 +1011,7 @@ export function SupplierImportWorkbench({
     images,
     videos,
     translations,
+    features: featureAssignments,
   });
 
   const saveAsDraft = async (alsoCreateInactiveProduct: boolean) => {
@@ -1088,6 +1152,7 @@ export function SupplierImportWorkbench({
           images: selectedImages,
           videos,
           variants: finalVariants,
+          features: featureAssignments.filter((fa) => fa.featureId > 0),
           supplierLinks: [
             {
               supplierId: supplier.id,
@@ -1573,7 +1638,7 @@ export function SupplierImportWorkbench({
                 </div>
               </div>
               <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                <label className="block font-medium text-slate-700">Résumé court & Description produit</label>
+                <label className="block font-medium text-slate-700">Résumé court &amp; Description produit (Éditeur HTML)</label>
                 <button
                   type="button"
                   onClick={handleResearchAiDescriptions}
@@ -1584,23 +1649,125 @@ export function SupplierImportWorkbench({
                 </button>
               </div>
               <div className="md:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Résumé court</label>
-                <textarea
-                  rows={2}
+                <label className="block font-medium text-slate-700 mb-1">Résumé court (HTML)</label>
+                <RichHtmlEditor
                   value={shortDescription}
-                  onChange={(e) => setShortDescription(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded"
+                  onChange={setShortDescription}
+                  minHeightPx={95}
+                  placeholder="Résumé court accrocheur en 2 à 3 phrases..."
                 />
               </div>
               <div className="md:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Description brute / complète produit</label>
-                <textarea
-                  rows={4}
+                <label className="block font-medium text-slate-700 mb-1">Description complète produit (Éditeur HTML)</label>
+                <RichHtmlEditor
                   value={rawDescription}
-                  onChange={(e) => setRawDescription(e.target.value)}
-                  placeholder="Collez les caractéristiques brutes du fournisseur ou utilisez l’Aide IA Descriptions..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded"
+                  onChange={setRawDescription}
+                  minHeightPx={190}
+                  placeholder="Rédigez ou collez la fiche produit structurée (titres, paragraphes, listes à puces) ou utilisez l’Aide IA Descriptions..."
                 />
+              </div>
+
+              {/* Caractéristiques produit (Fiche technique PrestaShop) */}
+              <div className="md:col-span-2 pt-3 border-t border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-indigo-700" />
+                      <span>Caractéristiques produit (Fiche technique PrestaShop)</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Associez dès l’import des caractéristiques (Matière, Puissance, Dimensions, Norme CE…) qui s’afficheront dans la fiche produit.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstFeat = (data.productFeatures || [])[0];
+                      if (!firstFeat) {
+                        notify('Créez d’abord vos caractéristiques dans Combinaisons & Caractéristiques.', 'error');
+                        return;
+                      }
+                      setFeatureAssignments((prev) => [
+                        ...prev,
+                        {
+                          featureId: firstFeat.id,
+                          featureValueId: firstFeat.values?.[0]?.id ?? null,
+                          customValue: '',
+                        },
+                      ]);
+                    }}
+                    className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Ajouter une caractéristique</span>
+                  </button>
+                </div>
+
+                {featureAssignments.length > 0 && (
+                  <div className="space-y-2">
+                    {featureAssignments.map((fa, idx) => {
+                      const feat = (data.productFeatures || []).find((f) => f.id === fa.featureId);
+                      return (
+                        <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-slate-50 border border-slate-200 rounded p-2">
+                          <select
+                            value={fa.featureId}
+                            onChange={(e) => {
+                              const nextFid = Number(e.target.value);
+                              const nextFeat = (data.productFeatures || []).find((f) => f.id === nextFid);
+                              setFeatureAssignments((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? { ...row, featureId: nextFid, featureValueId: nextFeat?.values?.[0]?.id ?? null }
+                                    : row
+                                )
+                              );
+                            }}
+                            className="sm:col-span-4 px-2 py-1.5 border border-slate-300 rounded bg-white text-xs"
+                          >
+                            {(data.productFeatures || []).map((f) => (
+                              <option key={f.id} value={f.id}>{f.name}</option>
+                            ))}
+                          </select>
+                          <select
+                            value={fa.featureValueId ?? ''}
+                            onChange={(e) =>
+                              setFeatureAssignments((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx ? { ...row, featureValueId: e.target.value ? Number(e.target.value) : null } : row
+                                )
+                              )
+                            }
+                            className="sm:col-span-4 px-2 py-1.5 border border-slate-300 rounded bg-white text-xs"
+                          >
+                            <option value="">— Valeur prédéfinie —</option>
+                            {(feat?.values || []).map((v) => (
+                              <option key={v.id} value={v.id}>{v.value}</option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={fa.customValue || ''}
+                            onChange={(e) =>
+                              setFeatureAssignments((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, customValue: e.target.value } : row))
+                              )
+                            }
+                            placeholder="ou valeur personnalisée"
+                            className="sm:col-span-3 px-2 py-1.5 border border-slate-300 rounded bg-white text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setFeatureAssignments((prev) => prev.filter((_, i) => i !== idx))}
+                            className="sm:col-span-1 p-1.5 text-slate-400 hover:text-red-600 rounded justify-self-end cursor-pointer"
+                            title="Retirer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -2470,7 +2637,7 @@ export function SupplierImportWorkbench({
               onClick={() => saveAsDraft(true)}
               className="px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded disabled:opacity-50"
             >
-              Importer inactif (Brouillon catalogue)
+              Importer et mettre inactif (dans catalogue)
             </button>
             <button
               type="button"
@@ -2549,19 +2716,22 @@ export function SupplierImportWorkbench({
 
                   <div className="p-3 rounded-md border border-slate-200 space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-800">Résumé court accrocheur</span>
+                      <span className="font-bold text-slate-800">Résumé court accrocheur (HTML propre)</span>
                       <button
                         type="button"
                         onClick={() => {
-                          setShortDescription(aiDescResult.shortDescription);
-                          notify('Résumé court inséré.');
+                          setShortDescription(cleanSupplierTextToHtml(aiDescResult.shortDescription));
+                          notify('Résumé court inséré dans l’éditeur HTML.');
                         }}
                         className="px-2.5 py-1 bg-white hover:bg-violet-50 border border-violet-300 text-violet-800 font-semibold rounded cursor-pointer"
                       >
                         Insérer le résumé
                       </button>
                     </div>
-                    <p className="text-slate-700 leading-relaxed whitespace-pre-line">{aiDescResult.shortDescription}</p>
+                    <SafeRichHtmlDisplay
+                      html={aiDescResult.shortDescription}
+                      className="text-slate-700 leading-relaxed prose prose-sm max-w-none"
+                    />
                   </div>
 
                   {aiDescResult.bulletPoints?.length > 0 && (
@@ -2577,19 +2747,22 @@ export function SupplierImportWorkbench({
 
                   <div className="p-3 rounded-md border border-slate-200 space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-800">Description complète originale</span>
+                      <span className="font-bold text-slate-800">Description complète originale (HTML structuré)</span>
                       <button
                         type="button"
                         onClick={() => {
-                          setRawDescription(aiDescResult.longDescription);
-                          notify('Description complète insérée.');
+                          setRawDescription(cleanSupplierTextToHtml(aiDescResult.longDescription));
+                          notify('Description complète insérée dans l’éditeur HTML.');
                         }}
                         className="px-2.5 py-1 bg-white hover:bg-violet-50 border border-violet-300 text-violet-800 font-semibold rounded cursor-pointer"
                       >
                         Insérer la description complète
                       </button>
                     </div>
-                    <p className="text-slate-700 leading-relaxed whitespace-pre-line">{aiDescResult.longDescription}</p>
+                    <SafeRichHtmlDisplay
+                      html={aiDescResult.longDescription}
+                      className="text-slate-700 leading-relaxed prose prose-sm max-w-none"
+                    />
                   </div>
 
                   {aiDescResult.sources?.length > 0 && (
@@ -2641,10 +2814,10 @@ export function SupplierImportWorkbench({
                     type="button"
                     onClick={() => {
                       if (aiDescResult.suggestedTitle) setRawTitle(aiDescResult.suggestedTitle);
-                      if (aiDescResult.shortDescription) setShortDescription(aiDescResult.shortDescription);
-                      if (aiDescResult.longDescription) setRawDescription(aiDescResult.longDescription);
+                      if (aiDescResult.shortDescription) setShortDescription(cleanSupplierTextToHtml(aiDescResult.shortDescription));
+                      if (aiDescResult.longDescription) setRawDescription(cleanSupplierTextToHtml(aiDescResult.longDescription));
                       setAiDescModalOpen(false);
-                      notify('Titre, résumé court et description complète insérés dans votre fiche !');
+                      notify('Titre, résumé court et description complète HTML insérés dans votre fiche !');
                     }}
                     className="px-4 py-1.5 bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold rounded cursor-pointer"
                   >

@@ -35,6 +35,8 @@ import { AttachedSubTabsHost } from './AttachedSubTabsHost.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { RichHtmlEditor } from './RichHtmlEditor.tsx';
 import { EmailSmtpSettingsPanel } from './EmailSmtpSettingsPanel.tsx';
+import { OfflinePaymentModulesSettingsCard } from './OfflinePaymentModulesSettingsCard.tsx';
+import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import {
   CurrenciesSettingsPanel,
   ProductConditionsSettingsPanel,
@@ -824,8 +826,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   // AI SETTINGS
-  const handleSaveAi = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveAi = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setSaving(true);
     try {
       await apiFetch('/api/settings/ai', {
@@ -4082,6 +4084,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* 11B. EMAILS SMTP & PASSERELLES DE PAIEMENT / WEBHOOKS (ACCÈS DIRECT) */}
       {tab === 'email_payments' && (
         <div className="space-y-6 max-w-5xl">
+          <OfflinePaymentModulesSettingsCard
+            modules={data.modules || []}
+            canWrite={canWrite}
+            onRefresh={onRefresh}
+            onToast={onToast}
+          />
           <EmailSmtpSettingsPanel
             defaultEmail={company.email || ''}
             onToast={onToast}
@@ -4839,6 +4847,82 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
       </AttachedSubTabsHost>
       )}
+
+      {/* Bandeau fixe d'actions en bas de page pour Paramétrage (standard du logiciel) */}
+      {(() => {
+        const currentMeta = SETTINGS_SUBTAB_META[tab];
+        const currentPillar = SETTINGS_PILLARS.find((p) => p.id === getPillarForSettingsTab(tab));
+        const companyBackedTabs: SettingsTab[] = [
+          'company',
+          'customers_settings',
+          'prep_delays',
+          'delivery_badges',
+          'order_layout',
+          'storefront_menus_filters',
+          'standards',
+          'rgpd',
+          'contact_client',
+          'shop_urls',
+          'workspaces',
+          'marketplace_stock',
+          'admin_visual',
+        ];
+        const isCompanyBacked = companyBackedTabs.includes(tab);
+        const canDirectSave = isCompanyBacked || tab === 'pdf' || tab === 'ai';
+        const handleStickySave = () => {
+          if (tab === 'pdf') return handleSavePdf();
+          if (tab === 'ai') return handleSaveAi();
+          if (isCompanyBacked) return handleSaveCompany();
+        };
+        return (
+          <AdminStickyActionBar
+            title={`Paramétrage — ${currentMeta?.defaultLabel || tab}`}
+            subtitle={currentPillar ? `Rubrique : ${currentPillar.label}` : 'Configuration du logiciel'}
+            badge={
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                Configuration
+              </span>
+            }
+            groups={[
+              {
+                key: 'nav',
+                label: 'Raccourcis',
+                content: (
+                  <a
+                    href="/?view=store"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Store className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Voir le site vitrine</span>
+                    <span className="sm:hidden">Vitrine</span>
+                  </a>
+                ),
+              },
+              ...(canDirectSave
+                ? [
+                    {
+                      key: 'save',
+                      label: 'Enregistrer la configuration',
+                      content: (
+                        <button
+                          type="button"
+                          onClick={handleStickySave}
+                          disabled={saving || !canWrite}
+                          className="px-4 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+                        >
+                          <Save className="w-3.5 h-3.5 shrink-0" />
+                          <span>{saving ? 'Enregistrement...' : 'Enregistrer les réglages'}</span>
+                        </button>
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        );
+      })()}
     </div>
   );
 };

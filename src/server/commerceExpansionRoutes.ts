@@ -627,12 +627,13 @@ export function createCommerceExpansionAdminRouter(
   router.post('/ai/research-product-descriptions', async (req: AuthRequest, res: Response) => {
     if (!enforcePermission(req, res, 'catalog', 'write')) return;
     try {
-      const title = String(req.body?.title || '').trim();
+      const title = String(req.body?.productTitle || req.body?.title || '').trim();
       const sku = String(req.body?.sku || '').trim();
       const ean13 = String(req.body?.ean13 || '').trim();
       const rawDescription = String(req.body?.rawDescription || '').trim();
       const supplierName = String(req.body?.supplierName || '').trim();
-      const categoryName = String(req.body?.categoryName || '').trim();
+      const categoryName = String(req.body?.categoryName || req.body?.category || '').trim();
+      const brandName = String(req.body?.brand || '').trim();
       const imageUrl = sanitizeHttpUrl(req.body?.imageUrl);
 
       if (!title && !ean13 && !rawDescription) {
@@ -645,27 +646,107 @@ export function createCommerceExpansionAdminRouter(
       const aiCfgRows = await db.select().from(aiSettings).limit(1);
       const tone = aiCfgRows[0]?.editorialTone || 'Professionnel, rassurant et orienté conversion e-commerce';
 
-      const prompt = `Tu es un expert e-commerce & copywriting français travaillant pour une boutique PrestaShop / dropshipping.
-Effectue une recherche web (Google Search) sur ce produit en regardant notamment Amazon France, Cdiscount, TikTok Shop France, Fnac et les fiches marchands francophones similaires :
-- Titre fournisseur / produit : ${title || 'Non précisé'}
+      // Nettoyage texte/HTML pour garantir un rendu propre dans l'éditeur HTML PrestaShop
+      const stripRawHtml = (s: string) => s.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const cleanFragmentToHtml = (raw: string, isShort: boolean): string => {
+        let s = String(raw || '')
+          .replace(/\r\n/g, '\n')
+          .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/g, '')
+          .replace(/```html|```json|```/gi, '')
+          .replace(/&nbsp;/gi, ' ')
+          .trim();
+        if (!s) return '';
+
+        // Si le texte contient déjà du HTML structuré (<p>, <h3>, <ul>, <li>), on nettoie uniquement les résidus markdown
+        if (/<(p|h2|h3|h4|ul|ol|li|br|strong)\b/i.test(s)) {
+          s = s
+            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/(^|\n)#{1,4}\s*([^\n]+)/g, '$1<h3>$2</h3>')
+            .replace(/<script[\s\S]*?<\/script>/gi, '')
+            .replace(/<style[\s\S]*?<\/style>/gi, '');
+          return s.trim();
+        }
+
+        // Sinon conversion propre texte / markdown vers HTML structuré avec vrais retours à la ligne
+        s = s
+          .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+          .replace(/__([^_]+)__/g, '<strong>$1</strong>');
+
+        if (isShort) {
+          const paragraphs = s
+            .split(/\n{2,}/)
+            .map((p) => p.trim())
+            .filter(Boolean);
+          return paragraphs.map((p) => `<p>${p.replace(/\n/g, '<br />')}</p>`).join('\n');
+        }
+
+        const lines = s.split('\n');
+        const blocks: string[] = [];
+        let listItems: string[] = [];
+        const flushList = () => {
+          if (listItems.length > 0) {
+            blocks.push(`<ul>\n${listItems.map((li) => `  <li>${li}</li>`).join('\n')}\n</ul>`);
+            listItems = [];
+          }
+        };
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) {
+            flushList();
+            continue;
+          }
+          const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+          if (headingMatch) {
+            flushList();
+            blocks.push(`<h3>${headingMatch[1].trim()}</h3>`);
+            continue;
+          }
+          const bulletMatch = line.match(/^(?:[-•*▪■▸✅✔]\s+)(.+)$/);
+          if (bulletMatch) {
+            listItems.push(bulletMatch[1].trim());
+            continue;
+          }
+          flushList();
+          // Titre court finissant par ":" sur sa propre ligne
+          if (line.length <= 70 && line.endsWith(':') && !line.includes('. ')) {
+            blocks.push(`<h3>${line.slice(0, -1).trim()}</h3>`);
+          } else {
+            blocks.push(`<p>${line}</p>`);
+          }
+        }
+        flushList();
+        return blocks.join('\n');
+      };
+
+      const prompt = `Tu es un expert e-commerce & copywriting français travaillant pour une boutique PrestaShop professionnelle.
+Effectue une recherche web (Google Search) sur ce produit en analysant Amazon France, Cdiscount, TikTok Shop France, Fnac et les fiches marchands francophones similaires :
+- Titre produit : ${title || 'Non précisé'}
+- Marque : ${brandName || 'Non précisée'}
 - SKU : ${sku || 'Non précisé'}
 - EAN-13 : ${ean13 || 'Non précisé'}
 - Catégorie : ${categoryName || 'Non précisée'}
-- Fournisseur : ${supplierName || 'Non précisé'}
 - Image URL de référence : ${imageUrl || 'Aucune'}
-- Notes / description fournisseur brute : ${rawDescription.slice(0, 1200) || 'Aucune'}
+- Informations techniques source : ${stripRawHtml(rawDescription).slice(0, 1400) || 'Aucune'}
 
 Ton éditorial souhaité : ${tone}
 
-IMPORTANT : Retourne UNIQUEMENT un objet JSON valide (sans texte hors JSON) respectant exactement cette structure :
+RÈGLES STRICTES DE FORMATAGE (TRÈS IMPORTANT) :
+1. N'utilise JAMAIS de syntaxe Markdown (INTERDIT : **, ###, ---, *, backticks) et JAMAIS de symboles bizarres ou d'emojis excessifs.
+2. Sépare STRICTEMENT le résumé court ("shortDescription") et la description complète ("detailedDescription") : ne répète pas le résumé court tel quel au début de la description complète et ne les fusionne jamais.
+3. Rédige "shortDescription" en HTML propre et concis : 1 à 2 balises <p>...</p> (2 à 3 phrases accrocheuses, 180 à 280 caractères, bénéfices immédiats).
+4. Rédige "detailedDescription" en HTML propre, aéré et structuré pour un éditeur PrestaShop : utilise <h3> pour les sous-titres (ex: <h3>Présentation &amp; points forts</h3>, <h3>Utilisation au quotidien</h3>, <h3>Caractéristiques &amp; contenu du colis</h3>), des balises <p> bien espacées et une liste <ul><li>...</li></ul> claire. Aucun bloc compact sans saut de ligne.
+5. Ne mentionne JAMAIS le nom du fournisseur (${supplierName || 'fournisseur'}), grossiste ou dropshipper.
+
+Retourne UNIQUEMENT un objet JSON valide (sans texte avant ni après) respectant exactement cette structure :
 {
-  "suggestedTitle": "Titre commercial français accrocheur et clair (max 95 caractères)",
-  "shortDescription": "Description brève / résumé percutant en français (2 à 3 phrases, 180-300 caractères, bénéfices immédiats)",
-  "detailedDescription": "Description complète structurée en français avec paragraphes clairs, points forts, utilisations, caractéristiques techniques et contenu du colis (400-1200 caractères, sans balises HTML dangereuses)",
+  "suggestedTitle": "Titre commercial français accrocheur et clair (max 95 caractères, texte brut sans HTML)",
+  "shortDescription": "<p>Résumé court accrocheur en HTML propre (2 à 3 phrases).</p>",
+  "detailedDescription": "<h3>Présentation</h3><p>Paragraphe 1...</p><h3>Points forts</h3><ul><li>Avantage 1</li><li>Avantage 2</li></ul><h3>Caractéristiques techniques</h3><p>Détails...</p>",
   "bulletPoints": ["Point fort 1", "Point fort 2", "Point fort 3", "Point fort 4", "Point fort 5"],
-  "seoMetaTitle": "Meta Title SEO <= 60 caractères",
-  "seoMetaDescription": "Meta Description SEO <= 155 caractères",
-  "marketInsights": "Synthèse rapide de comment ce produit est présenté sur Amazon FR / Cdiscount / TikTok Shop FR et les arguments qui convertissent le mieux"
+  "seoMetaTitle": "Meta Title SEO <= 60 caractères (texte brut)",
+  "seoMetaDescription": "Meta Description SEO <= 155 caractères (texte brut)",
+  "marketInsights": "Synthèse rapide en 2 phrases de comment ce produit est présenté sur Amazon FR / Cdiscount / TikTok Shop FR et les arguments qui convertissent le mieux"
 }`;
 
       const response = await ai.models.generateContent({
@@ -684,13 +765,14 @@ IMPORTANT : Retourne UNIQUEMENT un objet JSON valide (sans texte hors JSON) resp
       try {
         parsedData = extractJsonBlock(rawText);
       } catch {
+        const plainFallback = stripRawHtml(rawText);
         parsedData = {
           suggestedTitle: title,
-          shortDescription: rawText.slice(0, 280),
+          shortDescription: plainFallback.slice(0, 260),
           detailedDescription: rawText,
           bulletPoints: [],
           seoMetaTitle: title.slice(0, 60),
-          seoMetaDescription: rawText.slice(0, 155),
+          seoMetaDescription: plainFallback.slice(0, 155),
           marketInsights: 'Synthèse générée à partir des recherches web.',
         };
       }
@@ -717,14 +799,26 @@ IMPORTANT : Retourne UNIQUEMENT un objet JSON valide (sans texte hors JSON) resp
         sources.push({ title: sTitle || platform, url: uri, platform });
       }
 
+      const cleanShortHtml = cleanFragmentToHtml(String(parsedData.shortDescription || ''), true);
+      const cleanDetailedHtml = cleanFragmentToHtml(
+        String(parsedData.detailedDescription || parsedData.longDescription || ''),
+        false
+      );
+      const cleanBullets = Array.isArray(parsedData.bulletPoints)
+        ? parsedData.bulletPoints
+            .map((b: any) => stripRawHtml(String(b || '')).replace(/\*\*/g, '').trim())
+            .filter(Boolean)
+        : [];
+
       res.json({
-        suggestedTitle: String(parsedData.suggestedTitle || title),
-        shortDescription: String(parsedData.shortDescription || ''),
-        detailedDescription: String(parsedData.detailedDescription || ''),
-        bulletPoints: Array.isArray(parsedData.bulletPoints) ? parsedData.bulletPoints.map(String) : [],
-        seoMetaTitle: String(parsedData.seoMetaTitle || ''),
-        seoMetaDescription: String(parsedData.seoMetaDescription || ''),
-        marketInsights: String(parsedData.marketInsights || ''),
+        suggestedTitle: stripRawHtml(String(parsedData.suggestedTitle || title)).replace(/\*\*/g, '').trim(),
+        shortDescription: cleanShortHtml,
+        detailedDescription: cleanDetailedHtml,
+        longDescription: cleanDetailedHtml,
+        bulletPoints: cleanBullets,
+        seoMetaTitle: stripRawHtml(String(parsedData.seoMetaTitle || '')).slice(0, 65),
+        seoMetaDescription: stripRawHtml(String(parsedData.seoMetaDescription || '')).slice(0, 160),
+        marketInsights: stripRawHtml(String(parsedData.marketInsights || '')).replace(/\*\*/g, '').trim(),
         sources,
       });
     } catch (err: any) {

@@ -12,8 +12,10 @@ import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { MarginRulesManagerView } from './MarginRulesManagerView.tsx';
 import { ExternalScraperView } from './ExternalScraperView.tsx';
 import { NativeDropshipToolsPanel } from './NativeDropshipToolsPanel.tsx';
+import { ActiveManualSuppliersTab } from './ActiveManualSuppliersTab.tsx';
 import { AttachedSubTabsHost } from './AttachedSubTabsHost.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
+import { getActiveDropshipSuppliers } from '../lib/activeSuppliers.ts';
 import { getAttachedTabModules, type AdminMenuId } from '../lib/modulePlacement.ts';
 import {
   applyNativeSubTabConfig,
@@ -56,11 +58,22 @@ export const DropshipSuppliersMenuView: React.FC<Props> = ({
     [data.modules, uiCfg]
   );
 
+  const activeSuppliersCount = useMemo(
+    () => getActiveDropshipSuppliers(data.suppliers, data.modules, { includeInternal: false }).length,
+    [data.suppliers, data.modules]
+  );
+
   const unifiedTabs = useMemo(
     () =>
       buildUnifiedMenuTabs(
         'dropship_suppliers',
         [
+          {
+            id: 'all_active_suppliers' as const,
+            label: 'Tous les fournisseurs actifs & Manuels',
+            icon: <Truck className="w-3.5 h-3.5" />,
+            count: activeSuppliersCount,
+          },
           {
             id: 'import_rules_sync' as const,
             label: "Règles et MAJ à l'import",
@@ -77,13 +90,13 @@ export const DropshipSuppliersMenuView: React.FC<Props> = ({
         uiCfg,
         pinnedModules
       ),
-    [uiCfg, pinnedModules, data.marginRules.length, data.externalScrapeSites]
+    [uiCfg, pinnedModules, activeSuppliersCount, data.marginRules.length, data.externalScrapeSites]
   );
 
-  // Sélection par défaut : premier module fournisseur épinglé s'il existe, sinon Règles et MAJ à l'import
+  // Sélection par défaut : premier module fournisseur épinglé s'il existe, sinon Tous les fournisseurs actifs
   const [selectedTabId, setSelectedTabId] = useState<string>(() => {
     const firstPinned = pinnedModules[0];
-    return firstPinned ? `mod:${firstPinned.module.code}` : 'import_rules_sync';
+    return firstPinned ? `mod:${firstPinned.module.code}` : 'all_active_suppliers';
   });
 
   const [importSubTab, setImportSubTab] = useState<ImportSubTab>('margin_rules');
@@ -161,6 +174,15 @@ export const DropshipSuppliersMenuView: React.FC<Props> = ({
           canDelete={canDelete}
           requestDelete={requestDelete}
           onNavigateMenu={onNavigateMenu}
+        />
+      ) : activeTabItem?.id === 'all_active_suppliers' ? (
+        <ActiveManualSuppliersTab
+          data={data}
+          onRefresh={onRefresh}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canWrite={canWrite}
+          canDelete={canDelete}
         />
       ) : activeTabItem?.id === 'dropship_tools' ? (
         <NativeDropshipToolsPanel

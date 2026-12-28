@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { AdminPaginationBar } from './AdminPaginationBar.tsx';
+import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import { AttachedSubTabsHost } from './AttachedSubTabsHost.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { buildUnifiedMenuTabs, getTabButtonPresentation } from '../lib/adminMenus.ts';
@@ -211,6 +212,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     | 'set_category'
     | 'set_brand'
     | 'set_supplier'
+    | 'set_feature'
     | 'adjust_price_pct'
     | 'adjust_price_eur'
     | 'apply_margin_pct'
@@ -218,6 +220,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     | 'enqueue_ai_seo'
   >('adjust_price_pct');
   const [bulkActionValue, setBulkActionValue] = useState<string>('5');
+  const [bulkFeatureId, setBulkFeatureId] = useState<string>('');
+  const [bulkFeatureValueId, setBulkFeatureValueId] = useState<string>('');
+  const [bulkFeatureCustomValue, setBulkFeatureCustomValue] = useState<string>('');
   const [bulkBusy, setBulkBusy] = useState(false);
 
   const toggleSelectProduct = (id: number) => {
@@ -226,16 +231,23 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   const handleApplyBulkAction = async () => {
     if (selectedProductIds.length === 0) return;
+    if (bulkActionType === 'set_feature' && !bulkFeatureId) {
+      onToast('Veuillez choisir une caractéristique à appliquer.', 'error');
+      return;
+    }
     setBulkBusy(true);
     try {
       const payload: Record<string, any> = {
         productIds: selectedProductIds,
         action: bulkActionType,
       };
-      if (bulkActionType === 'set_category') payload.categoryId = Number(bulkActionValue);
-      else if (bulkActionType === 'set_brand') payload.brandId = Number(bulkActionValue);
-      else if (bulkActionType === 'set_supplier') payload.supplierId = Number(bulkActionValue);
-      else if (
+      if (bulkActionType === 'set_category' || bulkActionType === 'set_brand' || bulkActionType === 'set_supplier') {
+        payload.value = Number(bulkActionValue);
+      } else if (bulkActionType === 'set_feature') {
+        payload.featureId = Number(bulkFeatureId);
+        payload.featureValueId = bulkFeatureValueId ? Number(bulkFeatureValueId) : null;
+        payload.customValue = bulkFeatureCustomValue.trim() || null;
+      } else if (
         bulkActionType === 'adjust_price_pct' ||
         bulkActionType === 'adjust_price_eur' ||
         bulkActionType === 'apply_margin_pct' ||
@@ -1472,7 +1484,12 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     if (next === 'set_category') setBulkActionValue(String(data.categories[0]?.id || ''));
                     else if (next === 'set_brand') setBulkActionValue(String(data.brands[0]?.id || ''));
                     else if (next === 'set_supplier') setBulkActionValue(String(data.suppliers[0]?.id || ''));
-                    else if (next === 'apply_margin_pct') setBulkActionValue('35');
+                    else if (next === 'set_feature') {
+                      const firstF = (data.productFeatures || [])[0];
+                      setBulkFeatureId(firstF ? String(firstF.id) : '');
+                      setBulkFeatureValueId(firstF?.values?.[0] ? String(firstF.values[0].id) : '');
+                      setBulkFeatureCustomValue('');
+                    } else if (next === 'apply_margin_pct') setBulkActionValue('35');
                     else if (next === 'set_buffer_stock') setBulkActionValue('2');
                     else setBulkActionValue('5');
                   }}
@@ -1486,6 +1503,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   <option value="set_category">Changer catégorie</option>
                   <option value="set_brand">Changer marque</option>
                   <option value="set_supplier">Changer fournisseur par défaut</option>
+                  <option value="set_feature">Ajouter une caractéristique</option>
                   <option value="set_buffer_stock">Définir stock tampon</option>
                   <option value="enqueue_ai_seo">Mettre en file SEO IA (CRON)</option>
                 </select>
@@ -1522,6 +1540,51 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       <option key={s.id} value={s.id}>{s.name}</option>
                     ))}
                   </select>
+                )}
+                {bulkActionType === 'set_feature' && (
+                  <>
+                    <select
+                      value={bulkFeatureId}
+                      onChange={(e) => {
+                        const fid = e.target.value;
+                        setBulkFeatureId(fid);
+                        const feat = (data.productFeatures || []).find((f) => String(f.id) === fid);
+                        setBulkFeatureValueId(feat?.values?.[0] ? String(feat.values[0].id) : '');
+                      }}
+                      className="px-2.5 py-1.5 border border-blue-300 rounded bg-white"
+                    >
+                      <option value="">— Caractéristique —</option>
+                      {(data.productFeatures || []).map((f) => (
+                        <option key={f.id} value={f.id}>{f.name}</option>
+                      ))}
+                    </select>
+                    {(() => {
+                      const feat = (data.productFeatures || []).find((f) => String(f.id) === bulkFeatureId);
+                      return (
+                        <>
+                          {feat && (feat.values || []).length > 0 && (
+                            <select
+                              value={bulkFeatureValueId}
+                              onChange={(e) => setBulkFeatureValueId(e.target.value)}
+                              className="px-2.5 py-1.5 border border-blue-300 rounded bg-white"
+                            >
+                              <option value="">— Valeur prédéfinie —</option>
+                              {feat.values.map((v) => (
+                                <option key={v.id} value={v.id}>{v.value}</option>
+                              ))}
+                            </select>
+                          )}
+                          <input
+                            type="text"
+                            value={bulkFeatureCustomValue}
+                            onChange={(e) => setBulkFeatureCustomValue(e.target.value)}
+                            placeholder="ou valeur personnalisée"
+                            className="w-40 px-2.5 py-1.5 border border-blue-300 rounded bg-white"
+                          />
+                        </>
+                      );
+                    })()}
+                  </>
                 )}
                 {(bulkActionType === 'adjust_price_pct' ||
                   bulkActionType === 'adjust_price_eur' ||
@@ -4510,7 +4573,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
             className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Enregistrement...' : 'Enregistrer'}</span>
+            <span>{saving ? 'Enregistrement...' : 'Enregistrer et quitter'}</span>
           </button>
         </div>
       </div>
@@ -6842,6 +6905,142 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
         onClose={() => setMediaDetectModalOpen(false)}
         onConfirmItem={handleConfirmDetectedProductMedia}
         onIgnoreItem={(item) => setDismissedMediaUrls((prev) => [...prev, item.url])}
+      />
+
+      {/* Bandeau fixe d'actions en bas de page (standard du logiciel) */}
+      <AdminStickyActionBar
+        title={form.name || product?.name || 'Nouvelle fiche produit / Multipack'}
+        subtitle={`SKU ${form.sku || '—'}${form.ean13 ? ` · EAN-13 ${form.ean13}` : ''} · ${formatEur(Number(form.salePriceTtc || 0))} TTC`}
+        badge={
+          <span
+            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+              form.isActive
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-slate-100 text-slate-600 border-slate-200'
+            }`}
+          >
+            {form.isActive ? 'En ligne' : 'Hors ligne'}
+          </span>
+        }
+        groups={[
+          {
+            key: 'preview',
+            label: 'Aperçu vitrine',
+            content: persistedProductId ? (
+              <a
+                href={`/?view=store&previewProduct=${persistedProductId}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 sm:px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                title="Ouvrir la fiche produit directement sur le site vitrine"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Prévisualiser sur le site</span>
+                <span className="md:hidden">Aperçu</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  onToast('Cliquez d’abord sur « Enregistrer et rester » pour prévisualiser cette fiche sur le site.', 'error')
+                }
+                className="px-2.5 sm:px-3 py-1.5 bg-slate-50 text-slate-400 border border-slate-200 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Prévisualiser sur le site</span>
+                <span className="md:hidden">Aperçu</span>
+              </button>
+            ),
+          },
+          {
+            key: 'studio_ai',
+            label: 'Vidéo, Notice & SEO IA',
+            content: (
+              <>
+                {onOpenVideoStudio && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!persistedProductId) {
+                        onToast('Cliquez d’abord sur « Enregistrer et rester » pour créer une vidéo associée à ce produit.', 'error');
+                        return;
+                      }
+                      onOpenVideoStudio(undefined, persistedProductId);
+                    }}
+                    className="px-2.5 py-1.5 bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    title="Créer une vidéo produit"
+                  >
+                    <Film className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden xl:inline">Créer Vidéo</span>
+                    <span className="xl:hidden">Vidéo</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!persistedProductId) {
+                      onToast('Cliquez d’abord sur « Enregistrer et rester » pour créer un mode d’emploi associé à ce produit.', 'error');
+                      return;
+                    }
+                    setSelectedManual(null);
+                    setManualModalOpen(true);
+                  }}
+                  className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title="Créer un mode d'emploi"
+                >
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden xl:inline">Créer Mode d’emploi</span>
+                  <span className="xl:hidden">Notice</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAiOptimizeSeo}
+                  disabled={aiLoading}
+                  className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  title="SEO & Traductions IA"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                  <span className="hidden xl:inline">{aiLoading ? 'IA...' : 'SEO & Traductions IA'}</span>
+                  <span className="xl:hidden">{aiLoading ? 'IA...' : 'SEO IA'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            key: 'save',
+            label: 'Enregistrement',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-2.5 sm:px-3 py-1.5 border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-xs font-medium rounded-md inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  <span>Fermer</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSave(true)}
+                  disabled={saving || savingStay || !canWrite || editorSkuDuplicate.hasDuplicate}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5 shrink-0" />
+                  <span>{savingStay ? 'Enreg...' : 'Enregistrer et rester'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSave(false)}
+                  disabled={saving || savingStay || !canWrite || editorSkuDuplicate.hasDuplicate}
+                  className="px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+                >
+                  <Save className="w-3.5 h-3.5 shrink-0" />
+                  <span>{saving ? 'Enreg...' : 'Enregistrer et quitter'}</span>
+                </button>
+              </>
+            ),
+          },
+        ]}
       />
     </div>
   );

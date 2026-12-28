@@ -1,20 +1,71 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { documents, pdfTemplates } from '../db/schema.ts';
+import { documents, orders, pdfTemplates } from '../db/schema.ts';
 
 export type StandardDocType = 'purchase_order' | 'invoice' | 'delivery_slip' | 'credit_slip';
 
 const DEFAULT_PREFIXES: Record<StandardDocType, string> = {
-  purchase_order: 'CDE-2026-',
-  invoice: 'FA-2026-',
-  delivery_slip: 'BL-2026-',
-  credit_slip: 'AV-2026-',
+  purchase_order: `CDE-${new Date().getFullYear()}-`,
+  invoice: `FA-${new Date().getFullYear()}-`,
+  delivery_slip: `BL-${new Date().getFullYear()}-`,
+  credit_slip: `AV-${new Date().getFullYear()}-`,
 };
 
 /**
- * Génère et attache un document PDF officiel (ex: Bon de commande CDE-2026-1001 par défaut)
- * en incrémentant proprement la numérotation définie dans Paramétrage → Documents PDF.
- * Idempotent par commande + type (ne crée pas de doublon si déjà présent).
+ * Alloue un numéro de commande UNIQUE et SÉQUENTIEL à partir du modèle « Bon de commande »
+ * (Paramétrage → Documents PDF, ex. CDE-2026-0001).
+ * Ce numéro unifié est utilisé à la fois comme référence de la commande (`orders.reference`)
+ * ET comme numéro du document Bon de commande (`documents.number`), évitant ainsi deux
+ * numéros différents (ex. WEB-2026-xxxx vs CDE-2026-xxxx).
+ */
+export async function allocateUnifiedOrderNumber(): Promise<string> {
+  const fallbackPrefix = DEFAULT_PREFIXES.purchase_order;
+
+  const [tpl] = await db
+    .select()
+    .from(pdfTemplates)
+    .where(eq(pdfTemplates.type, 'purchase_order'))
+    .limit(1);
+
+  if (tpl) {
+    const prefix = tpl.prefix || fallbackPrefix;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const [updated] = await db
+        .update(pdfTemplates)
+        .set({ nextNumber: sql`${pdfTemplates.nextNumber} + 1` })
+        .where(eq(pdfTemplates.id, tpl.id))
+        .returning({ nextNumber: pdfTemplates.nextNumber });
+
+      const seq = Math.max(1, (updated?.nextNumber ?? (tpl.nextNumber || 1) + 1) - 1);
+      const candidate = `${prefix}${String(seq).padStart(4, '0')}`;
+      const [clash] = await db
+        .select({ id: orders.id })
+        .from(orders)
+        .where(eq(orders.reference, candidate))
+        .limit(1);
+      if (!clash) return candidate;
+    }
+  }
+
+  // Repli si aucun modèle purchase_order n'existe encore en base
+  const countRows = await db.select({ cnt: sql<number>`count(*)::int` }).from(orders);
+  let seq = Number(countRows[0]?.cnt || 0) + 1;
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const candidate = `${fallbackPrefix}${String(seq + attempt).padStart(4, '0')}`;
+    const [clash] = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(eq(orders.reference, candidate))
+      .limit(1);
+    if (!clash) return candidate;
+  }
+  return `${fallbackPrefix}${Date.now().toString().slice(-6)}`;
+}
+
+/**
+ * Génère et attache un document PDF officiel (Bon de commande, Facture, BL, Avoir).
+ * Lorsque `overrideDocNumber` est fourni (ex. numéro unifié de la commande pour un Bon de commande),
+ * il est réutilisé directement afin que la commande et son Bon de commande portent exactement le même numéro.
  */
 export async function ensureOrderDocumentFromTemplate(params: {
   orderId: number;
@@ -25,6 +76,7 @@ export async function ensureOrderDocumentFromTemplate(params: {
   totalTtc: number;
   status?: 'brouillon' | 'emise' | 'payee' | 'annulee';
   notes?: string;
+  overrideDocNumber?: string;
 }) {
   const existing = await db
     .select()
@@ -36,25 +88,30 @@ export async function ensureOrderDocumentFromTemplate(params: {
     return existing[0];
   }
 
-  let prefix = DEFAULT_PREFIXES[params.type] || 'DOC-2026-';
-  let seqNum = params.orderId + 1000;
+  let docNumber = (params.overrideDocNumber || '').trim();
 
-  const [tpl] = await db
-    .select()
-    .from(pdfTemplates)
-    .where(eq(pdfTemplates.type, params.type))
-    .limit(1);
+  if (!docNumber) {
+    let prefix = DEFAULT_PREFIXES[params.type] || 'DOC-2026-';
+    let seqNum = params.orderId + 1000;
 
-  if (tpl) {
-    prefix = tpl.prefix || prefix;
-    seqNum = tpl.nextNumber || seqNum;
-    await db
-      .update(pdfTemplates)
-      .set({ nextNumber: sql`${pdfTemplates.nextNumber} + 1` })
-      .where(eq(pdfTemplates.id, tpl.id));
+    const [tpl] = await db
+      .select()
+      .from(pdfTemplates)
+      .where(eq(pdfTemplates.type, params.type))
+      .limit(1);
+
+    if (tpl) {
+      prefix = tpl.prefix || prefix;
+      seqNum = tpl.nextNumber || seqNum;
+      await db
+        .update(pdfTemplates)
+        .set({ nextNumber: sql`${pdfTemplates.nextNumber} + 1` })
+        .where(eq(pdfTemplates.id, tpl.id));
+    }
+
+    docNumber = `${prefix}${String(seqNum).padStart(4, '0')}`;
   }
 
-  const docNumber = `${prefix}${String(seqNum).padStart(4, '0')}`;
   const [created] = await db
     .insert(documents)
     .values({

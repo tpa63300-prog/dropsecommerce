@@ -533,6 +533,15 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
       if (path === '/comparateur' || sp.get('compare') === '1') {
         return { page: 'compare' };
       }
+      if (path === '/panier') {
+        return { page: 'cart' };
+      }
+      if (path === '/mon-compte') {
+        return { page: 'account' };
+      }
+      if (path === '/contact') {
+        return { page: 'contact' };
+      }
       if (path === '/cartes-cadeaux') {
         return { page: 'gift_cards' };
       }
@@ -1374,7 +1383,9 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
   useEffect(() => {
     if (!customerAuthCfg.allowGuestCheckout) {
       setCheckoutMode((prev) => (prev === 'guest' ? 'account' : prev));
-      setPortalAuthTab((prev) => (prev === 'guest_track' ? 'login' : prev));
+      setPortalAuthTab((prev) =>
+        prev === 'guest_track' || prev === 'favorites' || prev === 'loyalty' ? 'login' : prev
+      );
     }
   }, [customerAuthCfg.allowGuestCheckout]);
 
@@ -2198,24 +2209,31 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
     } else if (route.page === 'contact') {
       canonicalPath = '/contact';
       pageTitle = `Contact Client & SAV — ${brand}`;
+    } else if (route.page === 'cart') {
+      canonicalPath = '/panier';
+      pageTitle = `Mon Panier — ${brand}`;
+    } else if (route.page === 'account') {
+      canonicalPath = '/mon-compte';
+      pageTitle = `Mon Compte Client — ${brand}`;
     }
 
     const canonicalFullUrl = `${siteOrigin}${canonicalPath}`;
     document.title = pageTitle;
 
-    // Synchronisation d'URL propre côté navigateur (sans recharger la page, compatible Admin preview)
+    // Synchronisation d'URL dynamique dans la barre d'adresse du navigateur (Vitrine)
     if (
       sfConfig.menusFiltersConfig?.seoFacetUrlsEnabled !== false &&
       typeof window !== 'undefined' &&
-      !isAdminMode &&
-      route.page !== 'unsubscribe' &&
-      route.page !== 'cart' &&
-      route.page !== 'account'
+      route.page !== 'unsubscribe'
     ) {
       try {
+        const targetBrowserUrl =
+          route.page === 'home'
+            ? '/?view=store'
+            : canonicalPath;
         const curFull = window.location.pathname + window.location.search;
-        if (curFull !== canonicalPath && !window.location.search.includes('view=store')) {
-          window.history.replaceState(null, '', canonicalPath);
+        if (curFull !== targetBrowserUrl) {
+          window.history.pushState({ storefrontRoute: route }, '', targetBrowserUrl);
         }
       } catch {
         // ignore history error in restricted iframe
@@ -2577,13 +2595,6 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
     const effectiveIsGuest = !isLoggedInCustomer && customerAuthCfg.allowGuestCheckout && checkoutMode === 'guest';
     if (!isLoggedInCustomer && checkoutMode === 'account') {
       const emailNorm = checkoutForm.email.trim().toLowerCase();
-      if (
-        customerAuthCfg.requireEmailConfirmationField &&
-        checkoutForm.confirmEmail.trim().toLowerCase() !== emailNorm
-      ) {
-        notify('Les deux adresses email saisies ne correspondent pas. Veuillez vérifier votre saisie.', 'error');
-        return;
-      }
       if (
         (customerAuthCfg.emailVerificationMode === 'otp_blocking' ||
           customerAuthCfg.emailVerificationMode === 'link_blocking') &&
@@ -5089,31 +5100,33 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                   if (w.key === 'account' && sfConfig.showAccountLinkNextToCart !== false) {
                     return (
                       <div key="account" className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (portalData) {
-                              setAccountMainTab('favorites');
-                            } else {
-                              setPortalAuthTab('favorites');
-                            }
-                            setForgotPwdOpen(false);
-                            setRoute({ page: 'account' });
-                          }}
-                          className="px-2.5 py-2 rounded-md border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-80"
-                          style={{ borderColor: theme.borderColor, color: theme.headerText }}
-                          title="Mes produits favoris (invité & compte client)"
-                        >
-                          <Heart
-                            className={`w-3.5 h-3.5 ${wishlistIds.length > 0 ? 'fill-rose-500 text-rose-500' : ''}`}
-                          />
-                          <span className="hidden md:inline">Favoris</span>
-                          {wishlistIds.length > 0 && (
-                            <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white font-mono text-[10px]">
-                              {wishlistIds.length}
-                            </span>
-                          )}
-                        </button>
+                        {(portalData || customerAuthCfg.allowGuestCheckout) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (portalData) {
+                                setAccountMainTab('favorites');
+                              } else {
+                                setPortalAuthTab('favorites');
+                              }
+                              setForgotPwdOpen(false);
+                              setRoute({ page: 'account' });
+                            }}
+                            className="px-2.5 py-2 rounded-md border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-80"
+                            style={{ borderColor: theme.borderColor, color: theme.headerText }}
+                            title="Mes produits favoris"
+                          >
+                            <Heart
+                              className={`w-3.5 h-3.5 ${wishlistIds.length > 0 ? 'fill-rose-500 text-rose-500' : ''}`}
+                            />
+                            <span className="hidden md:inline">Favoris</span>
+                            {wishlistIds.length > 0 && (
+                              <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white font-mono text-[10px]">
+                                {wishlistIds.length}
+                              </span>
+                            )}
+                          </button>
+                        )}
                         {!portalData && customerAuthCfg.allowGuestCheckout && (
                           <button
                             type="button"
@@ -7297,29 +7310,6 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                           </div>
                         );
                       })()}
-                      {!portalData?.customer && checkoutMode === 'account' && customerAuthCfg.requireEmailConfirmationField && (
-                        <div className="col-span-2 space-y-1">
-                          <input
-                            required
-                            type="email"
-                            placeholder="Confirmer votre adresse email *"
-                            value={checkoutForm.confirmEmail}
-                            onChange={(e) => setCheckoutForm({ ...checkoutForm, confirmEmail: e.target.value })}
-                            className={`w-full px-2.5 py-2 border rounded bg-white text-slate-900 ${
-                              checkoutForm.confirmEmail &&
-                              checkoutForm.confirmEmail.trim().toLowerCase() !== checkoutForm.email.trim().toLowerCase()
-                                ? 'border-red-500 ring-1 ring-red-200'
-                                : 'border-slate-300'
-                            }`}
-                          />
-                          {checkoutForm.confirmEmail &&
-                            checkoutForm.confirmEmail.trim().toLowerCase() !== checkoutForm.email.trim().toLowerCase() && (
-                              <div className="text-[11px] text-red-600 font-semibold">
-                                Les deux adresses email ne sont pas identiques.
-                              </div>
-                            )}
-                        </div>
-                      )}
                       {!portalData?.customer && checkoutMode === 'account' && (
                         <div className="col-span-2 relative">
                           <input
@@ -7465,7 +7455,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                                 ? 'PayPal'
                                 : pm.category === 'payment_bnpl'
                                   ? 'Paiement en X×'
-                                  : 'Hors-ligne';
+                                  : null;
 
                           return (
                             <div
@@ -7488,9 +7478,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                                 <div className="flex-1 min-w-0">
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="font-semibold">{pm.displayLabel}</span>
-                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
-                                      {catBadge}
-                                    </span>
+                                    {catBadge && (
+                                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                                        {catBadge}
+                                      </span>
+                                    )}
                                   </div>
                                   {outOfBounds && (
                                     <div className="text-[10px] text-amber-700 mt-0.5">
@@ -7795,34 +7787,38 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                       <span>Suivi Invité &amp; PDF</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPortalAuthTab('favorites');
-                      setForgotPwdOpen(false);
-                    }}
-                    className={`flex-1 min-w-[110px] py-2.5 text-xs font-bold border-b-2 cursor-pointer inline-flex items-center justify-center gap-1 ${
-                      portalAuthTab === 'favorites' ? '' : 'border-transparent opacity-60'
-                    }`}
-                    style={portalAuthTab === 'favorites' ? { borderColor: theme.primaryColor, color: theme.primaryColor } : undefined}
-                  >
-                    <Heart className={`w-3.5 h-3.5 ${wishlistIds.length > 0 ? 'fill-rose-500 text-rose-500' : ''}`} />
-                    <span>Favoris ({wishlistIds.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPortalAuthTab('loyalty');
-                      setForgotPwdOpen(false);
-                    }}
-                    className={`flex-1 min-w-[135px] py-2.5 text-xs font-bold border-b-2 cursor-pointer inline-flex items-center justify-center gap-1 ${
-                      portalAuthTab === 'loyalty' ? '' : 'border-transparent opacity-60'
-                    }`}
-                    style={portalAuthTab === 'loyalty' ? { borderColor: theme.primaryColor, color: theme.primaryColor } : undefined}
-                  >
-                    <Gift className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>Fidélité &amp; Cadeaux</span>
-                  </button>
+                  {customerAuthCfg.allowGuestCheckout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPortalAuthTab('favorites');
+                        setForgotPwdOpen(false);
+                      }}
+                      className={`flex-1 min-w-[110px] py-2.5 text-xs font-bold border-b-2 cursor-pointer inline-flex items-center justify-center gap-1 ${
+                        portalAuthTab === 'favorites' ? '' : 'border-transparent opacity-60'
+                      }`}
+                      style={portalAuthTab === 'favorites' ? { borderColor: theme.primaryColor, color: theme.primaryColor } : undefined}
+                    >
+                      <Heart className={`w-3.5 h-3.5 ${wishlistIds.length > 0 ? 'fill-rose-500 text-rose-500' : ''}`} />
+                      <span>Favoris ({wishlistIds.length})</span>
+                    </button>
+                  )}
+                  {customerAuthCfg.allowGuestCheckout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPortalAuthTab('loyalty');
+                        setForgotPwdOpen(false);
+                      }}
+                      className={`flex-1 min-w-[135px] py-2.5 text-xs font-bold border-b-2 cursor-pointer inline-flex items-center justify-center gap-1 ${
+                        portalAuthTab === 'loyalty' ? '' : 'border-transparent opacity-60'
+                      }`}
+                      style={portalAuthTab === 'loyalty' ? { borderColor: theme.primaryColor, color: theme.primaryColor } : undefined}
+                    >
+                      <Gift className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Fidélité &amp; Cadeaux</span>
+                    </button>
+                  )}
                   {customerAuthCfg.allowSelfRegistration && (
                     <button
                       type="button"

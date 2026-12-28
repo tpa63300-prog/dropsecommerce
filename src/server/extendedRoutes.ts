@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { desc, eq, ilike, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { ensureOrderDocumentFromTemplate } from './documentHelpers.ts';
+import { allocateUnifiedOrderNumber, ensureOrderDocumentFromTemplate } from './documentHelpers.ts';
 import { extractCmpConfig, extractLoyaltyConfig } from './nativeCommerceRoutes.ts';
 import {
   companySettings,
@@ -1730,7 +1730,7 @@ export function createStorefrontPublicRouter(): Router {
 
       const statuses = await db.select().from(orderStatuses).orderBy(orderStatuses.sortOrder);
       const awaitingStatus = statuses.find((st) => st.code === 'awaiting_payment') || statuses[0];
-      const ref = `WEB-2026-${String(Math.floor(1000 + Math.random() * 9000))}`;
+      const ref = await allocateUnifiedOrderNumber();
       const txId = `TX-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
       // Persist gift card deduction, points redemption, referral rewards & earned points
@@ -2003,7 +2003,7 @@ export function createStorefrontPublicRouter(): Router {
         }
       }
 
-      // Générer automatiquement le Bon de commande (CDE-2026-XXXX) par défaut dès réception de la commande
+      // Générer automatiquement le Bon de commande avec exactement le même numéro unifié que la commande
       await ensureOrderDocumentFromTemplate({
         orderId: created.id,
         customerId: cust.id,
@@ -2013,6 +2013,7 @@ export function createStorefrontPublicRouter(): Router {
         totalTtc: finalTotalTtc,
         status: 'emise',
         notes: `Bon de commande client généré automatiquement (${ref})`,
+        overrideDocNumber: ref,
       });
 
       // [P2-4] Marquer tout éventuel panier abandonné de ce client comme récupéré

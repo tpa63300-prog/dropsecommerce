@@ -161,18 +161,53 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const isAdminAuthenticated = Boolean(firebaseUser || nativeAdminUser);
 
-  // Paramètres URL (?view=store, ?unsubscribe=..., ?editProduct=<id>)
+  // Paramètres URL (?view=store, ?unsubscribe=..., ?editProduct=<id>) et routage propre /admin/...
   const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const initialUnsubToken = initialParams?.get('unsubscribe') || undefined;
   const rawEditProductParam = initialParams?.get('editProduct');
   const initialEditProductId =
     rawEditProductParam && /^\d+$/.test(rawEditProductParam) ? Number(rawEditProductParam) : null;
+  const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/';
 
-  const [section, setSection] = useState<NavSection>(initialEditProductId ? 'catalog' : 'dashboard');
+  const parseAdminUrlState = (pathname: string, search: string): {
+    section: NavSection | null;
+    orderId: number | null;
+    settingsTab?: SettingsTab;
+  } => {
+    const clean = pathname.replace(/\/+$/, '');
+    const m = clean.match(/^\/admin\/([a-z0-9_-]+)(?:\/(\d+))?$/i);
+    if (!m) return { section: null, orderId: null };
+    const secCandidate = m[1] as NavSection;
+    const validSections: NativeNavSection[] = [
+      'dashboard', 'orders', 'catalog', 'all_drafts', 'categories', 'combinations', 'customers', 'documents',
+      'dropship_suppliers', 'marketplaces_google', 'promotions', 'newsletter', 'reviews',
+      'ai', 'sav', 'accounting', 'modules', 'settings',
+    ];
+    if (!validSections.includes(secCandidate as NativeNavSection)) return { section: null, orderId: null };
+    const orderId = secCandidate === 'orders' && m[2] ? Number(m[2]) : null;
+    const sp = new URLSearchParams(search);
+    const tabParam = sp.get('tab') as SettingsTab | null;
+    return {
+      section: secCandidate,
+      orderId: orderId && Number.isFinite(orderId) ? orderId : null,
+      settingsTab: secCandidate === 'settings' && tabParam ? tabParam : undefined,
+    };
+  };
+
+  const initialAdminUrl = parseAdminUrlState(
+    initialPath,
+    typeof window !== 'undefined' ? window.location.search : ''
+  );
+
+  const [section, setSection] = useState<NavSection>(
+    initialEditProductId ? 'catalog' : initialAdminUrl.section || 'dashboard'
+  );
   const [activeAttachedModuleCode, setActiveAttachedModuleCode] = useState<string | null>(null);
   const [activeNativeCustomTabId, setActiveNativeCustomTabId] = useState<string | null>(null);
   const [activeNativeCustomSubTabId, setActiveNativeCustomSubTabId] = useState<string | null>(null);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(
+    initialAdminUrl.settingsTab
+  );
   const [settingsExtraTabId, setSettingsExtraTabId] = useState<string | null>(null);
   const [pendingModuleConfigCode, setPendingModuleConfigCode] = useState<string | null>(null);
   const [sidebarTabTarget, setSidebarTabTarget] = useState<{
@@ -193,7 +228,7 @@ export default function App() {
     draft: SupplierImportDraft | null;
   } | null>(null);
   const clipHandledRef = useRef(false);
-  const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
+  const [selectedOrderId, setSelectedOrderId] = useState<number | null>(initialAdminUrl.orderId);
   const [editProductIdFromStorefront, setEditProductIdFromStorefront] = useState<number | null>(initialEditProductId);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
@@ -207,8 +242,7 @@ export default function App() {
   const [lockBusy, setLockBusy] = useState(false);
 
   // Mode Site Vitrine (soit via bouton Back-Office, soit via ?view=store, ?previewProduct=, ?tracking=, ?compare=, ?unsubscribe= ou chemin SEO vitrine)
-  const initialPath = typeof window !== 'undefined' ? window.location.pathname : '/';
-  const isInitialStorefrontSeoPath = /^\/(produit|categorie|marque|suivi-colis|comparateur|cartes-cadeaux|fidelite)(\/|$)/i.test(
+  const isInitialStorefrontSeoPath = /^\/(produit|categorie|marque|suivi-colis|comparateur|cartes-cadeaux|fidelite|panier|mon-compte|contact|selection|page)(\/|$)/i.test(
     initialPath
   );
   const [storefrontMode, setStorefrontMode] = useState<boolean>(
@@ -300,6 +334,60 @@ export default function App() {
     const rafId = window.requestAnimationFrame(() => scrollToTop('auto'));
     return () => window.cancelAnimationFrame(rafId);
   }, [section, sectionResetKey, selectedOrderId, activeAttachedModuleCode, activeNativeCustomTabId, storefrontMode, scrollToTop]);
+
+  // Synchronisation dynamique de l'URL navigateur pour l'Admin (/admin/orders, /admin/orders/42, /admin/catalog, /admin/settings?tab=...)
+  useEffect(() => {
+    if (typeof window === 'undefined' || storefrontMode || !isAdminAuthenticated || !platformReady) return;
+    try {
+      let nextPath = `/admin/${section}`;
+      if (section === 'orders' && selectedOrderId) {
+        nextPath = `/admin/orders/${selectedOrderId}`;
+      }
+      const nextParams = new URLSearchParams();
+      if (section === 'settings' && settingsInitialTab) {
+        nextParams.set('tab', settingsInitialTab);
+      } else if (sidebarTabTarget?.menuId === section && sidebarTabTarget.tabId) {
+        nextParams.set('tab', sidebarTabTarget.tabId);
+      }
+      if (activeAttachedModuleCode) {
+        nextParams.set('module', activeAttachedModuleCode);
+      }
+      const qs = nextParams.toString();
+      const targetUrl = qs ? `${nextPath}?${qs}` : nextPath;
+      const currentUrl = window.location.pathname + window.location.search;
+      if (currentUrl !== targetUrl) {
+        window.history.pushState({ adminSection: section, orderId: selectedOrderId }, '', targetUrl);
+      }
+    } catch {
+      // ignore restricted history environments
+    }
+  }, [
+    storefrontMode,
+    isAdminAuthenticated,
+    platformReady,
+    section,
+    selectedOrderId,
+    settingsInitialTab,
+    sidebarTabTarget,
+    activeAttachedModuleCode,
+  ]);
+
+  // Gestion des boutons Précédent / Suivant du navigateur dans l'Admin
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      if (storefrontMode) return;
+      const parsed = parseAdminUrlState(window.location.pathname, window.location.search);
+      if (parsed.section) {
+        setSection(parsed.section);
+        setSelectedOrderId(parsed.orderId);
+        if (parsed.settingsTab) setSettingsInitialTab(parsed.settingsTab);
+        setActiveAttachedModuleCode(null);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [storefrontMode]);
 
   // Vérification automatique pour CHAQUE employé connecté de la modale informative de mise à jour (logiciel / modules)
   useEffect(() => {

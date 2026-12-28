@@ -59,9 +59,17 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
   ],
   dropship_suppliers: [
     {
+      id: 'all_active_suppliers',
+      label: 'Tous les fournisseurs actifs & Manuels',
+      order: 1,
+      visible: true,
+      isNative: true,
+      subTabs: [],
+    },
+    {
       id: 'import_rules_sync',
       label: "Règles et MAJ à l'import",
-      order: 1,
+      order: 2,
       visible: true,
       isNative: true,
       subTabs: [

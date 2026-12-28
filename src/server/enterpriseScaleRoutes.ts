@@ -14,6 +14,7 @@ import {
   mediaCdnAssets,
   orderStatuses,
   orders,
+  productFeatureAssignments,
   productImages,
   productSupplierLinks,
   products,
@@ -536,6 +537,7 @@ export function createEnterpriseScaleAdminRouter(
         'set_category',
         'set_brand',
         'set_supplier',
+        'set_feature',
         'adjust_price_pct',
         'adjust_price_eur',
         'apply_margin_pct',
@@ -543,6 +545,9 @@ export function createEnterpriseScaleAdminRouter(
         'enqueue_ai_seo',
       ]),
       value: z.union([z.number(), z.string(), z.null()]).optional(),
+      featureId: z.number().int().positive().optional(),
+      featureValueId: z.number().int().positive().nullable().optional(),
+      customValue: z.string().max(255).nullable().optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -551,7 +556,7 @@ export function createEnterpriseScaleAdminRouter(
     }
 
     try {
-      const { productIds, action, value } = parsed.data;
+      const { productIds, action, value, featureId, featureValueId, customValue } = parsed.data;
       const now = new Date();
       let updatedCount = 0;
 
@@ -586,6 +591,28 @@ export function createEnterpriseScaleAdminRouter(
           .where(inArray(products.id, productIds))
           .returning({ id: products.id });
         updatedCount = resRows.length;
+      } else if (action === 'set_feature') {
+        if (!featureId || (!featureValueId && !customValue?.trim())) {
+          res.status(400).json({ error: 'Veuillez sélectionner une caractéristique et une valeur.' });
+          return;
+        }
+        for (const pid of productIds) {
+          await db
+            .delete(productFeatureAssignments)
+            .where(
+              and(
+                eq(productFeatureAssignments.productId, pid),
+                eq(productFeatureAssignments.featureId, featureId)
+              )
+            );
+          await db.insert(productFeatureAssignments).values({
+            productId: pid,
+            featureId,
+            featureValueId: featureValueId ?? null,
+            customValue: customValue?.trim() || '',
+          });
+          updatedCount += 1;
+        }
       } else if (action === 'set_buffer_stock') {
         const buf = Math.max(0, Math.min(10000, Math.round(Number(value || 0))));
         const resRows = await db

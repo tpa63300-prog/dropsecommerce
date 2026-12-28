@@ -106,7 +106,7 @@ import {
   securityShieldWafMiddleware,
 } from './src/server/adminModulesRoutes.ts';
 import { createSavAdminRouter } from './src/server/savRoutes.ts';
-import { ensureOrderDocumentFromTemplate } from './src/server/documentHelpers.ts';
+import { allocateUnifiedOrderNumber, ensureOrderDocumentFromTemplate } from './src/server/documentHelpers.ts';
 import { sanitizeRichHtml } from './src/lib/htmlSanitizer.ts';
 import { resolveModulePresentation } from './src/server/carrierModulesAndVat.ts';
 import {
@@ -2719,7 +2719,7 @@ async function startServer() {
 
       const taxTotal = Number((subtotalHt * 0.2).toFixed(2));
       const totalTtc = Number((subtotalHt + taxTotal).toFixed(2));
-      const ref = `CMD-2026-${Math.floor(1000 + Math.random() * 8999)}`;
+      const ref = await allocateUnifiedOrderNumber();
 
       const addr = {
         firstName: cust.firstName,
@@ -2779,7 +2779,7 @@ async function startServer() {
         await db.insert(orderItems).values({ ...item, orderId: createdOrder.id });
       }
 
-      // Toujours générer le Bon de commande (CDE-2026-XXXX) par défaut sur toute nouvelle commande
+      // Toujours générer le Bon de commande avec exactement le même numéro unifié que la commande
       await ensureOrderDocumentFromTemplate({
         orderId: createdOrder.id,
         customerId: cust.id,
@@ -2788,6 +2788,7 @@ async function startServer() {
         taxTotal: createdOrder.taxTotal,
         totalTtc: createdOrder.totalTtc,
         status: initialStatus?.isPaid ? 'payee' : 'emise',
+        overrideDocNumber: ref,
         notes: `Bon de commande généré automatiquement pour ${createdOrder.reference}`,
       });
 
