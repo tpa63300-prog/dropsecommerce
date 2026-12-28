@@ -1,4 +1,5 @@
 import type { ConnectorSyncResult, ModuleConnectorDefinition } from './connectors.ts';
+import { PERFUME_SUPPLIER_SPECS } from './perfumeSuppliersRegistry.ts';
 
 export type SupplierIntegrationProtocol =
   | 'rest_api'
@@ -29,13 +30,16 @@ export interface DirectSupplierSpec {
   requiresSecret?: boolean;
   secretLabel?: string;
   requiresVat?: boolean;
+  securityBadge?: string;
   extraCapabilities?: string[];
 }
 
 /**
  * Modules supprimés définitivement : agents dropshipping, annuaires/listes de fournisseurs,
- * plateformes Print-on-Demand (personnalisation), parfumerie/cosmétique, adulte (+18),
+ * plateformes Print-on-Demand (personnalisation), adulte (+18),
  * fournisseurs fermés (Chinabrands) ou Chine sans entrepôt européen.
+ * Note : les fournisseurs de parfumerie authentique européenne (Nova Engel, BTSWholesaler, Grutinet + 47 nouveaux)
+ * sont désormais intégrés via ./perfumeSuppliersRegistry.ts.
  */
 export const REMOVED_SUPPLIER_MODULE_CODES: string[] = [
   'cj_dropshipping',
@@ -45,9 +49,6 @@ export const REMOVED_SUPPLIER_MODULE_CODES: string[] = [
   'printful_api',
   'gelato_api',
   'printify_api',
-  'novaengel_api',
-  'btswholesaler_api',
-  'grutinet_api',
   'hertwill_api',
   'syncee_marketplace',
   'spocket_europe',
@@ -77,9 +78,6 @@ export const REMOVED_SUPPLIER_DB_CODES: string[] = [
   'printful_eu',
   'gelato_eu',
   'printify_eu',
-  'novaengel_eu',
-  'btswholesaler_eu',
-  'grutinet_eu',
   'hertwill_eu',
   'syncee_eu',
   'spocket_eu',
@@ -2535,6 +2533,7 @@ function buildConnectorFromSpec(spec: DirectSupplierSpec): ModuleConnectorDefini
       'tracking_sync',
       ...(spec.extraCapabilities || []),
     ],
+    ...(spec.securityBadge ? { securityBadge: spec.securityBadge } : {}),
     defaultConfig,
     configSchema,
     executeAction: async (action, config): Promise<ConnectorSyncResult> => {
@@ -2579,9 +2578,14 @@ function buildConnectorFromSpec(spec: DirectSupplierSpec): ModuleConnectorDefini
   };
 }
 
+const ALL_DIRECT_SUPPLIER_SPECS: DirectSupplierSpec[] = [
+  ...DIRECT_SUPPLIER_SPECS,
+  ...PERFUME_SUPPLIER_SPECS,
+];
+
 export function buildDirectSupplierConnectors(): Record<string, ModuleConnectorDefinition> {
   const out: Record<string, ModuleConnectorDefinition> = {};
-  for (const spec of DIRECT_SUPPLIER_SPECS) {
+  for (const spec of ALL_DIRECT_SUPPLIER_SPECS) {
     out[spec.code] = buildConnectorFromSpec(spec);
   }
   return out;
@@ -2600,7 +2604,7 @@ export interface DirectSupplierSeedRecord {
 }
 
 export function buildDirectSupplierSeedRecords(): DirectSupplierSeedRecord[] {
-  return DIRECT_SUPPLIER_SPECS.map((spec) => {
+  return ALL_DIRECT_SUPPLIER_SPECS.map((spec) => {
     const whTags: string[] = [];
     if (spec.euCountries.length > 0) whTags.push(`UE: ${spec.euCountries.join(', ')}`);
     if (spec.hasUk) whTags.push('UK');

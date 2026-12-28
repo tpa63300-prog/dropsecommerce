@@ -1481,7 +1481,7 @@ async function backfillUpgrades(): Promise<void> {
     }
   }
 
-  // 16b. Backfill 95 fournisseurs directs vérifiés (59 Europe + 36 Chine avec entrepôts Europe)
+  // 16b. Backfill 145 fournisseurs directs vérifiés (59 Europe + 36 Chine avec entrepôts Europe + 50 Parfumerie Authentique UE)
   const SERIOUS_DROPSHIPPING_SUPPLIERS = buildDirectSupplierSeedRecords();
 
   const existingSuppliers = await db.select().from(suppliers);
@@ -2418,7 +2418,7 @@ async function backfillUpgrades(): Promise<void> {
   // 32. Les index PostgreSQL haute performance sont déclarés directement dans src/db/schema.ts (gérés via Drizzle Admin, jamais en DDL au runtime)
 
   // 33. Nettoyage définitif des anciens modules fournisseurs non conformes
-  // (agents dropshipping, annuaires/listes, POD, parfums/cosmétiques, adulte +18, sites fermés, Chine sans stock UE)
+  // (agents dropshipping, annuaires/listes, POD, adulte +18, sites fermés, Chine sans stock UE)
   if (REMOVED_SUPPLIER_MODULE_CODES.length > 0) {
     await db.delete(modules).where(inArray(modules.code, REMOVED_SUPPLIER_MODULE_CODES));
     try {

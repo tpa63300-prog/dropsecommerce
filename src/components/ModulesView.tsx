@@ -185,6 +185,14 @@ const CAPABILITY_LABELS: Record<string, string> = {
   google_search_console_sitemap: 'Search Console & Sitemap',
   google_payments_tracking: 'Suivi budgets & paiements',
   google_updates_watch: 'Veille MAJ Google Live',
+  perfume_authentic_eu: 'Parfums authentiques UE',
+  selective_perfumery: 'Parfumerie sélective / Grandes marques',
+  niche_luxury_brands: 'Haute parfumerie & Niche',
+  oriental_arabian_brands: 'Parfums orientaux / Dubai authentiques',
+  ean_batch_traceability: 'Codes EAN & Lots (Batch codes)',
+  cpnp_eu_compliant: 'Conforme CPNP / Règlement UE',
+  adr_flammable_shipping: 'Expédition ADR (alcool/flacons)',
+  dropshipping_neutral: 'Dropshipping expédition neutre',
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -217,6 +225,7 @@ type CategoryFilterKey =
   | 'shipping'
   | 'warehouse_stock'
   | 'supplier_connector'
+  | 'perfume_eu'
   | 'marketplace_connector'
   | 'pricing_margin'
   | 'catalog_content'
@@ -506,13 +515,16 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
   const disabledCount = data.modules.filter((m) => m.isInstalled && !m.isEnabled).length;
   const updatesCount = data.modules.filter((m) => m.version !== m.latestVersion).length;
 
+  const perfumeEuCount = data.modules.filter((m) => (m.capabilities || []).includes('perfume_authentic_eu')).length;
   const filteredModules = data.modules.filter((m) => {
     const matchCat =
       filterCat === 'all'
         ? true
         : filterCat === 'all_payments'
           ? m.category.startsWith('payment_')
-          : m.category === filterCat;
+          : filterCat === 'perfume_eu'
+            ? (m.capabilities || []).includes('perfume_authentic_eu')
+            : m.category === filterCat;
 
     const matchStatus =
       statusFilter === 'all'
@@ -753,6 +765,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
           ['shipping', `Logistique & Transport (${data.modules.filter((m) => m.category === 'shipping').length})`],
           ['warehouse_stock', `Stock & Entrepôt (${data.modules.filter((m) => m.category === 'warehouse_stock').length})`],
           ['supplier_connector', `Fournisseurs & DS (${data.modules.filter((m) => m.category === 'supplier_connector').length})`],
+          ['perfume_eu', `Parfumerie Authentique UE (${perfumeEuCount})`],
           ['marketplace_connector', `Marketplaces Pro (${data.modules.filter((m) => m.category === 'marketplace_connector').length})`],
           ['pricing_margin', `Prix, Marges & Promos (${data.modules.filter((m) => m.category === 'pricing_margin').length})`],
           ['catalog_content', `Catalogue & Conformité (${data.modules.filter((m) => m.category === 'catalog_content').length})`],
