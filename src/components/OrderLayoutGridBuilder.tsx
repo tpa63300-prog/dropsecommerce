@@ -7,11 +7,12 @@ import {
   Eye,
   EyeOff,
   RotateCcw,
-  Save,
   Maximize2,
+  Minimize2,
   Columns,
   Rows,
   Sparkles,
+  StretchHorizontal,
 } from 'lucide-react';
 import type { OrderLayoutBlock } from '../types/erp.ts';
 
@@ -47,9 +48,18 @@ export function normalizeGridBlocks(
 
   return blocks.map((b, idx) => {
     const preset = DEFAULT_GRID_ASSIGNMENTS[b.key];
-    let row = typeof b.row === 'number' && b.row >= 1 ? b.row : preset?.row ?? Math.min(safeRows, Math.floor(idx / safeCols) + 1);
-    let col = typeof b.col === 'number' && b.col >= 1 ? b.col : preset?.col ?? ((idx % safeCols) + 1);
-    let colSpan = typeof b.colSpan === 'number' && b.colSpan >= 1 ? b.colSpan : preset?.colSpan ?? 1;
+    let row =
+      typeof b.row === 'number' && b.row >= 1
+        ? b.row
+        : preset?.row ?? Math.min(safeRows, Math.floor(idx / safeCols) + 1);
+    let col =
+      typeof b.col === 'number' && b.col >= 1
+        ? b.col
+        : preset?.col ?? ((idx % safeCols) + 1);
+    let colSpan =
+      typeof b.colSpan === 'number' && b.colSpan >= 1
+        ? b.colSpan
+        : preset?.colSpan ?? 1;
 
     if (row > safeRows) row = safeRows;
     if (col > safeCols) col = safeCols;
@@ -83,10 +93,8 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
   gridCols,
   gridRows,
   canWrite,
-  saving,
   defaultBlocks,
   onChange,
-  onSave,
 }) => {
   const cols = Math.max(1, Math.min(6, gridCols || 3));
   const rows = Math.max(1, Math.min(12, gridRows || 5));
@@ -105,17 +113,20 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
     onChange(nextBlocks, clampedCols, clampedRows);
   };
 
-  const moveBlockToCell = (blockKey: string, targetRow: number, targetCol: number) => {
+  const moveBlockToCell = (blockKey: string, targetRow: number, targetCol: number, forceFullWidth?: boolean) => {
     const nextBlocks = normalizedBlocks.map((b) => {
       if (b.key !== blockKey) return b;
-      const clampedSpan = Math.min(b.colSpan || 1, Math.max(1, cols - targetCol + 1));
+      const finalCol = forceFullWidth ? 1 : targetCol;
+      const clampedSpan = forceFullWidth
+        ? cols
+        : Math.min(b.colSpan || 1, Math.max(1, cols - finalCol + 1));
       return {
         ...b,
         visible: true,
         row: targetRow,
-        col: targetCol,
+        col: finalCol,
         colSpan: clampedSpan,
-        order: targetRow * 10 + targetCol,
+        order: targetRow * 10 + finalCol,
       };
     });
     onChange(normalizeGridBlocks(nextBlocks, cols, rows), cols, rows);
@@ -126,9 +137,79 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
     onChange(normalizeGridBlocks(nextBlocks, cols, rows), cols, rows);
   };
 
-  const applyPreset = (preset: 'classic3' | 'twoCol' | 'singleCol' | 'fourCol') => {
+  /**
+   * Bascule un bloc en « 1 colonne en long (100% pleine largeur) » sur sa propre ligne
+   * (ou le remet en 1 colonne simple). Si d'autres blocs partageaient la même ligne,
+   * ils sont automatiquement décalés proprement sur la ligne suivante.
+   */
+  const toggleBlockFullWidth = (blockKey: string) => {
+    const target = normalizedBlocks.find((b) => b.key === blockKey);
+    if (!target) return;
+    const targetRow = target.row || 1;
+    const isCurrentlyFull = (target.col || 1) === 1 && (target.colSpan || 1) >= cols;
+
+    if (isCurrentlyFull && cols > 1) {
+      updateBlock(blockKey, { colSpan: 1 });
+      return;
+    }
+
+    const otherVisibleSameRow = normalizedBlocks.filter(
+      (b) => b.visible && b.key !== blockKey && (b.row || 1) === targetRow
+    );
+
+    if (otherVisibleSameRow.length === 0) {
+      updateBlock(blockKey, { col: 1, colSpan: cols });
+      return;
+    }
+
+    // Décaler les blocs situés sur les lignes > targetRow + placer les voisins de la même ligne sur targetRow + 1
+    const nextRows = Math.min(12, Math.max(rows, Math.max(...normalizedBlocks.map((b) => b.row || 1)) + 1));
+    const nextBlocks = normalizedBlocks.map((b) => {
+      if (b.key === blockKey) {
+        return { ...b, col: 1, colSpan: cols, row: targetRow };
+      }
+      const r = b.row || 1;
+      if (r === targetRow && b.visible) {
+        return { ...b, row: Math.min(12, targetRow + 1) };
+      }
+      if (r > targetRow) {
+        return { ...b, row: Math.min(12, r + 1) };
+      }
+      return b;
+    });
+
+    onChange(normalizeGridBlocks(nextBlocks, cols, nextRows), cols, nextRows);
+  };
+
+  /**
+   * Insère une nouvelle ligne vide pleine largeur (1 colonne en long) juste après `afterRow`
+   * (ou tout en bas si `afterRow` n'est pas fourni), utilisable dans tous les modèles rapides.
+   */
+  const insertFullWidthRow = (afterRow?: number) => {
+    if (rows >= 12) return;
+    const targetInsert = afterRow ?? rows;
+    const nextRows = Math.min(12, rows + 1);
+    const nextBlocks = normalizedBlocks.map((b) => {
+      const r = b.row || 1;
+      if (r > targetInsert) {
+        return { ...b, row: Math.min(12, r + 1) };
+      }
+      return b;
+    });
+    onChange(normalizeGridBlocks(nextBlocks, cols, nextRows), cols, nextRows);
+  };
+
+  const applyPreset = (preset: 'classic3' | 'twoCol' | 'mixedTwoAndFull' | 'singleCol' | 'fourCol') => {
     if (preset === 'classic3') {
-      onChange(normalizeGridBlocks(defaultBlocks.map((b) => ({ ...b, row: undefined, col: undefined, colSpan: undefined, visible: true })), 3, 5), 3, 5);
+      onChange(
+        normalizeGridBlocks(
+          defaultBlocks.map((b) => ({ ...b, row: undefined, col: undefined, colSpan: undefined, visible: true })),
+          3,
+          5
+        ),
+        3,
+        5
+      );
     } else if (preset === 'twoCol') {
       const next = normalizedBlocks.map((b, i) => ({
         ...b,
@@ -137,7 +218,31 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
         col: i === 0 ? 1 : ((i - 1) % 2) + 1,
         colSpan: i === 0 ? 2 : 1,
       }));
-      onChange(normalizeGridBlocks(next, 2, 5), 2, 5);
+      onChange(normalizeGridBlocks(next, 2, 6), 2, 6);
+    } else if (preset === 'mixedTwoAndFull') {
+      // Alterne 1 colonne en long (100%) et 2 colonnes côte à côte sur la même page
+      const slots: { row: number; col: number; colSpan: number }[] = [
+        { row: 1, col: 1, colSpan: 2 }, // Ligne 1 : 1 colonne en long (100%)
+        { row: 2, col: 1, colSpan: 1 }, // Ligne 2 : 2 colonnes (gauche)
+        { row: 2, col: 2, colSpan: 1 }, // Ligne 2 : 2 colonnes (droite)
+        { row: 3, col: 1, colSpan: 2 }, // Ligne 3 : 1 colonne en long (100%)
+        { row: 4, col: 1, colSpan: 1 }, // Ligne 4 : 2 colonnes (gauche)
+        { row: 4, col: 2, colSpan: 1 }, // Ligne 4 : 2 colonnes (droite)
+        { row: 5, col: 1, colSpan: 2 }, // Ligne 5 : 1 colonne en long (100%)
+        { row: 6, col: 1, colSpan: 2 }, // Ligne 6 : 1 colonne en long (100%)
+      ];
+      const next = normalizedBlocks.map((b, i) => {
+        const slot = slots[i] || { row: Math.min(12, 6 + (i - slots.length + 1)), col: 1, colSpan: 2 };
+        return {
+          ...b,
+          visible: true,
+          row: slot.row,
+          col: slot.col,
+          colSpan: slot.colSpan,
+        };
+      });
+      const maxR = Math.max(6, ...next.map((b) => b.row || 1));
+      onChange(normalizeGridBlocks(next, 2, maxR), 2, maxR);
     } else if (preset === 'singleCol') {
       const next = normalizedBlocks.map((b, i) => ({
         ...b,
@@ -146,7 +251,11 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
         col: 1,
         colSpan: 1,
       }));
-      onChange(normalizeGridBlocks(next, 1, Math.max(5, normalizedBlocks.length)), 1, Math.max(5, normalizedBlocks.length));
+      onChange(
+        normalizeGridBlocks(next, 1, Math.max(5, normalizedBlocks.length)),
+        1,
+        Math.max(5, normalizedBlocks.length)
+      );
     } else {
       const next = normalizedBlocks.map((b, i) => ({
         ...b,
@@ -159,11 +268,11 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
     }
   };
 
-  const handleDropOnCell = (e: React.DragEvent, r: number, c: number) => {
+  const handleDropOnCell = (e: React.DragEvent, r: number, c: number, forceFullWidth?: boolean) => {
     e.preventDefault();
     const key = e.dataTransfer.getData('text/plain') || draggedKey;
     if (key) {
-      moveBlockToCell(key, r, c);
+      moveBlockToCell(key, r, c, forceFullWidth);
     }
     setDraggedKey(null);
     setHoverCell(null);
@@ -174,7 +283,7 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
 
   return (
     <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
-      {/* En-tête */}
+      {/* En-tête (bouton Enregistrer unifié dans le bandeau fixe du bas) */}
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
         <div>
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -182,11 +291,21 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
             <span>Éditeur Visuel Glisser-Déposer — Mise en page Fiche Commande (Admin)</span>
           </h3>
           <p className="text-xs text-slate-500 mt-1">
-            Ajoutez autant de colonnes horizontales et de lignes verticales que souhaité, puis glissez-déposez chaque section directement dans la case voulue. La page « Détails de commande » obéit exactement à ce quadrillage.
+            Combinez librement des lignes à plusieurs colonnes et des <strong>lignes en long (1 colonne 100 %)</strong> sur la même page, dans n’importe quel modèle rapide. Cliquez sur <strong>« En long (100%) »</strong> sur n’importe quel bloc ou insérez une ligne pleine largeur où vous le souhaitez.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!canWrite || rows >= 12}
+            onClick={() => insertFullWidthRow()}
+            className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            title="Ajouter une nouvelle ligne en bas pour y déposer une section en pleine largeur (1 colonne en long)"
+          >
+            <StretchHorizontal className="w-3.5 h-3.5" />
+            <span>+ Ligne 1 colonne en long</span>
+          </button>
           <button
             type="button"
             disabled={!canWrite}
@@ -195,15 +314,6 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Réinitialiser</span>
-          </button>
-          <button
-            type="button"
-            onClick={onSave}
-            disabled={saving || !canWrite}
-            className="px-4 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Enregistrement...' : 'Valider la mise en page'}</span>
           </button>
         </div>
       </div>
@@ -275,6 +385,14 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
           <button
             type="button"
             disabled={!canWrite}
+            onClick={() => applyPreset('mixedTwoAndFull')}
+            className="px-2 py-1 rounded bg-indigo-50 border border-indigo-300 hover:border-indigo-500 text-indigo-800 font-semibold cursor-pointer"
+          >
+            Mixte (2 cols + 1 col en long)
+          </button>
+          <button
+            type="button"
+            disabled={!canWrite}
             onClick={() => applyPreset('classic3')}
             className="px-2 py-1 rounded bg-white border border-slate-200 hover:border-blue-400 text-slate-700 font-medium cursor-pointer"
           >
@@ -307,11 +425,11 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Bloc quadrillé interactif Glisser-Déposer */}
+      {/* Bloc quadrillé interactif Glisser-Déposer (lignes multi-colonnes + lignes 1 colonne en long) */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-[11px] text-slate-500">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <span>
-            Quadrillage actif : <strong className="text-slate-800">{cols} colonne(s) × {rows} ligne(s)</strong> — Glissez un bloc par sa poignée pour le déposer dans n’importe quelle case.
+            Quadrillage actif : <strong className="text-slate-800">{cols} colonne(s) × {rows} ligne(s)</strong> — Glissez un bloc ou cliquez sur <strong>« En long (100%) »</strong> pour étendre une section sur toute la largeur de sa ligne.
           </span>
           <span>
             {visibleBlocks.length} section(s) affichée(s) · {hiddenBlocks.length} masquée(s)
@@ -319,55 +437,60 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
         </div>
 
         <div className="overflow-x-auto pb-2">
-          <div
-            className="grid gap-2.5 min-w-[640px] bg-slate-100/80 border-2 border-dashed border-slate-300 rounded-xl p-3"
-            style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
-          >
-            {rowIndices.map((r) =>
-              colIndices.map((c) => {
-                const cellId = `${r}-${c}`;
-                const cellBlocks = visibleBlocks.filter((b) => (b.row || 1) === r && (b.col || 1) === c);
-                const coveredByPrevSpan = visibleBlocks.some(
-                  (b) => (b.row || 1) === r && (b.col || 1) < c && (b.col || 1) + (b.colSpan || 1) - 1 >= c
-                );
-                const isHover = hoverCell === cellId;
+          <div className="min-w-[640px] bg-slate-100/80 border-2 border-dashed border-slate-300 rounded-xl p-3 space-y-2.5">
+            {rowIndices.map((r) => {
+              const rowVisible = visibleBlocks.filter((b) => (b.row || 1) === r);
+              const isFullWidthRow =
+                cols > 1 &&
+                rowVisible.length > 0 &&
+                rowVisible.every((b) => (b.col || 1) === 1 && (b.colSpan || 1) >= cols);
 
-                return (
-                  <div
-                    key={cellId}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      if (hoverCell !== cellId) setHoverCell(cellId);
-                    }}
-                    onDragLeave={() => {
-                      if (hoverCell === cellId) setHoverCell(null);
-                    }}
-                    onDrop={(e) => handleDropOnCell(e, r, c)}
-                    className={`min-h-[116px] rounded-lg border-2 p-2 transition flex flex-col gap-2 ${
-                      isHover
-                        ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-200'
-                        : coveredByPrevSpan
-                          ? 'border-dashed border-blue-200 bg-blue-50/25'
-                          : 'border-dashed border-slate-300 bg-white/80 hover:border-slate-400'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                      <span>L{r} · C{c}</span>
-                      {coveredByPrevSpan && cellBlocks.length === 0 && (
-                        <span className="text-[9px] text-blue-500 font-sans font-semibold">← étendu</span>
-                      )}
+              return (
+                <div key={`builder-row-${r}`} className="space-y-1">
+                  <div className="flex items-center justify-between px-1 text-[10px]">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-600">Ligne {r}</span>
+                      {isFullWidthRow ? (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-semibold">
+                          1 colonne en long (100 %)
+                        </span>
+                      ) : cols > 1 ? (
+                        <span className="px-1.5 py-0.5 rounded bg-white text-slate-500 border border-slate-200 font-medium">
+                          Grille {cols} colonnes
+                        </span>
+                      ) : null}
                     </div>
-
-                    {cellBlocks.length === 0 && !coveredByPrevSpan && (
-                      <div className="flex-1 flex items-center justify-center text-[10px] text-slate-400 text-center px-2">
-                        Déposer une section ici
-                      </div>
+                    {canWrite && rows < 12 && (
+                      <button
+                        type="button"
+                        onClick={() => insertFullWidthRow(r)}
+                        className="text-[10px] font-semibold text-indigo-700 hover:text-indigo-900 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        title={`Insérer une nouvelle ligne juste sous la ligne ${r}`}
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Insérer une ligne en long dessous</span>
+                      </button>
                     )}
+                  </div>
 
-                    {cellBlocks.map((block) => {
-                      const maxSpan = Math.max(1, cols - c + 1);
-                      const span = Math.min(block.colSpan || 1, maxSpan);
-                      return (
+                  {isFullWidthRow ? (
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        const cid = `${r}-full`;
+                        if (hoverCell !== cid) setHoverCell(cid);
+                      }}
+                      onDragLeave={() => {
+                        if (hoverCell === `${r}-full`) setHoverCell(null);
+                      }}
+                      onDrop={(e) => handleDropOnCell(e, r, 1, true)}
+                      className={`min-h-[104px] rounded-lg border-2 p-2.5 transition flex flex-col gap-2 ${
+                        hoverCell === `${r}-full`
+                          ? 'border-indigo-500 bg-indigo-50/90 ring-2 ring-indigo-200'
+                          : 'border-indigo-300 bg-indigo-50/35 hover:border-indigo-400'
+                      }`}
+                    >
+                      {rowVisible.map((block) => (
                         <div
                           key={block.key}
                           draggable={canWrite}
@@ -383,67 +506,190 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
                           className={`rounded-md border p-2.5 bg-white shadow-sm space-y-2 transition ${
                             draggedKey === block.key
                               ? 'opacity-50 border-blue-400'
-                              : 'border-slate-200 hover:border-blue-400'
+                              : 'border-indigo-200 hover:border-indigo-400'
                           } ${canWrite ? 'cursor-grab active:cursor-grabbing' : ''}`}
                         >
-                          <div className="flex items-start justify-between gap-1.5">
-                            <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
                               <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 truncate">
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
                                 {block.key}
                               </span>
+                              <input
+                                type="text"
+                                disabled={!canWrite}
+                                value={block.label}
+                                onChange={(e) => updateBlock(block.key, { label: e.target.value })}
+                                className="flex-1 min-w-[160px] px-2 py-1 text-[11px] font-semibold text-slate-800 border border-slate-200 rounded bg-slate-50 focus:bg-white focus:border-blue-400 focus:outline-none"
+                                title="Titre affiché sur la fiche commande"
+                              />
                             </div>
-                            <button
-                              type="button"
-                              disabled={!canWrite}
-                              onClick={() => updateBlock(block.key, { visible: false })}
-                              className="p-1 text-slate-400 hover:text-amber-600 rounded cursor-pointer"
-                              title="Masquer cette section"
-                            >
-                              <EyeOff className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-
-                          <input
-                            type="text"
-                            disabled={!canWrite}
-                            value={block.label}
-                            onChange={(e) => updateBlock(block.key, { label: e.target.value })}
-                            className="w-full px-2 py-1 text-[11px] font-semibold text-slate-800 border border-slate-200 rounded bg-slate-50 focus:bg-white focus:border-blue-400 focus:outline-none"
-                            title="Titre affiché sur la fiche commande"
-                          />
-
-                          <div className="flex items-center justify-between gap-1 text-[10px] text-slate-600">
-                            <span className="inline-flex items-center gap-1">
-                              <Maximize2 className="w-3 h-3 text-blue-600" />
-                              Largeur :
-                            </span>
-                            <div className="inline-flex items-center gap-0.5">
-                              {Array.from({ length: maxSpan }, (_, idx) => idx + 1).map((s) => (
-                                <button
-                                  key={s}
-                                  type="button"
-                                  disabled={!canWrite}
-                                  onClick={() => updateBlock(block.key, { colSpan: s })}
-                                  className={`px-1.5 py-0.5 rounded font-mono font-bold cursor-pointer ${
-                                    span === s
-                                      ? 'bg-blue-700 text-white'
-                                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                                  }`}
-                                  title={`Occuper ${s} colonne(s)`}
-                                >
-                                  {s}c
-                                </button>
-                              ))}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={!canWrite}
+                                onClick={() => toggleBlockFullWidth(block.key)}
+                                className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                title="Repasser en multi-colonnes (1 col) sur cette ligne"
+                              >
+                                <Minimize2 className="w-3 h-3" />
+                                <span>Passer en multi-colonnes</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canWrite}
+                                onClick={() => updateBlock(block.key, { visible: false })}
+                                className="p-1 text-slate-400 hover:text-amber-600 rounded cursor-pointer"
+                                title="Masquer cette section"
+                              >
+                                <EyeOff className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                );
-              })
-            )}
+                      ))}
+                    </div>
+                  ) : (
+                    <div
+                      className="grid gap-2.5"
+                      style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+                    >
+                      {colIndices.map((c) => {
+                        const cellId = `${r}-${c}`;
+                        const cellBlocks = visibleBlocks.filter((b) => (b.row || 1) === r && (b.col || 1) === c);
+                        const coveredByPrevSpan = visibleBlocks.some(
+                          (b) => (b.row || 1) === r && (b.col || 1) < c && (b.col || 1) + (b.colSpan || 1) - 1 >= c
+                        );
+                        const isHover = hoverCell === cellId;
+
+                        return (
+                          <div
+                            key={cellId}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              if (hoverCell !== cellId) setHoverCell(cellId);
+                            }}
+                            onDragLeave={() => {
+                              if (hoverCell === cellId) setHoverCell(null);
+                            }}
+                            onDrop={(e) => handleDropOnCell(e, r, c)}
+                            className={`min-h-[116px] rounded-lg border-2 p-2 transition flex flex-col gap-2 ${
+                              isHover
+                                ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-200'
+                                : coveredByPrevSpan
+                                  ? 'border-dashed border-blue-200 bg-blue-50/25'
+                                  : 'border-dashed border-slate-300 bg-white/80 hover:border-slate-400'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                              <span>L{r} · C{c}</span>
+                              {coveredByPrevSpan && cellBlocks.length === 0 && (
+                                <span className="text-[9px] text-blue-500 font-sans font-semibold">← étendu</span>
+                              )}
+                            </div>
+
+                            {cellBlocks.length === 0 && !coveredByPrevSpan && (
+                              <div className="flex-1 flex items-center justify-center text-[10px] text-slate-400 text-center px-2">
+                                Déposer une section ici
+                              </div>
+                            )}
+
+                            {cellBlocks.map((block) => {
+                              const maxSpan = Math.max(1, cols - c + 1);
+                              const span = Math.min(block.colSpan || 1, maxSpan);
+                              return (
+                                <div
+                                  key={block.key}
+                                  draggable={canWrite}
+                                  onDragStart={(e) => {
+                                    setDraggedKey(block.key);
+                                    e.dataTransfer.setData('text/plain', block.key);
+                                    e.dataTransfer.effectAllowed = 'move';
+                                  }}
+                                  onDragEnd={() => {
+                                    setDraggedKey(null);
+                                    setHoverCell(null);
+                                  }}
+                                  className={`rounded-md border p-2.5 bg-white shadow-sm space-y-2 transition ${
+                                    draggedKey === block.key
+                                      ? 'opacity-50 border-blue-400'
+                                      : 'border-slate-200 hover:border-blue-400'
+                                  } ${canWrite ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                                >
+                                  <div className="flex items-start justify-between gap-1.5">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 truncate">
+                                        {block.key}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={!canWrite}
+                                      onClick={() => updateBlock(block.key, { visible: false })}
+                                      className="p-1 text-slate-400 hover:text-amber-600 rounded cursor-pointer"
+                                      title="Masquer cette section"
+                                    >
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+
+                                  <input
+                                    type="text"
+                                    disabled={!canWrite}
+                                    value={block.label}
+                                    onChange={(e) => updateBlock(block.key, { label: e.target.value })}
+                                    className="w-full px-2 py-1 text-[11px] font-semibold text-slate-800 border border-slate-200 rounded bg-slate-50 focus:bg-white focus:border-blue-400 focus:outline-none"
+                                    title="Titre affiché sur la fiche commande"
+                                  />
+
+                                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-600">
+                                    <span className="inline-flex items-center gap-1">
+                                      <Maximize2 className="w-3 h-3 text-blue-600" />
+                                      Largeur :
+                                    </span>
+                                    <div className="inline-flex flex-wrap items-center gap-0.5">
+                                      {Array.from({ length: maxSpan }, (_, idx) => idx + 1).map((s) => (
+                                        <button
+                                          key={s}
+                                          type="button"
+                                          disabled={!canWrite}
+                                          onClick={() => updateBlock(block.key, { colSpan: s })}
+                                          className={`px-1.5 py-0.5 rounded font-mono font-bold cursor-pointer ${
+                                            span === s
+                                              ? 'bg-blue-700 text-white'
+                                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                          }`}
+                                          title={`Occuper ${s} colonne(s)`}
+                                        >
+                                          {s}c
+                                        </button>
+                                      ))}
+                                      {cols > 1 && (
+                                        <button
+                                          type="button"
+                                          disabled={!canWrite}
+                                          onClick={() => toggleBlockFullWidth(block.key)}
+                                          className="ml-1 px-1.5 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-semibold cursor-pointer inline-flex items-center gap-0.5"
+                                          title="Étendre ce bloc sur 1 colonne en long (100 % pleine largeur de la ligne)"
+                                        >
+                                          <StretchHorizontal className="w-2.5 h-2.5" />
+                                          <span>En long</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -499,15 +745,22 @@ export const OrderLayoutGridBuilder: React.FC<Props> = ({
             return rowBlocks.map((b) => {
               const c = Math.min(b.col || 1, cols);
               const span = Math.min(b.colSpan || 1, cols - c + 1);
+              const isFull = c === 1 && span >= cols && cols > 1;
               return (
                 <div
                   key={`preview-${b.key}`}
                   style={{ gridColumn: `${c} / span ${span}`, gridRow: r }}
-                  className="bg-white border border-blue-200 rounded-md px-3 py-2 shadow-2xs"
+                  className={`rounded-md px-3 py-2 shadow-2xs border ${
+                    isFull
+                      ? 'bg-indigo-50/70 border-indigo-300'
+                      : 'bg-white border-blue-200'
+                  }`}
                 >
                   <div className="text-[11px] font-bold text-slate-800 truncate">{b.label}</div>
-                  <div className="text-[10px] text-slate-400 font-mono">
-                    Ligne {r} · Colonne {c} (largeur {span}/{cols})
+                  <div className="text-[10px] text-slate-500 font-mono">
+                    {isFull
+                      ? `Ligne ${r} · 1 colonne en long (100 %)`
+                      : `Ligne ${r} · Colonne ${c} (largeur ${span}/${cols})`}
                   </div>
                 </div>
               );

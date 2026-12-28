@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import {
   Mail,
   Send,
+  Save,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
@@ -449,17 +451,8 @@ export const EmailSmtpSettingsPanel: React.FC<{
             </div>
           )}
 
-          {/* Actions Enregistrer + Test réel */}
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={saving}
-              className="px-4 py-2 text-xs font-semibold rounded bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? 'Enregistrement...' : 'Enregistrer la configuration Email'}
-            </button>
-
+          {/* Test réel */}
+          <div className="flex flex-wrap items-center justify-end gap-4 pt-2 border-t border-slate-100">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="email"
@@ -654,6 +647,33 @@ export const EmailSmtpSettingsPanel: React.FC<{
           </div>
         </div>
       )}
+
+      <AdminStickyActionBar
+        title="Paiements, Taxes & Emails"
+        subtitle="Serveur Email SMTP / Brevo & Passerelles de paiement actives"
+        badge={
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+            Emails & Paiements
+          </span>
+        }
+        groups={[
+          {
+            key: 'save',
+            label: 'Enregistrer la configuration Email',
+            content: (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving}
+                className="px-4 py-1.5 text-xs font-bold rounded-md bg-blue-700 hover:bg-blue-800 text-white inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap shadow-xs"
+              >
+                <Save className="w-3.5 h-3.5 shrink-0" />
+                <span>{saving ? 'Enregistrement...' : 'Enregistrer la configuration Email'}</span>
+              </button>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 };

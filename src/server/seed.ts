@@ -702,7 +702,7 @@ async function seedInitialCore(installOpts?: ProductionInstallOptions): Promise<
         .insert(orders)
         .values([
           {
-            reference: 'CMD-2026-0841', customerId: insertedCustomers[0].id, marketplaceSource: 'boutique_directe', statusId: insertedStatuses[1].id, carrierId: insertedCarriers[0].id,
+            reference: 'CDE-2026-0001', customerId: insertedCustomers[0].id, marketplaceSource: 'boutique_directe', statusId: insertedStatuses[1].id, carrierId: insertedCarriers[0].id,
             subtotalHt: p1Price.salePriceHt + p3Price.salePriceHt, shippingHt: 0, taxTotal: Number(((p1Price.salePriceHt + p3Price.salePriceHt) * 0.2).toFixed(2)),
             totalTtc: Number((p1Price.salePriceTtc + p3Price.salePriceTtc).toFixed(2)), costTotalHt: 95.5, estimatedMarginHt: 59.4,
             shippingAddress: { firstName: 'Claire', lastName: 'Moreau', address1: '18 Rue des Lilas', postalCode: '69003', city: 'Lyon', countryIso: 'FR', phone: '+33 6 12 45 78 90' },

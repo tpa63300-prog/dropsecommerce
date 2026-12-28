@@ -4474,7 +4474,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
 
   return (
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-      {/* Header fiche produit */}
+      {/* Header fiche produit (boutons d'action unifiés dans le bandeau fixe en bas de page) */}
       <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
@@ -4483,98 +4483,6 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
           <p className="text-xs text-slate-500 font-mono">
             SKU {form.sku} {form.ean13 ? `· EAN-13 ${form.ean13}` : ''}
           </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-col gap-1.5">
-            {onOpenVideoStudio && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!persistedProductId) {
-                    onToast('Cliquez d’abord sur « Enregistrer et rester » pour créer une vidéo associée à ce produit.', 'error');
-                    return;
-                  }
-                  onOpenVideoStudio(undefined, persistedProductId);
-                }}
-                className="px-3.5 py-1.5 bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Film className="w-3.5 h-3.5" />
-                <span>Créer Vidéo</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                if (!persistedProductId) {
-                  onToast('Cliquez d’abord sur « Enregistrer et rester » pour créer un mode d’emploi associé à ce produit.', 'error');
-                  return;
-                }
-                setSelectedManual(null);
-                setManualModalOpen(true);
-              }}
-              className="px-3.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Créer Mode d’emploi</span>
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={handleAiOptimizeSeo}
-            disabled={aiLoading}
-            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-blue-700" />
-            <span>{aiLoading ? 'Génération IA...' : 'SEO & Traductions IA'}</span>
-          </button>
-          {persistedProductId ? (
-            <a
-              href={`/?view=store&previewProduct=${persistedProductId}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold rounded-md flex items-center gap-1.5 whitespace-nowrap"
-              title="Ouvrir la fiche produit directement sur le site vitrine"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Prévisualiser sur Site</span>
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onToast('Cliquez d’abord sur « Enregistrer et rester » pour prévisualiser cette fiche sur le site.', 'error')}
-              className="px-3.5 py-2 bg-slate-50 text-slate-400 border border-slate-200 text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              title="Enregistrez une première fois pour prévisualiser sur le site"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Prévisualiser sur Site</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-2 border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-medium rounded-md flex items-center gap-1 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-            <span>Fermer</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSave(true)}
-            disabled={saving || savingStay || !canWrite || editorSkuDuplicate.hasDuplicate}
-            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{savingStay ? 'Enregistrement...' : 'Enregistrer et rester'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSave(false)}
-            disabled={saving || savingStay || !canWrite || editorSkuDuplicate.hasDuplicate}
-            className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Enregistrement...' : 'Enregistrer et quitter'}</span>
-          </button>
         </div>
       </div>
 

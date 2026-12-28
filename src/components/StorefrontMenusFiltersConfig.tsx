@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import {
   ChevronDown,
   ChevronRight,
@@ -482,15 +483,6 @@ export const StorefrontMenusFiltersConfigPanel: React.FC<Props> = ({
             />
             Navigation & Filtres actifs en vitrine
           </label>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving || !canWrite}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? 'Enregistrement...' : 'Enregistrer & Publier'}
-          </button>
         </div>
       </div>
 
@@ -1590,6 +1582,41 @@ export const StorefrontMenusFiltersConfigPanel: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      <AdminStickyActionBar
+        title="Menus Vitrine, Filtres Produits & Comparateur"
+        subtitle={
+          subTab === 'menus'
+            ? 'Onglet : Menus & Méga-Menus'
+            : subTab === 'filters'
+              ? 'Onglet : Filtres Produits'
+              : subTab === 'seo_compare'
+                ? 'Onglet : Comparateur & Facettes SEO'
+                : 'Onglet : Couleurs, Police & Aperçu'
+        }
+        badge={
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+            Navigation Vitrine
+          </span>
+        }
+        groups={[
+          {
+            key: 'save',
+            label: 'Enregistrer & Publier',
+            content: (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving || !canWrite}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold disabled:opacity-50 cursor-pointer whitespace-nowrap shadow-xs"
+              >
+                <Save className="w-3.5 h-3.5 shrink-0" />
+                <span>{saving ? 'Enregistrement...' : 'Enregistrer & Publier'}</span>
+              </button>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 };

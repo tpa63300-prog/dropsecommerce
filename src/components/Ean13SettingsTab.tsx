@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import { BootstrapData, EanSettings, EanRegistryItem, SupplierEanPolicy } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
 import { getActiveDropshipSuppliers } from '../lib/activeSuppliers.ts';
@@ -251,15 +252,6 @@ export const Ean13SettingsTab: React.FC<Props> = ({ data, onRefresh, onToast, ca
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={saving || !canWrite}
-          className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-        >
-          <Save className="w-3.5 h-3.5" />
-          <span>{saving ? 'Enregistrement...' : 'Enregistrer les règles EAN-13'}</span>
-        </button>
       </div>
 
       {/* KPIs */}
@@ -666,6 +658,33 @@ export const Ean13SettingsTab: React.FC<Props> = ({ data, onRefresh, onToast, ca
           </table>
         </div>
       </div>
+
+      <AdminStickyActionBar
+        title="Codes EAN-13 Anti-Concurrence"
+        subtitle="Règles GS1 Modulo 10 & politiques fournisseurs"
+        badge={
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+            EAN-13
+          </span>
+        }
+        groups={[
+          {
+            key: 'save',
+            label: 'Enregistrer les règles EAN-13',
+            content: (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving || !canWrite}
+                className="px-4 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+              >
+                <Save className="w-3.5 h-3.5 shrink-0" />
+                <span>{saving ? 'Enregistrement...' : 'Enregistrer les règles EAN-13'}</span>
+              </button>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 };

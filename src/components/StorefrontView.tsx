@@ -1354,6 +1354,12 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
   useEffect(() => {
     const c = portalData?.customer;
     if (!c) return;
+    const sanitizePhone = (raw?: string | null) => {
+      const s = String(raw || '').trim();
+      return s && !s.includes('@') ? s : '';
+    };
+    const cleanPhone = sanitizePhone(c.phone);
+    const cleanBillingPhone = sanitizePhone(c.billingAddress?.phone) || cleanPhone;
     setCheckoutMode('account');
     setCheckoutForm((prev) => ({
       ...prev,
@@ -1362,7 +1368,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
       company: c.company || '',
       email: c.email || prev.email || '',
       confirmEmail: c.email || prev.confirmEmail || '',
-      phone: c.phone || '',
+      phone: cleanPhone,
       address1: c.address || '',
       postalCode: c.postalCode || '',
       city: c.city || '',
@@ -1371,7 +1377,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
       billingFirstName: c.billingAddress?.firstName || c.firstName || '',
       billingLastName: c.billingAddress?.lastName || c.lastName || '',
       billingCompany: c.billingAddress?.company || '',
-      billingPhone: c.billingAddress?.phone || c.phone || '',
+      billingPhone: cleanBillingPhone,
       billingAddress1: c.billingAddress?.address || '',
       billingPostalCode: c.billingAddress?.postalCode || '',
       billingCity: c.billingAddress?.city || '',
@@ -7282,10 +7288,54 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                       Coordonnées &amp; Adresse de livraison
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
-                      <input required placeholder="Prénom *" value={checkoutForm.firstName} onChange={(e) => setCheckoutForm({ ...checkoutForm, firstName: e.target.value })} className="px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900" />
-                      <input required placeholder="Nom *" value={checkoutForm.lastName} onChange={(e) => setCheckoutForm({ ...checkoutForm, lastName: e.target.value })} className="px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900" />
-                      <input placeholder="Société (optionnel)" value={checkoutForm.company} onChange={(e) => setCheckoutForm({ ...checkoutForm, company: e.target.value })} className="col-span-2 px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900" />
-                      <input required type="email" placeholder="Email *" value={checkoutForm.email} onChange={(e) => setCheckoutForm({ ...checkoutForm, email: e.target.value })} className="col-span-2 px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900" />
+                      <div>
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Prénom *</label>
+                        <input
+                          required
+                          name="firstName"
+                          autoComplete="given-name"
+                          placeholder="Prénom *"
+                          value={checkoutForm.firstName}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, firstName: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Nom *</label>
+                        <input
+                          required
+                          name="lastName"
+                          autoComplete="family-name"
+                          placeholder="Nom *"
+                          value={checkoutForm.lastName}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, lastName: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Société (optionnel)</label>
+                        <input
+                          name="organization"
+                          autoComplete="organization"
+                          placeholder="Société (optionnel)"
+                          value={checkoutForm.company}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, company: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Adresse email *</label>
+                        <input
+                          required
+                          type="email"
+                          name="email"
+                          autoComplete="email"
+                          placeholder="Email *"
+                          value={checkoutForm.email}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, email: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </div>
                       {(() => {
                         const suggested = suggestEmailTypoCorrection(checkoutForm.email);
                         if (!suggested) return null;
@@ -7316,6 +7366,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                             type={showCheckoutPassword && customerAuthCfg.showPasswordVisibilityToggle ? 'text' : 'password'}
                             required={customerAuthCfg.requirePasswordOnStorefront}
                             minLength={customerAuthCfg.minPasswordLength || 8}
+                            autoComplete="new-password"
                             placeholder={
                               customerAuthCfg.requirePasswordOnStorefront
                                 ? `Mot de passe du compte * (min ${customerAuthCfg.minPasswordLength || 8} car.)`
@@ -7360,15 +7411,69 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                           </button>
                         </div>
                       )}
-                      <input placeholder="Téléphone" value={checkoutForm.phone} onChange={(e) => setCheckoutForm({ ...checkoutForm, phone: e.target.value })} className="col-span-2 px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900" />
-                      <input required placeholder="Adresse de livraison *" value={checkoutForm.address1} onChange={(e) => setCheckoutForm({ ...checkoutForm, address1: e.target.value })} className="col-span-2 px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900" />
-                      <input required placeholder="Code postal *" value={checkoutForm.postalCode} onChange={(e) => setCheckoutForm({ ...checkoutForm, postalCode: e.target.value })} className="px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900" />
-                      <input required placeholder="Ville *" value={checkoutForm.city} onChange={(e) => setCheckoutForm({ ...checkoutForm, city: e.target.value })} className="px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900" />
-                      <select value={checkoutForm.countryIso} onChange={(e) => setCheckoutForm({ ...checkoutForm, countryIso: e.target.value })} className="col-span-2 px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900">
-                        {(catalog.countries.length > 0 ? catalog.countries : [{ id: 1, isoCode: 'FR', name: 'France' }]).map((co) => (
-                          <option key={co.id} value={co.isoCode}>{co.name}</option>
-                        ))}
-                      </select>
+                      <div className="col-span-2">
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Téléphone (pour le suivi transporteur)</label>
+                        <input
+                          type="tel"
+                          name="phone"
+                          autoComplete="tel"
+                          inputMode="tel"
+                          placeholder="Ex : 06 12 34 56 78"
+                          value={checkoutForm.phone && !checkoutForm.phone.includes('@') ? checkoutForm.phone : ''}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, phone: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Adresse de livraison *</label>
+                        <input
+                          required
+                          name="street-address"
+                          autoComplete="street-address"
+                          placeholder="Adresse de livraison *"
+                          value={checkoutForm.address1}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, address1: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Code postal *</label>
+                        <input
+                          required
+                          name="postal-code"
+                          autoComplete="postal-code"
+                          placeholder="Code postal *"
+                          value={checkoutForm.postalCode}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, postalCode: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Ville *</label>
+                        <input
+                          required
+                          name="city"
+                          autoComplete="address-level2"
+                          placeholder="Ville *"
+                          value={checkoutForm.city}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, city: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-[11px] font-semibold opacity-75 mb-1">Pays</label>
+                        <select
+                          name="country"
+                          autoComplete="country"
+                          value={checkoutForm.countryIso}
+                          onChange={(e) => setCheckoutForm({ ...checkoutForm, countryIso: e.target.value })}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white text-slate-900"
+                        >
+                          {(catalog.countries.length > 0 ? catalog.countries : [{ id: 1, isoCode: 'FR', name: 'France' }]).map((co) => (
+                            <option key={co.id} value={co.isoCode}>{co.name}</option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
 
                     {/* Separate Billing Address Button & Form */}

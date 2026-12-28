@@ -740,16 +740,6 @@ export function RgpdSettingsTab({
               </p>
             </div>
           </div>
-          {canWrite && (
-            <button
-              type="button"
-              disabled={saving}
-              onClick={onSaveCompany}
-              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded inline-flex items-center gap-1.5"
-            >
-              <Save className="w-3.5 h-3.5" /> Enregistrer RGPD
-            </button>
-          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -987,16 +977,6 @@ export function ContactClientSettingsTab({
             </p>
           </div>
         </div>
-        {canWrite && (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onSaveCompany}
-            className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded inline-flex items-center gap-1.5"
-          >
-            <Save className="w-3.5 h-3.5" /> Enregistrer Contact Client
-          </button>
-        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-center">

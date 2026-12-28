@@ -170,7 +170,7 @@ export const StorefrontTrackingPage: React.FC<Props> = ({
                   type="text"
                   value={orderRef}
                   onChange={(e) => setOrderRef(e.target.value)}
-                  placeholder="Ex : WEB-2026-1042"
+                  placeholder="Ex : CDE-2026-0001"
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg font-mono"
                 />
               </div>

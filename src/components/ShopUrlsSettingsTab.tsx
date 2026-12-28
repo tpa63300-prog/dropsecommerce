@@ -95,15 +95,6 @@ export const ShopUrlsSettingsTab: React.FC<Props> = ({
               Configurez l’URL publique de votre boutique, le domaine SSL, le chemin du back-office admin, les redirections canoniques, les URLs simplifiées, la maintenance et votre fichier <code className="font-mono">robots.txt</code>.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={saving || !canWrite}
-            onClick={onSave}
-            className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Enregistrement...' : 'Enregistrer les URLs & Trafic'}</span>
-          </button>
         </div>
 
         {/* 1. Domaines & URLs */}

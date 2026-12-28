@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import {
   Check,
   ExternalLink,
@@ -325,27 +326,6 @@ export function StorefrontCmsBuilderView({
           <p className="text-xs text-slate-500">
             Personnalisez l’apparence complète de votre boutique en ligne, l’ordre des sections par glisser-déposer, les pages CMS/SEO et le pied de page.
           </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenStorefront}
-            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded inline-flex items-center gap-1.5"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            Ouvrir le Site Vitrine
-          </button>
-          {canWrite && (
-            <button
-              type="button"
-              disabled={savingConfig}
-              onClick={handleSaveStorefrontConfig}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {savingConfig ? 'Enregistrement...' : 'Enregistrer le Site Vitrine'}
-            </button>
-          )}
         </div>
       </div>
 
@@ -1421,6 +1401,61 @@ export function StorefrontCmsBuilderView({
           </form>
         </div>
       )}
+
+      <AdminStickyActionBar
+        title="Thèmes, Apparence & CMS"
+        subtitle={
+          tab === 'themes'
+            ? 'Onglet : 55 Thèmes & Styles'
+            : tab === 'home_builder'
+              ? 'Onglet : Builder Accueil & Panier'
+              : tab === 'pdp_builder'
+                ? 'Onglet : Builder Page Produit'
+                : tab === 'cms_pages'
+                  ? 'Onglet : Pages CMS & Perso'
+                  : 'Onglet : Pied de page'
+        }
+        badge={
+          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+            Site Vitrine
+          </span>
+        }
+        groups={[
+          {
+            key: 'preview',
+            label: 'Aperçu boutique',
+            content: (
+              <button
+                type="button"
+                onClick={onOpenStorefront}
+                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span>Ouvrir le Site Vitrine</span>
+              </button>
+            ),
+          },
+          ...(canWrite
+            ? [
+                {
+                  key: 'save',
+                  label: 'Enregistrer la boutique',
+                  content: (
+                    <button
+                      type="button"
+                      disabled={savingConfig}
+                      onClick={handleSaveStorefrontConfig}
+                      className="px-4 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+                    >
+                      <Save className="w-3.5 h-3.5 shrink-0" />
+                      <span>{savingConfig ? 'Enregistrement...' : 'Enregistrer le Site Vitrine'}</span>
+                    </button>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
     </div>
   );
 }

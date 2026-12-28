@@ -106,7 +106,12 @@ import {
   securityShieldWafMiddleware,
 } from './src/server/adminModulesRoutes.ts';
 import { createSavAdminRouter } from './src/server/savRoutes.ts';
-import { allocateUnifiedOrderNumber, ensureOrderDocumentFromTemplate } from './src/server/documentHelpers.ts';
+import {
+  allocateUnifiedOrderNumber,
+  ensureOrderDocumentFromTemplate,
+  ensureLegacyOrderReferencesUnifiedOnce,
+  unifyLegacyOrderReferences,
+} from './src/server/documentHelpers.ts';
 import { sanitizeRichHtml } from './src/lib/htmlSanitizer.ts';
 import { resolveModulePresentation } from './src/server/carrierModulesAndVat.ts';
 import {
@@ -444,6 +449,7 @@ async function startServer() {
   api.get('/bootstrap', async (req: AuthRequest, res) => {
     try {
       await ensureSeeded();
+      await ensureLegacyOrderReferencesUnifiedOnce();
 
       const companyRows = await db.select().from(companySettings).limit(1);
       const companyCfg = companyRows[0] || null;
@@ -4018,6 +4024,9 @@ async function startServer() {
         footerText: s.data.footerText ? sanitizeRichHtml(s.data.footerText) : '',
       };
       const [updated] = await db.update(pdfTemplates).set(safeData).where(eq(pdfTemplates.id, id)).returning();
+      if (updated?.type === 'purchase_order') {
+        await unifyLegacyOrderReferences().catch(() => {});
+      }
       await logEmployeeAction(req, 'update', 'pdf_template', `Modèle PDF modifié : ${updated.name}`);
       res.json(updated);
     } catch (e) {
@@ -4780,6 +4789,7 @@ export class ErrorOverlay extends HTMLElement {}
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Back-office serveur actif sur http://0.0.0.0:${PORT}`);
     startInternalCronScheduler();
+    void ensureLegacyOrderReferencesUnifiedOnce();
   });
 }
 
