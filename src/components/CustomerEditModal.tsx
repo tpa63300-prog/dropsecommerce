@@ -292,6 +292,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                 <label className="block text-slate-600 font-medium mb-1">Prénom *</label>
                 <input
                   required
+                  name="admin-customer-first-name"
+                  autoComplete="off"
                   value={modalCustomer.firstName || ''}
                   onChange={(e) => setModalCustomer({ ...modalCustomer, firstName: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded"
@@ -301,6 +303,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                 <label className="block text-slate-600 font-medium mb-1">Nom *</label>
                 <input
                   required
+                  name="admin-customer-last-name"
+                  autoComplete="off"
                   value={modalCustomer.lastName || ''}
                   onChange={(e) => setModalCustomer({ ...modalCustomer, lastName: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded"
@@ -311,6 +315,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                 <input
                   required
                   type="email"
+                  name="admin-customer-email"
+                  autoComplete="off"
                   value={modalCustomer.email || ''}
                   onChange={(e) => setModalCustomer({ ...modalCustomer, email: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded"
@@ -319,7 +325,11 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
               <div>
                 <label className="block text-slate-600 font-medium mb-1">Téléphone</label>
                 <input
-                  value={modalCustomer.phone || ''}
+                  type="tel"
+                  inputMode="tel"
+                  name="admin-customer-phone"
+                  autoComplete="off"
+                  value={modalCustomer.phone && !modalCustomer.phone.includes('@') ? modalCustomer.phone : ''}
                   onChange={(e) => setModalCustomer({ ...modalCustomer, phone: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded"
                 />
@@ -327,6 +337,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
               <div>
                 <label className="block text-slate-600 font-medium mb-1">Société</label>
                 <input
+                  name="admin-customer-company"
+                  autoComplete="off"
                   value={modalCustomer.company || ''}
                   onChange={(e) => setModalCustomer({ ...modalCustomer, company: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded"
@@ -384,6 +396,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                 <div>
                   <label className="block text-slate-600 font-medium mb-1">Adresse complète (rue, bâtiment, étage)</label>
                   <input
+                    name="admin-customer-address"
+                    autoComplete="off"
                     value={modalCustomer.address || ''}
                     onChange={(e) => setModalCustomer({ ...modalCustomer, address: e.target.value })}
                     placeholder="Ex: 14 Rue de la Paix"
@@ -394,6 +408,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                   <div>
                     <label className="block text-slate-600 font-medium mb-1">Code postal</label>
                     <input
+                      name="admin-customer-postal"
+                      autoComplete="off"
                       value={modalCustomer.postalCode || ''}
                       onChange={(e) => setModalCustomer({ ...modalCustomer, postalCode: e.target.value })}
                       className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white"
@@ -402,6 +418,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                   <div>
                     <label className="block text-slate-600 font-medium mb-1">Ville</label>
                     <input
+                      name="admin-customer-city"
+                      autoComplete="off"
                       value={modalCustomer.city || ''}
                       onChange={(e) => setModalCustomer({ ...modalCustomer, city: e.target.value })}
                       className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white"
@@ -485,6 +503,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                     <div>
                       <label className="block text-slate-600 font-medium mb-1">Prénom (Facturation)</label>
                       <input
+                        name="admin-customer-billing-first-name"
+                        autoComplete="off"
                         value={modalCustomer.billingAddress?.firstName || ''}
                         onChange={(e) =>
                           setModalCustomer({
@@ -498,6 +518,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                     <div>
                       <label className="block text-slate-600 font-medium mb-1">Nom (Facturation)</label>
                       <input
+                        name="admin-customer-billing-last-name"
+                        autoComplete="off"
                         value={modalCustomer.billingAddress?.lastName || ''}
                         onChange={(e) =>
                           setModalCustomer({
@@ -511,6 +533,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                     <div>
                       <label className="block text-slate-600 font-medium mb-1">Société / Raison sociale</label>
                       <input
+                        name="admin-customer-billing-company"
+                        autoComplete="off"
                         value={modalCustomer.billingAddress?.company || ''}
                         onChange={(e) =>
                           setModalCustomer({
@@ -524,7 +548,15 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                     <div>
                       <label className="block text-slate-600 font-medium mb-1">Téléphone (Facturation)</label>
                       <input
-                        value={modalCustomer.billingAddress?.phone || ''}
+                        type="tel"
+                        inputMode="tel"
+                        name="admin-customer-billing-phone"
+                        autoComplete="off"
+                        value={
+                          modalCustomer.billingAddress?.phone && !modalCustomer.billingAddress.phone.includes('@')
+                            ? modalCustomer.billingAddress.phone
+                            : ''
+                        }
                         onChange={(e) =>
                           setModalCustomer({
                             ...modalCustomer,
@@ -538,6 +570,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                       <label className="block text-slate-600 font-medium mb-1">Adresse de facturation *</label>
                       <input
                         required={Boolean(modalCustomer.hasSeparateBillingAddress)}
+                        name="admin-customer-billing-address"
+                        autoComplete="off"
                         value={modalCustomer.billingAddress?.address || ''}
                         onChange={(e) =>
                           setModalCustomer({
@@ -551,6 +585,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                     </div>
                     <div className="col-span-2 grid grid-cols-3 gap-2">
                       <input
+                        name="admin-customer-billing-postal"
+                        autoComplete="off"
                         placeholder="Code postal"
                         value={modalCustomer.billingAddress?.postalCode || ''}
                         onChange={(e) =>
@@ -562,6 +598,8 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                         className="px-2.5 py-2 border border-slate-300 rounded"
                       />
                       <input
+                        name="admin-customer-billing-city"
+                        autoComplete="off"
                         placeholder="Ville"
                         value={modalCustomer.billingAddress?.city || ''}
                         onChange={(e) =>

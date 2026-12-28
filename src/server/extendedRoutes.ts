@@ -3,7 +3,12 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { desc, eq, ilike, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { allocateUnifiedOrderNumber, ensureOrderDocumentFromTemplate } from './documentHelpers.ts';
+import {
+  allocateUnifiedOrderNumber,
+  ensureOrderDocumentFromTemplate,
+  sanitizePhoneValue,
+  syncCustomerAddressToOrders,
+} from './documentHelpers.ts';
 import { extractCmpConfig, extractLoyaltyConfig } from './nativeCommerceRoutes.ts';
 import {
   companySettings,
@@ -1486,28 +1491,43 @@ export function createStorefrontPublicRouter(): Router {
       const pubPay = projectPublicPaymentMethod(payMod);
       const emailNorm = input.email.toLowerCase().trim();
 
-      const useSeparateBilling = Boolean(
-        input.hasSeparateBillingAddress && input.billingAddress && input.billingAddress.address.trim()
-      );
-      const normalizedBilling = useSeparateBilling && input.billingAddress
-        ? {
-            firstName: input.billingAddress.firstName.trim() || input.firstName,
-            lastName: input.billingAddress.lastName.trim() || input.lastName,
-            company: input.billingAddress.company.trim() || '',
-            phone: input.billingAddress.phone.trim() || input.phone,
-            address: input.billingAddress.address.trim(),
-            postalCode: input.billingAddress.postalCode.trim() || input.postalCode,
-            city: input.billingAddress.city.trim() || input.city,
-            countryIso: input.billingAddress.countryIso || input.countryIso,
-          }
-        : null;
-
       const [compRow] = await db.select().from(companySettings).limit(1);
       const authCfg = resolveCustomerAuthConfig(compRow?.customerAuthConfig);
 
       // Upsert or create customer
       let [cust] = await db.select().from(customers).where(eq(customers.email, emailNorm)).limit(1);
       let newlyCreatedAccount = false;
+
+      const pickCleanName = (raw: string, fallback?: string | null) => {
+        const t = String(raw || '').trim();
+        if (t && !t.includes('@')) return t;
+        const fb = String(fallback || '').trim();
+        return fb && !fb.includes('@') ? fb : '';
+      };
+      const cleanFirstName = pickCleanName(input.firstName, cust?.firstName);
+      const cleanLastName = pickCleanName(input.lastName, cust?.lastName);
+      if (!cleanFirstName || !cleanLastName) {
+        return res.status(400).json({
+          error: 'Le prénom et le nom ne peuvent pas contenir une adresse email. Veuillez vérifier vos coordonnées.',
+        });
+      }
+      const cleanPhone = sanitizePhoneValue(input.phone) || sanitizePhoneValue(cust?.phone);
+
+      const useSeparateBilling = Boolean(
+        input.hasSeparateBillingAddress && input.billingAddress && input.billingAddress.address.trim()
+      );
+      const normalizedBilling = useSeparateBilling && input.billingAddress
+        ? {
+            firstName: pickCleanName(input.billingAddress.firstName, cleanFirstName) || cleanFirstName,
+            lastName: pickCleanName(input.billingAddress.lastName, cleanLastName) || cleanLastName,
+            company: input.billingAddress.company.trim() || '',
+            phone: sanitizePhoneValue(input.billingAddress.phone) || cleanPhone,
+            address: input.billingAddress.address.trim(),
+            postalCode: input.billingAddress.postalCode.trim() || input.postalCode,
+            city: input.billingAddress.city.trim() || input.city,
+            countryIso: input.billingAddress.countryIso || input.countryIso,
+          }
+        : null;
 
       if (!input.isGuest && !cust && (authCfg.emailVerificationMode === 'otp_blocking' || authCfg.emailVerificationMode === 'link_blocking')) {
         const verified = await isEmailVerifiedInStore(emailNorm, input.emailVerificationProof);
@@ -1530,11 +1550,11 @@ export function createStorefrontPublicRouter(): Router {
             : {};
         newlyCreatedAccount = !input.isGuest;
         [cust] = await db.insert(customers).values({
-          firstName: input.firstName,
-          lastName: input.lastName,
+          firstName: cleanFirstName,
+          lastName: cleanLastName,
           company: input.company,
           email: emailNorm,
-          phone: input.phone,
+          phone: cleanPhone,
           marketplaceSource: 'boutique_directe',
           address: input.address1,
           postalCode: input.postalCode,
@@ -1555,8 +1575,8 @@ export function createStorefrontPublicRouter(): Router {
       if (input.newsletterOptIn) {
         await db.insert(newsletterSubscribers).values({
           email: emailNorm,
-          firstName: input.firstName,
-          lastName: input.lastName,
+          firstName: cleanFirstName,
+          lastName: cleanLastName,
           langIso: input.langIso,
           source: 'checkout',
           status: 'abonnee',
@@ -1919,14 +1939,14 @@ export function createStorefrontPublicRouter(): Router {
         paymentRiskScore: risk.riskScore,
         paymentDetails,
         shippingAddress: {
-          firstName: input.firstName,
-          lastName: input.lastName,
+          firstName: cleanFirstName,
+          lastName: cleanLastName,
           company: input.company || undefined,
           address1: input.address1,
           postalCode: input.postalCode,
           city: input.city,
           countryIso: input.countryIso,
-          phone: input.phone,
+          phone: cleanPhone,
         },
         billingAddress: normalizedBilling
           ? {
@@ -1940,10 +1960,10 @@ export function createStorefrontPublicRouter(): Router {
               countryIso: normalizedBilling.countryIso,
             }
           : {
-              firstName: input.firstName,
-              lastName: input.lastName,
+              firstName: cleanFirstName,
+              lastName: cleanLastName,
               company: input.company || undefined,
-              phone: input.phone || undefined,
+              phone: cleanPhone || undefined,
               address1: input.address1,
               postalCode: input.postalCode,
               city: input.city,
@@ -3195,19 +3215,41 @@ export function createStorefrontPublicRouter(): Router {
         }
       }
 
+      const regFirstName = parsed.data.firstName.trim();
+      const regLastName = parsed.data.lastName.trim();
+      if (regFirstName.includes('@') || regLastName.includes('@')) {
+        return res.status(400).json({
+          error: 'Le prénom et le nom ne peuvent pas contenir une adresse email.',
+        });
+      }
+      const regPhone = sanitizePhoneValue(parsed.data.phone);
+      const regBilling =
+        parsed.data.hasSeparateBillingAddress && parsed.data.billingAddress
+          ? {
+              ...parsed.data.billingAddress,
+              firstName: parsed.data.billingAddress.firstName.includes('@')
+                ? regFirstName
+                : parsed.data.billingAddress.firstName.trim(),
+              lastName: parsed.data.billingAddress.lastName.includes('@')
+                ? regLastName
+                : parsed.data.billingAddress.lastName.trim(),
+              phone: sanitizePhoneValue(parsed.data.billingAddress.phone),
+            }
+          : null;
+
       const [created] = await db.insert(customers).values({
-        firstName: parsed.data.firstName.trim(),
-        lastName: parsed.data.lastName.trim(),
+        firstName: regFirstName,
+        lastName: regLastName,
         company: parsed.data.company.trim(),
         email: emailNorm,
-        phone: parsed.data.phone.trim(),
+        phone: regPhone,
         marketplaceSource: 'boutique_directe',
         address: parsed.data.address.trim(),
         postalCode: parsed.data.postalCode.trim(),
         city: parsed.data.city.trim(),
         countryIso: parsed.data.countryIso,
         hasSeparateBillingAddress: parsed.data.hasSeparateBillingAddress,
-        billingAddress: parsed.data.hasSeparateBillingAddress ? (parsed.data.billingAddress ?? null) : null,
+        billingAddress: regBilling,
         ...(pwd.length >= 6 ? { passwordHash: hashPassword(pwd), passwordUpdatedAt: new Date() } : {}),
         notes: 'Compte créé par le client sur la boutique vitrine',
         isActive: true,
@@ -3277,23 +3319,48 @@ export function createStorefrontPublicRouter(): Router {
         }
       }
 
+      const nextFirstName = parsed.data.firstName.trim();
+      const nextLastName = parsed.data.lastName.trim();
+      if (nextFirstName.includes('@') || nextLastName.includes('@')) {
+        return res.status(400).json({
+          error: 'Le prénom et le nom ne peuvent pas contenir une adresse email.',
+        });
+      }
+      const nextPhone = sanitizePhoneValue(parsed.data.phone);
+      const nextBilling =
+        parsed.data.hasSeparateBillingAddress && parsed.data.billingAddress
+          ? {
+              ...parsed.data.billingAddress,
+              firstName: parsed.data.billingAddress.firstName.includes('@')
+                ? nextFirstName
+                : parsed.data.billingAddress.firstName.trim(),
+              lastName: parsed.data.billingAddress.lastName.includes('@')
+                ? nextLastName
+                : parsed.data.billingAddress.lastName.trim(),
+              phone: sanitizePhoneValue(parsed.data.billingAddress.phone),
+            }
+          : null;
+
       const patch: Record<string, any> = {
-        firstName: parsed.data.firstName.trim(),
-        lastName: parsed.data.lastName.trim(),
+        firstName: nextFirstName,
+        lastName: nextLastName,
         company: parsed.data.company.trim(),
-        phone: parsed.data.phone.trim(),
+        phone: nextPhone,
         address: parsed.data.address.trim(),
         postalCode: parsed.data.postalCode.trim(),
         city: parsed.data.city.trim(),
         countryIso: parsed.data.countryIso,
         hasSeparateBillingAddress: parsed.data.hasSeparateBillingAddress,
-        billingAddress: parsed.data.hasSeparateBillingAddress ? (parsed.data.billingAddress ?? null) : null,
+        billingAddress: nextBilling,
       };
       if (parsed.data.newPassword && parsed.data.newPassword.trim().length >= 6) {
         patch.passwordHash = hashPassword(parsed.data.newPassword.trim());
         patch.passwordUpdatedAt = new Date();
       }
-      await db.update(customers).set(patch).where(eq(customers.id, cust.id));
+      const [updatedCust] = await db.update(customers).set(patch).where(eq(customers.id, cust.id)).returning();
+      if (updatedCust) {
+        await syncCustomerAddressToOrders(cust.id, cust, updatedCust).catch(() => {});
+      }
       res.json({ updated: true });
     } catch (e) {
       console.error(e);

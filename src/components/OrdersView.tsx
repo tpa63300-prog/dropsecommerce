@@ -620,11 +620,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                             );
 
                           case 'customer': {
-                            const fullName = order.customer
-                              ? `${order.customer.firstName} ${order.customer.lastName}`
-                              : order.shippingAddress
-                                ? `${order.shippingAddress.firstName} ${order.shippingAddress.lastName}`
-                                : '—';
+                            const pickName = (a?: string | null, b?: string | null) => {
+                              const x = String(a || '').trim();
+                              if (x && !x.includes('@')) return x;
+                              const y = String(b || '').trim();
+                              return y && !y.includes('@') ? y : '';
+                            };
+                            const fn = pickName(order.customer?.firstName, order.shippingAddress?.firstName);
+                            const ln = pickName(order.customer?.lastName, order.shippingAddress?.lastName);
+                            const fullName = `${fn} ${ln}`.trim() || '—';
                             const handleCustClick = (e: React.MouseEvent) => {
                               if (act === 'open_customer_modal' && order.customer) {
                                 e.stopPropagation();
@@ -1158,9 +1162,21 @@ const OrderDetailView: React.FC<{
   const [refundChequeBank, setRefundChequeBank] = useState<string>('');
   const [refundChequeNumber, setRefundChequeNumber] = useState<string>('');
   const [refundChequeDate, setRefundChequeDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
-  const [refundChequePayee, setRefundChequePayee] = useState<string>(
-    `${order.shippingAddress?.firstName || ''} ${order.shippingAddress?.lastName || ''}`.trim()
-  );
+  const [refundChequePayee, setRefundChequePayee] = useState<string>(() => {
+    const fn =
+      (orderCustomerFull?.firstName && !orderCustomerFull.firstName.includes('@')
+        ? orderCustomerFull.firstName
+        : order.shippingAddress?.firstName && !order.shippingAddress.firstName.includes('@')
+          ? order.shippingAddress.firstName
+          : '') || '';
+    const ln =
+      (orderCustomerFull?.lastName && !orderCustomerFull.lastName.includes('@')
+        ? orderCustomerFull.lastName
+        : order.shippingAddress?.lastName && !order.shippingAddress.lastName.includes('@')
+          ? order.shippingAddress.lastName
+          : '') || '';
+    return `${fn} ${ln}`.trim();
+  });
   const [refundNotes, setRefundNotes] = useState<string>('');
   const [refundCreateCreditSlip, setRefundCreateCreditSlip] = useState<boolean>(true);
 
@@ -2924,15 +2940,29 @@ const OrderDetailView: React.FC<{
       case 'customer_info': {
         const customerRecord = orderCustomerFull;
         const customerSource = customerRecord?.marketplaceSource || order.marketplaceSource;
+        const pickClean = (primary?: string | null, fallback?: string | null) => {
+          const p = String(primary || '').trim();
+          if (p && !p.includes('@')) return p;
+          const f = String(fallback || '').trim();
+          return f && !f.includes('@') ? f : '';
+        };
+        const headerFirst = pickClean(customerRecord?.firstName, order.shippingAddress?.firstName);
+        const headerLast = pickClean(customerRecord?.lastName, order.shippingAddress?.lastName);
+        const headerPhone = pickClean(customerRecord?.phone, order.shippingAddress?.phone);
+        const shipFirst = pickClean(order.shippingAddress?.firstName, customerRecord?.firstName);
+        const shipLast = pickClean(order.shippingAddress?.lastName, customerRecord?.lastName);
+        const shipPhone = pickClean(order.shippingAddress?.phone, customerRecord?.phone);
+        const shipCompany = order.shippingAddress?.company || customerRecord?.company || '';
+
         const rawOrderBilling = order.billingAddress;
         const rawCustBilling = customerRecord?.hasSeparateBillingAddress ? customerRecord.billingAddress : null;
         const billingStreet = rawOrderBilling?.address1 || rawCustBilling?.address || '';
         const billingAddr = rawOrderBilling?.address1
           ? {
-              firstName: rawOrderBilling.firstName,
-              lastName: rawOrderBilling.lastName,
+              firstName: pickClean(rawOrderBilling.firstName, shipFirst),
+              lastName: pickClean(rawOrderBilling.lastName, shipLast),
               company: rawOrderBilling.company,
-              phone: rawOrderBilling.phone,
+              phone: pickClean(rawOrderBilling.phone, shipPhone),
               street: rawOrderBilling.address1,
               postalCode: rawOrderBilling.postalCode,
               city: rawOrderBilling.city,
@@ -2940,10 +2970,10 @@ const OrderDetailView: React.FC<{
             }
           : rawCustBilling
             ? {
-                firstName: rawCustBilling.firstName,
-                lastName: rawCustBilling.lastName,
+                firstName: pickClean(rawCustBilling.firstName, shipFirst),
+                lastName: pickClean(rawCustBilling.lastName, shipLast),
                 company: rawCustBilling.company,
-                phone: rawCustBilling.phone,
+                phone: pickClean(rawCustBilling.phone, shipPhone),
                 street: rawCustBilling.address,
                 postalCode: rawCustBilling.postalCode,
                 city: rawCustBilling.city,
@@ -2956,8 +2986,8 @@ const OrderDetailView: React.FC<{
             (billingAddr.street !== order.shippingAddress?.address1 ||
               billingAddr.city !== order.shippingAddress?.city ||
               billingAddr.postalCode !== order.shippingAddress?.postalCode ||
-              billingAddr.lastName !== order.shippingAddress?.lastName ||
-              (billingAddr.company || '') !== (order.shippingAddress?.company || ''))
+              billingAddr.lastName !== shipLast ||
+              (billingAddr.company || '') !== (shipCompany || ''))
         );
         const ribCount = customerRecord?.bankRibs?.length || 0;
 
@@ -3007,7 +3037,7 @@ const OrderDetailView: React.FC<{
             <div className="text-xs space-y-1 text-slate-600">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-semibold text-slate-900 text-sm">
-                  {order.shippingAddress?.firstName} {order.shippingAddress?.lastName}
+                  {`${headerFirst} ${headerLast}`.trim() || '—'}
                 </div>
                 <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-blue-50 text-blue-800 border border-blue-200">
                   Source client : {MARKETPLACE_LABELS[customerSource] || customerSource}
@@ -3019,7 +3049,7 @@ const OrderDetailView: React.FC<{
                   <span>{customerRecord.company}</span>
                 </div>
               )}
-              {order.shippingAddress?.phone && <div>Tél : {order.shippingAddress.phone}</div>}
+              {headerPhone && <div>Tél : {headerPhone}</div>}
               <div className="flex flex-wrap gap-1.5 pt-1">
                 <span className="px-2 py-0.5 text-[10px] rounded bg-slate-100 text-slate-700 border border-slate-200">
                   Canal commande : {MARKETPLACE_LABELS[order.marketplaceSource] || order.marketplaceSource}
@@ -3050,23 +3080,23 @@ const OrderDetailView: React.FC<{
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0 truncate">
                     <span className="text-slate-400">Prénom : </span>
-                    <span className="font-semibold text-slate-900">{order.shippingAddress?.firstName || '—'}</span>
+                    <span className="font-semibold text-slate-900">{shipFirst || '—'}</span>
                   </div>
-                  {renderCopyBtn('ship_firstname', 'Prénom', order.shippingAddress?.firstName)}
+                  {renderCopyBtn('ship_firstname', 'Prénom', shipFirst)}
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0 truncate">
                     <span className="text-slate-400">Nom : </span>
-                    <span className="font-semibold text-slate-900">{order.shippingAddress?.lastName || '—'}</span>
+                    <span className="font-semibold text-slate-900">{shipLast || '—'}</span>
                   </div>
-                  {renderCopyBtn('ship_lastname', 'Nom', order.shippingAddress?.lastName)}
+                  {renderCopyBtn('ship_lastname', 'Nom', shipLast)}
                 </div>
 
-                {order.shippingAddress?.company && (
+                {shipCompany && (
                   <div className="text-slate-700">
                     <span className="text-slate-400">Société : </span>
-                    <span>{order.shippingAddress.company}</span>
+                    <span>{shipCompany}</span>
                   </div>
                 )}
 
@@ -3097,14 +3127,14 @@ const OrderDetailView: React.FC<{
                   {renderCopyBtn('ship_city', 'Ville', order.shippingAddress?.city)}
                 </div>
 
-                {order.shippingAddress?.phone && (
+                {shipPhone && (
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <div className="min-w-0 truncate inline-flex items-center gap-1">
                       <Phone className="w-3 h-3 text-slate-400 shrink-0" />
                       <span className="text-slate-400">Tél : </span>
-                      <span className="font-mono font-semibold text-slate-800">{order.shippingAddress.phone}</span>
+                      <span className="font-mono font-semibold text-slate-800">{shipPhone}</span>
                     </div>
-                    {renderCopyBtn('ship_phone', 'Téléphone', order.shippingAddress.phone)}
+                    {renderCopyBtn('ship_phone', 'Téléphone', shipPhone)}
                   </div>
                 )}
               </div>
@@ -3477,14 +3507,27 @@ const OrderDetailView: React.FC<{
                 <div className="py-2 space-y-0.5">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Destinataire</div>
                   <div className="text-base font-bold text-slate-900">
-                    {order.shippingAddress.firstName} {order.shippingAddress.lastName}
+                    {(order.shippingAddress.firstName && !order.shippingAddress.firstName.includes('@')
+                      ? order.shippingAddress.firstName
+                      : orderCustomerFull?.firstName || '')}{' '}
+                    {(order.shippingAddress.lastName && !order.shippingAddress.lastName.includes('@')
+                      ? order.shippingAddress.lastName
+                      : orderCustomerFull?.lastName || '')}
                   </div>
                   {order.shippingAddress.company && <div className="font-medium">{order.shippingAddress.company}</div>}
                   <div className="text-sm">{order.shippingAddress.address1}</div>
                   <div className="text-sm font-bold">
                     {order.shippingAddress.postalCode} {order.shippingAddress.city} — {order.shippingAddress.countryIso}
                   </div>
-                  {order.shippingAddress.phone && <div className="text-xs font-mono">Tél : {order.shippingAddress.phone}</div>}
+                  {(() => {
+                    const labelPhone =
+                      order.shippingAddress.phone && !order.shippingAddress.phone.includes('@')
+                        ? order.shippingAddress.phone
+                        : orderCustomerFull?.phone && !orderCustomerFull.phone.includes('@')
+                          ? orderCustomerFull.phone
+                          : '';
+                    return labelPhone ? <div className="text-xs font-mono">Tél : {labelPhone}</div> : null;
+                  })()}
                 </div>
 
                 <div className="border-t-2 border-slate-900 pt-3 text-center space-y-1">

@@ -111,6 +111,9 @@ import {
   ensureOrderDocumentFromTemplate,
   ensureLegacyOrderReferencesUnifiedOnce,
   unifyLegacyOrderReferences,
+  syncCustomerAddressToOrders,
+  ensureOrderAddressesRepairedOnce,
+  sanitizePhoneValue,
 } from './src/server/documentHelpers.ts';
 import { sanitizeRichHtml } from './src/lib/htmlSanitizer.ts';
 import { resolveModulePresentation } from './src/server/carrierModulesAndVat.ts';
@@ -450,6 +453,7 @@ async function startServer() {
     try {
       await ensureSeeded();
       await ensureLegacyOrderReferencesUnifiedOnce();
+      await ensureOrderAddressesRepairedOnce();
 
       const companyRows = await db.select().from(companySettings).limit(1);
       const companyCfg = companyRows[0] || null;
@@ -2282,11 +2286,23 @@ async function startServer() {
     const parsed = customerSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Données client invalides.' });
     try {
+      const [prevCustomer] = await db.select().from(customers).where(eq(customers.id, id)).limit(1);
+      if (!prevCustomer) return res.status(404).json({ error: 'Client introuvable.' });
+
       const { newPassword, sendPasswordEmail, bankRibs, ...rest } = parsed.data;
+      const sanitizedBilling = rest.hasSeparateBillingAddress && rest.billingAddress
+        ? {
+            ...rest.billingAddress,
+            phone: sanitizePhoneValue(rest.billingAddress.phone),
+          }
+        : null;
       const patch: Record<string, any> = {
         ...rest,
+        firstName: rest.firstName.trim(),
+        lastName: rest.lastName.trim(),
+        phone: sanitizePhoneValue(rest.phone),
         email: rest.email.toLowerCase().trim(),
-        billingAddress: rest.hasSeparateBillingAddress ? (rest.billingAddress ?? null) : null,
+        billingAddress: sanitizedBilling,
       };
       if (bankRibs !== undefined) {
         patch.bankRibs = bankRibs;
@@ -2297,6 +2313,10 @@ async function startServer() {
       }
       const [row] = await db.update(customers).set(patch).where(eq(customers.id, id)).returning();
       if (!row) return res.status(404).json({ error: 'Client introuvable.' });
+
+      // Synchronise automatiquement les commandes liées (nom, téléphone, adresse)
+      await syncCustomerAddressToOrders(id, prevCustomer, row).catch(() => {});
+
       await logEmployeeAction(
         req,
         'update',
@@ -4790,6 +4810,7 @@ export class ErrorOverlay extends HTMLElement {}
     console.log(`Back-office serveur actif sur http://0.0.0.0:${PORT}`);
     startInternalCronScheduler();
     void ensureLegacyOrderReferencesUnifiedOnce();
+    void ensureOrderAddressesRepairedOnce();
   });
 }
 

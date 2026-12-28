@@ -804,7 +804,7 @@ export function downloadOfficialOrderDocumentPdf(params: OfficialOrderDocumentPd
           `${a.firstName || ''} ${a.lastName || ''}`.trim(),
           a.address1 || '',
           [a.postalCode, a.city, a.countryIso].filter(Boolean).join(' '),
-          a.phone ? `Tél. ${a.phone}` : '',
+          a.phone && !a.phone.includes('@') ? `Tél. ${a.phone}` : '',
         ]
       : ['Client'];
 

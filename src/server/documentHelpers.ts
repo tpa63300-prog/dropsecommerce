@@ -1,6 +1,6 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { documents, orders, pdfTemplates } from '../db/schema.ts';
+import { customers, documents, orders, pdfTemplates } from '../db/schema.ts';
 
 export type StandardDocType = 'purchase_order' | 'invoice' | 'delivery_slip' | 'credit_slip';
 
@@ -10,6 +10,285 @@ const DEFAULT_PREFIXES: Record<StandardDocType, string> = {
   delivery_slip: `BL-${new Date().getFullYear()}-`,
   credit_slip: `AV-${new Date().getFullYear()}-`,
 };
+
+function isCorruptedEmailValue(v?: string | null): boolean {
+  const s = String(v || '').trim();
+  return Boolean(s && s.includes('@'));
+}
+
+export function sanitizePhoneValue(v?: string | null): string {
+  const s = String(v || '').trim();
+  return s && !s.includes('@') ? s : '';
+}
+
+interface CustomerIdentitySnapshot {
+  firstName?: string | null;
+  lastName?: string | null;
+  company?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  postalCode?: string | null;
+  city?: string | null;
+  countryIso?: string | null;
+  hasSeparateBillingAddress?: boolean | null;
+  billingAddress?: {
+    firstName?: string;
+    lastName?: string;
+    company?: string;
+    phone?: string;
+    address?: string;
+    postalCode?: string;
+    city?: string;
+    countryIso?: string;
+  } | null;
+}
+
+/**
+ * Propage proprement les corrections d'une fiche client (prénom, nom, téléphone, société, adresse)
+ * vers les commandes liées dont l'adresse de livraison/facturation était corrompue (ex. email auto-rempli
+ * dans le nom ou le téléphone), vide, ou correspondait aux anciennes coordonnées du client.
+ */
+export async function syncCustomerAddressToOrders(
+  customerId: number,
+  prevCustomer: CustomerIdentitySnapshot | null,
+  nextCustomer: CustomerIdentitySnapshot
+): Promise<{ updatedOrders: number }> {
+  const linkedOrders = await db
+    .select({
+      id: orders.id,
+      shippingAddress: orders.shippingAddress,
+      billingAddress: orders.billingAddress,
+    })
+    .from(orders)
+    .where(eq(orders.customerId, customerId));
+
+  if (linkedOrders.length === 0) return { updatedOrders: 0 };
+
+  const cleanNextFirst = String(nextCustomer.firstName || '').trim();
+  const cleanNextLast = String(nextCustomer.lastName || '').trim();
+  const cleanNextCompany = String(nextCustomer.company || '').trim();
+  const cleanNextPhone = sanitizePhoneValue(nextCustomer.phone);
+  const cleanNextAddr = String(nextCustomer.address || '').trim();
+  const cleanNextZip = String(nextCustomer.postalCode || '').trim();
+  const cleanNextCity = String(nextCustomer.city || '').trim();
+  const cleanNextCountry = String(nextCustomer.countryIso || 'FR').trim() || 'FR';
+
+  const prevFirst = String(prevCustomer?.firstName || '').trim();
+  const prevLast = String(prevCustomer?.lastName || '').trim();
+  const prevCompany = String(prevCustomer?.company || '').trim();
+  const prevPhone = String(prevCustomer?.phone || '').trim();
+  const prevAddr = String(prevCustomer?.address || '').trim();
+  const prevZip = String(prevCustomer?.postalCode || '').trim();
+  const prevCity = String(prevCustomer?.city || '').trim();
+
+  const shouldSyncField = (
+    currentVal: string | undefined,
+    prevVal: string,
+    nextVal: string,
+    allowClear = false
+  ): boolean => {
+    const cur = String(currentVal || '').trim();
+    if (isCorruptedEmailValue(cur)) return true;
+    if (!cur && nextVal) return true;
+    if (prevVal && cur === prevVal && cur !== nextVal) return true;
+    if (allowClear && cur === prevVal && nextVal === '') return true;
+    return false;
+  };
+
+  let updatedOrders = 0;
+
+  for (const ord of linkedOrders) {
+    let changed = false;
+    const ship = { ...(ord.shippingAddress || {}) } as any;
+
+    if (cleanNextFirst && shouldSyncField(ship.firstName, prevFirst, cleanNextFirst)) {
+      ship.firstName = cleanNextFirst;
+      changed = true;
+    }
+    if (cleanNextLast && shouldSyncField(ship.lastName, prevLast, cleanNextLast)) {
+      ship.lastName = cleanNextLast;
+      changed = true;
+    }
+    if (shouldSyncField(ship.company, prevCompany, cleanNextCompany, true)) {
+      if (cleanNextCompany) ship.company = cleanNextCompany;
+      else delete ship.company;
+      changed = true;
+    }
+    if (shouldSyncField(ship.phone, prevPhone, cleanNextPhone, true)) {
+      if (cleanNextPhone) ship.phone = cleanNextPhone;
+      else delete ship.phone;
+      changed = true;
+    }
+    if (cleanNextAddr && shouldSyncField(ship.address1, prevAddr, cleanNextAddr)) {
+      ship.address1 = cleanNextAddr;
+      changed = true;
+    }
+    if (cleanNextZip && shouldSyncField(ship.postalCode, prevZip, cleanNextZip)) {
+      ship.postalCode = cleanNextZip;
+      changed = true;
+    }
+    if (cleanNextCity && shouldSyncField(ship.city, prevCity, cleanNextCity)) {
+      ship.city = cleanNextCity;
+      changed = true;
+    }
+    if (!ship.countryIso && cleanNextCountry) {
+      ship.countryIso = cleanNextCountry;
+      changed = true;
+    }
+
+    let bill = ord.billingAddress ? ({ ...ord.billingAddress } as any) : null;
+    if (bill) {
+      const billFirstTarget =
+        nextCustomer.hasSeparateBillingAddress && nextCustomer.billingAddress?.firstName
+          ? nextCustomer.billingAddress.firstName.trim()
+          : cleanNextFirst;
+      const billLastTarget =
+        nextCustomer.hasSeparateBillingAddress && nextCustomer.billingAddress?.lastName
+          ? nextCustomer.billingAddress.lastName.trim()
+          : cleanNextLast;
+      const billPhoneTarget =
+        nextCustomer.hasSeparateBillingAddress && nextCustomer.billingAddress?.phone
+          ? sanitizePhoneValue(nextCustomer.billingAddress.phone)
+          : cleanNextPhone;
+
+      if (billFirstTarget && shouldSyncField(bill.firstName, prevFirst, billFirstTarget)) {
+        bill.firstName = billFirstTarget;
+        changed = true;
+      }
+      if (billLastTarget && shouldSyncField(bill.lastName, prevLast, billLastTarget)) {
+        bill.lastName = billLastTarget;
+        changed = true;
+      }
+      if (shouldSyncField(bill.phone, prevPhone, billPhoneTarget, true)) {
+        if (billPhoneTarget) bill.phone = billPhoneTarget;
+        else delete bill.phone;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await db
+        .update(orders)
+        .set({
+          shippingAddress: ship,
+          ...(bill ? { billingAddress: bill } : {}),
+        })
+        .where(eq(orders.id, ord.id));
+      updatedOrders += 1;
+    }
+  }
+
+  return { updatedOrders };
+}
+
+/**
+ * Répare automatiquement les anciennes commandes & fiches clients dont le nom, prénom ou téléphone
+ * avait reçu une adresse email (auto-remplissage navigateur) ou était incomplet par rapport à la fiche client.
+ */
+export async function repairCorruptedOrderAddresses(): Promise<{ repairedOrders: number; repairedCustomers: number }> {
+  const allCustomers = await db.select().from(customers);
+  const custById = new Map<number, typeof allCustomers[number]>();
+  let repairedCustomers = 0;
+
+  for (const c of allCustomers) {
+    if (isCorruptedEmailValue(c.phone)) {
+      await db.update(customers).set({ phone: '' }).where(eq(customers.id, c.id));
+      c.phone = '';
+      repairedCustomers += 1;
+    }
+    custById.set(c.id, c);
+  }
+
+  const allOrders = await db
+    .select({
+      id: orders.id,
+      customerId: orders.customerId,
+      shippingAddress: orders.shippingAddress,
+      billingAddress: orders.billingAddress,
+    })
+    .from(orders);
+
+  let repairedOrders = 0;
+
+  for (const ord of allOrders) {
+    const cust = ord.customerId ? custById.get(ord.customerId) : undefined;
+    const ship = ord.shippingAddress ? ({ ...ord.shippingAddress } as any) : null;
+    const bill = ord.billingAddress ? ({ ...ord.billingAddress } as any) : null;
+    let changed = false;
+
+    const repairAddr = (addr: any, isBilling: boolean) => {
+      if (!addr) return;
+      const fallbackFirst = String(
+        (isBilling && cust?.hasSeparateBillingAddress ? cust.billingAddress?.firstName : '') ||
+          cust?.firstName ||
+          ''
+      ).trim();
+      const fallbackLast = String(
+        (isBilling && cust?.hasSeparateBillingAddress ? cust.billingAddress?.lastName : '') ||
+          cust?.lastName ||
+          ''
+      ).trim();
+      const fallbackPhone = sanitizePhoneValue(
+        (isBilling && cust?.hasSeparateBillingAddress ? cust.billingAddress?.phone : '') ||
+          cust?.phone ||
+          ''
+      );
+
+      if ((isCorruptedEmailValue(addr.firstName) || !String(addr.firstName || '').trim()) && fallbackFirst && !isCorruptedEmailValue(fallbackFirst)) {
+        addr.firstName = fallbackFirst;
+        changed = true;
+      }
+      if ((isCorruptedEmailValue(addr.lastName) || !String(addr.lastName || '').trim()) && fallbackLast && !isCorruptedEmailValue(fallbackLast)) {
+        addr.lastName = fallbackLast;
+        changed = true;
+      }
+      if (isCorruptedEmailValue(addr.phone)) {
+        if (fallbackPhone) addr.phone = fallbackPhone;
+        else delete addr.phone;
+        changed = true;
+      } else if (!String(addr.phone || '').trim() && fallbackPhone) {
+        addr.phone = fallbackPhone;
+        changed = true;
+      }
+    };
+
+    repairAddr(ship, false);
+    repairAddr(bill, true);
+
+    if (changed) {
+      await db
+        .update(orders)
+        .set({
+          ...(ship ? { shippingAddress: ship } : {}),
+          ...(bill ? { billingAddress: bill } : {}),
+        })
+        .where(eq(orders.id, ord.id));
+      repairedOrders += 1;
+    }
+  }
+
+  return { repairedOrders, repairedCustomers };
+}
+
+let orderAddressesRepairPromise: Promise<void> | null = null;
+
+export async function ensureOrderAddressesRepairedOnce(): Promise<void> {
+  if (!orderAddressesRepairPromise) {
+    orderAddressesRepairPromise = repairCorruptedOrderAddresses()
+      .then((res) => {
+        if (res.repairedOrders > 0 || res.repairedCustomers > 0) {
+          console.log(
+            `[OMS] Coordonnées nettoyées : ${res.repairedOrders} commande(s), ${res.repairedCustomers} fiche(s) client.`
+          );
+        }
+      })
+      .catch((err) => {
+        orderAddressesRepairPromise = null;
+        console.warn('[OMS] Nettoyage différé des adresses commandes:', err?.message || err);
+      });
+  }
+  return orderAddressesRepairPromise;
+}
 
 /**
  * Alloue un numéro de commande UNIQUE et SÉQUENTIEL à partir du modèle « Bon de commande »
