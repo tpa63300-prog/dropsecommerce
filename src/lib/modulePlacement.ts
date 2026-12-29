@@ -40,9 +40,6 @@ export const ADMIN_MENU_CATALOG: AdminMenuCatalogItem[] = [
   { id: 'dashboard', label: 'Tableau de bord', group: 'Pilotage' },
   { id: 'orders', label: 'Commandes', group: 'Vendre' },
   { id: 'catalog', label: 'Catalogue', group: 'Vendre' },
-  { id: 'all_drafts', label: 'Tous les brouillons', group: 'Vendre' },
-  { id: 'categories', label: 'Catégorie & Sous-cat.', group: 'Vendre' },
-  { id: 'combinations', label: 'Combinaisons & Caractéristiques', group: 'Vendre' },
   { id: 'customers', label: 'Clients', group: 'Vendre' },
   { id: 'documents', label: 'Documents PDF', group: 'Vendre' },
   { id: 'dropship_suppliers', label: 'Fournisseurs dropship', group: 'Vendre' },
@@ -99,6 +96,10 @@ export function getMenuLabelById(menuId: string, uiCfg?: AdminUiConfig | null): 
 export const ADMIN_MENU_TABS: Record<string, AdminMenuTabOption[]> = {
   catalog: [
     { key: 'products', label: 'Produits' },
+    { key: 'all_drafts', label: 'Tous les brouillons' },
+    { key: 'categories', label: 'Catégorie & Sous-cat.' },
+    { key: 'combinations', label: 'Déclinaisons & Caractéristiques' },
+    { key: 'stock_alerts', label: 'Alertes retour en stock' },
   ],
   dropship_suppliers: [
     { key: 'import_rules_sync', label: 'Règles et MAJ à l’import' },

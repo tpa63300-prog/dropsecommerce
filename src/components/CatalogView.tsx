@@ -69,13 +69,15 @@ import {
   AlertTriangle,
   FolderTree,
   Eye,
+  RotateCcw,
 } from 'lucide-react';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { SearchableSelect } from './SearchableSelect.tsx';
 import { ListColumnsConfigModal } from './ListColumnsConfigModal.tsx';
 import { SortableTh, useTableSort } from './SortableTableHeader.tsx';
 import { BulkSupplierImportModal } from './BulkSupplierImportModal.tsx';
-import { resolveListColumns } from '../lib/listColumns.ts';
+import { resolveListColumns, type AdminListKey } from '../lib/listColumns.ts';
+import { CentralDraftsView } from './CentralDraftsView.tsx';
 import { formatDualEurUsd } from '../lib/currency.ts';
 import type { ProductSupplierDoc } from '../types/erp.ts';
 import { ManualStudioModal } from './ManualStudioModal.tsx';
@@ -125,9 +127,10 @@ interface CatalogViewProps {
 
 export type CatalogTab =
   | 'products'
-  | 'stock_alerts'
+  | 'all_drafts'
   | 'categories'
   | 'combinations'
+  | 'stock_alerts'
   | 'supplier_drafts'
   | 'manual_drafts'
   | 'margin_rules'
@@ -180,7 +183,13 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   useEffect(() => {
     if (forcedTab || !externalTabId) return;
-    if (externalTabId === 'products' || externalTabId === 'stock_alerts') {
+    if (
+      externalTabId === 'products' ||
+      externalTabId === 'all_drafts' ||
+      externalTabId === 'categories' ||
+      externalTabId === 'combinations' ||
+      externalTabId === 'stock_alerts'
+    ) {
       setInlineExtraTabId(null);
       setInternalTab(externalTabId);
     } else {
@@ -202,7 +211,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   >('all');
   const [supplierFilter, setSupplierFilter] = useState<string>('all');
   const [previewVideoModal, setPreviewVideoModal] = useState<PreviewableVideo | null>(null);
-  const [showColumnsModal, setShowColumnsModal] = useState(false);
+  const [columnsModalListKey, setColumnsModalListKey] = useState<AdminListKey | null>(null);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [draftSupplierFilter, setDraftSupplierFilter] = useState<string>('all');
   const [draftSearch, setDraftSearch] = useState('');
@@ -543,6 +552,28 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     () => (data.importDrafts || []).filter((d) => d.status === 'draft'),
     [data.importDrafts]
   );
+  const allDraftsCount = useMemo(() => {
+    const importDraftsCount = (data.importDrafts || []).filter((d) => d.status === 'draft').length;
+    const productDraftsCount = data.products.filter((p) => p.isDraft).length;
+    const extScrapeDraftsCount = (data.externalScrapeDrafts || []).filter((d) => d.status === 'draft').length;
+    const aiVideoDraftsCount = (data.aiVideoProjects || []).filter((v) => v.status === 'draft').length;
+    const manualDraftsCount = (data.productManuals || []).filter(
+      (m) => m.status === 'en_preparation' || !m.isActive
+    ).length;
+    return (
+      importDraftsCount +
+      productDraftsCount +
+      extScrapeDraftsCount +
+      aiVideoDraftsCount +
+      manualDraftsCount
+    );
+  }, [
+    data.importDrafts,
+    data.products,
+    data.externalScrapeDrafts,
+    data.aiVideoProjects,
+    data.productManuals,
+  ]);
 
   // Indexation O(1) pour gérer plusieurs milliers de produits sans latence de rendu
   const categoryMap = useMemo(() => new Map(data.categories.map((c) => [c.id, c])), [data.categories]);
@@ -974,6 +1005,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         'catalog',
         [
           { id: 'products' as CatalogTab, label: `Produits (${publishedProducts.length})` },
+          { id: 'all_drafts' as CatalogTab, label: `Tous les brouillons (${allDraftsCount})` },
+          { id: 'categories' as CatalogTab, label: `Catégorie & Sous-cat. (${data.categories.length})` },
+          { id: 'combinations' as CatalogTab, label: 'Déclinaisons & Caractéristiques' },
           { id: 'stock_alerts' as CatalogTab, label: 'Alertes retour en stock' },
         ],
         uiCfg,
@@ -1025,9 +1059,15 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             <div className="text-sm font-bold text-slate-800">
               {activeExtraCatalogTab
                 ? activeExtraCatalogTab.label
-                : activeTab === 'stock_alerts'
-                  ? 'Alertes retour en stock'
-                  : `Produits (${publishedProducts.length})`}
+                : activeTab === 'all_drafts'
+                  ? `Tous les brouillons (${allDraftsCount})`
+                  : activeTab === 'categories'
+                    ? `Catégorie & Sous-cat. (${data.categories.length})`
+                    : activeTab === 'combinations'
+                      ? 'Déclinaisons & Caractéristiques'
+                      : activeTab === 'stock_alerts'
+                        ? 'Alertes retour en stock'
+                        : `Produits (${publishedProducts.length})`}
             </div>
           )
         ) : (
@@ -1036,17 +1076,18 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             {forcedTab === 'margin_rules' && `Règles de prix & marges automatiques (${data.marginRules.length})`}
             {forcedTab === 'delivery_badges' && 'Délais & Logos stock (vitrine & fiches produits)'}
             {forcedTab === 'products' && `Produits (${publishedProducts.length})`}
+            {forcedTab === 'all_drafts' && `Tous les brouillons (${allDraftsCount})`}
             {forcedTab === 'supplier_drafts' && `Brouillons fournisseurs dropshipping (${supplierDrafts.length + supplierDraftProducts.length})`}
             {forcedTab === 'manual_drafts' && `Produits brouillons créés manuellement (${manualDraftProducts.length})`}
             {forcedTab === 'categories' && `Catégorie & Sous-cat. (${data.categories.length})`}
-            {forcedTab === 'combinations' && `Combinaisons & Caractéristiques (${(data.attributeGroups || []).length} attributs · ${(data.productFeatures || []).length} caractéristiques)`}
+            {forcedTab === 'combinations' && `Déclinaisons & Caractéristiques (${(data.attributeGroups || []).length} attributs · ${(data.productFeatures || []).length} caractéristiques)`}
           </div>
         )}
 
         {/* Boutons création en haut selon l'onglet actif */}
         {!activeExtraCatalogTab && (
         <div className="flex flex-wrap items-center gap-2">
-          {(activeTab === 'products' || activeTab === 'supplier_drafts' || activeTab === 'manual_drafts') && (
+          {(activeTab === 'products' || activeTab === 'all_drafts' || activeTab === 'supplier_drafts' || activeTab === 'manual_drafts') && (
             <button
               type="button"
               disabled={!canWrite}
@@ -1068,7 +1109,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               <span>Créer produit</span>
             </button>
           )}
-          {activeTab === 'products' && onOpenVideoStudio && (
+          {(activeTab === 'products' || activeTab === 'all_drafts') && onOpenVideoStudio && (
             <button
               type="button"
               disabled={!canWrite}
@@ -1079,7 +1120,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               <span>Créer Vidéo</span>
             </button>
           )}
-          {activeTab === 'products' && (
+          {(activeTab === 'products' || activeTab === 'all_drafts') && (
             <button
               type="button"
               disabled={!canWrite}
@@ -1219,7 +1260,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             </select>
             <button
               type="button"
-              onClick={() => setShowColumnsModal(true)}
+              onClick={() => setColumnsModalListKey('products')}
               className="px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -2133,6 +2174,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             pageSize={productPageSize}
             onPageChange={setProductPage}
             onPageSizeChange={setProductPageSize}
+            pageSizeOptions={[50, 100, 250, 500, 1000]}
             itemLabel="produits"
           />
           </>
@@ -2140,14 +2182,61 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         </div>
       )}
 
+      {/* TAB: TOUS LES BROUILLONS */}
+      {activeTab === 'all_drafts' && (
+        <CentralDraftsView
+          data={data}
+          initialWorkbench={null}
+          onRefresh={onRefresh}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canWrite={canWrite}
+          canDelete={canDelete}
+          onEditProduct={(pid) => {
+            const prod = data.products.find((p) => p.id === pid);
+            if (prod) {
+              setIsCreatingProduct(false);
+              setEditingProduct(prod);
+            }
+          }}
+          onOpenVideoProject={(vid) => onOpenVideoStudio?.(vid)}
+        />
+      )}
+
       {/* TAB 2: CATEGORIES & SOUS-CATEGORIES */}
       {activeTab === 'categories' && (
         <CategoriesSortableTable
+          data={data}
           items={orderedCategories}
           products={data.products}
           canWrite={canWrite}
           canDelete={canDelete}
           roleName={data.currentEmployee?.roleName}
+          onToast={onToast}
+          onOpenColumnsModal={() => setColumnsModalListKey('categories')}
+          onFilterProductsByCategory={(catId) => {
+            setCategoryFilter(String(catId));
+            setSearch('');
+            setStatusFilter('all');
+            setSupplierFilter('all');
+            setActiveTab('products');
+          }}
+          onBatchSetActive={async (catIds, active) => {
+            try {
+              for (const cid of catIds) {
+                const target = data.categories.find((c) => c.id === cid);
+                if (!target || target.isActive === active) continue;
+                await apiFetch(`/api/categories/${cid}`, {
+                  method: 'PUT',
+                  body: JSON.stringify({ ...target, isActive: active }),
+                });
+              }
+              await onRefresh();
+              onToast(`${catIds.length} catégorie(s) ${active ? 'activée(s)' : 'masquée(s)'}.`);
+            } catch (err: any) {
+              onToast(err?.message || 'Erreur mise à jour groupée.', 'error');
+            }
+          }}
           onToggleActive={toggleCategoryActive}
           onEdit={(cat) => setCatModal(cat)}
           onDelete={(cat) =>
@@ -3279,7 +3368,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         />
       )}
 
-      {/* TAB COMBINAISONS DE PRODUITS (déplacé dans le menu Catalogue) */}
+      {/* TAB COMBINAISONS & CARACTERISTIQUES (déplacé dans le menu Catalogue) */}
       {activeTab === 'combinations' && (
         <CombinationsManagerView
           data={data}
@@ -3288,6 +3377,20 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           requestDelete={requestDelete}
           canWrite={canWrite}
           canDelete={canDelete}
+          onEditProduct={(pid) => {
+            const prod = data.products.find((p) => p.id === pid);
+            if (prod) {
+              setIsCreatingProduct(false);
+              setEditingProduct(prod);
+            }
+          }}
+          onFilterProducts={(term) => {
+            setSearch(term);
+            setCategoryFilter('all');
+            setStatusFilter('all');
+            setSupplierFilter('all');
+            setActiveTab('products');
+          }}
         />
       )}
 
@@ -3944,9 +4047,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       )}
 
       <ListColumnsConfigModal
-        isOpen={showColumnsModal}
-        onClose={() => setShowColumnsModal(false)}
-        initialListKey="products"
+        isOpen={columnsModalListKey !== null}
+        onClose={() => setColumnsModalListKey(null)}
+        initialListKey={columnsModalListKey || 'products'}
         data={data}
         onRefresh={onRefresh}
         onToast={onToast}
@@ -7939,127 +8042,559 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
 };
 
 interface CategoriesSortableTableProps {
+  data: BootstrapData;
   items: { cat: Category; isChild: boolean; parentName?: string }[];
   products: Product[];
   canWrite: boolean;
   canDelete: boolean;
   roleName?: string;
+  onToast: (msg: string, type?: 'success' | 'error') => void;
+  onOpenColumnsModal: () => void;
+  onFilterProductsByCategory: (catId: number) => void;
+  onBatchSetActive: (catIds: number[], active: boolean) => Promise<void>;
   onToggleActive: (cat: Category) => void;
   onEdit: (cat: Category) => void;
   onDelete: (cat: Category) => void;
 }
 
 const CategoriesSortableTable: React.FC<CategoriesSortableTableProps> = ({
+  data,
   items,
   products,
   canWrite,
   canDelete,
+  onToast,
+  onOpenColumnsModal,
+  onFilterProductsByCategory,
+  onBatchSetActive,
   onToggleActive,
   onEdit,
   onDelete,
 }) => {
+  const [search, setSearch] = useState('');
+  const [levelFilter, setLevelFilter] = useState<'all' | 'root' | 'child'>('all');
+  const [parentFilter, setParentFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [usageFilter, setUsageFilter] = useState<'all' | 'with_products' | 'empty'>('all');
+  const [seoFilter, setSeoFilter] = useState<'all' | 'ok' | 'incomplete'>('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const countMap = useMemo(() => {
-    const m = new Map<number, number>();
+    const m = new Map<number, { total: number; active: number }>();
     for (const p of products) {
-      if (p.categoryId) m.set(p.categoryId, (m.get(p.categoryId) || 0) + 1);
+      if (p.isDraft) continue;
+      const catIds = new Set<number>();
+      if (p.categoryId) catIds.add(p.categoryId);
+      if (p.subCategoryId) catIds.add(p.subCategoryId);
+      for (const cid of p.categoryIds || []) catIds.add(cid);
+      for (const cid of catIds) {
+        const prev = m.get(cid) || { total: 0, active: 0 };
+        prev.total += 1;
+        if (p.isActive) prev.active += 1;
+        m.set(cid, prev);
+      }
     }
     return m;
   }, [products]);
 
-  const catSort = useTableSort(
-    items,
-    {
-      name: (row) => row.cat.name,
-      slug: (row) => row.cat.slug,
-      parent: (row) => row.parentName || '',
-      products: (row) => countMap.get(row.cat.id) || 0,
-      seo: (row) => (row.cat.translations?.fr?.metaTitle ? 1 : 0),
-      active: (row) => (row.cat.isActive ? 1 : 0),
-    },
+  const childCountMap = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const row of items) {
+      if (row.cat.parentId) {
+        m.set(row.cat.parentId, (m.get(row.cat.parentId) || 0) + 1);
+      }
+    }
+    return m;
+  }, [items]);
+
+  const rootCategories = useMemo(
+    () => items.filter((r) => !r.cat.parentId).map((r) => r.cat),
+    [items]
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter(({ cat, isChild, parentName }) => {
+      if (levelFilter === 'root' && isChild) return false;
+      if (levelFilter === 'child' && !isChild) return false;
+      if (parentFilter !== 'all') {
+        if (String(cat.parentId || '') !== parentFilter && String(cat.id) !== parentFilter) return false;
+      }
+      if (statusFilter === 'active' && !cat.isActive) return false;
+      if (statusFilter === 'inactive' && cat.isActive) return false;
+
+      const prodStats = countMap.get(cat.id) || { total: 0, active: 0 };
+      if (usageFilter === 'with_products' && prodStats.total === 0) return false;
+      if (usageFilter === 'empty' && prodStats.total > 0) return false;
+
+      const frSeo = cat.translations?.fr;
+      const hasSeo = Boolean(frSeo?.metaTitle || frSeo?.metaDescription);
+      if (seoFilter === 'ok' && !hasSeo) return false;
+      if (seoFilter === 'incomplete' && hasSeo) return false;
+
+      if (!q) return true;
+      return (
+        cat.name.toLowerCase().includes(q) ||
+        cat.slug.toLowerCase().includes(q) ||
+        (cat.description || '').toLowerCase().includes(q) ||
+        (parentName || '').toLowerCase().includes(q) ||
+        (frSeo?.metaTitle || '').toLowerCase().includes(q) ||
+        (frSeo?.metaKeywords || '').toLowerCase().includes(q) ||
+        (frSeo?.metaDescription || '').toLowerCase().includes(q)
+      );
+    });
+  }, [items, search, levelFilter, parentFilter, statusFilter, usageFilter, seoFilter, countMap]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, levelFilter, parentFilter, statusFilter, usageFilter, seoFilter]);
+
+  const catSort = useTableSort<{ cat: Category; isChild: boolean; parentName?: string }, string>(
+    filteredItems,
+    useMemo(
+      () => ({
+        category_name: (row) => row.cat.name,
+        level_type: (row) => (row.isChild ? 1 : 0),
+        slug: (row) => row.cat.slug,
+        parent: (row) => row.parentName || '',
+        products_count: (row) => countMap.get(row.cat.id)?.total || 0,
+        seo_status: (row) => (row.cat.translations?.fr?.metaTitle ? 1 : 0),
+        status: (row) => (row.cat.isActive ? 1 : 0),
+      }),
+      [countMap]
+    ),
     null
   );
 
+  const paginatedItems = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return catSort.sortedItems.slice(start, start + pageSize);
+  }, [catSort.sortedItems, page, pageSize]);
+
+  const activeCols = useMemo(
+    () =>
+      resolveListColumns('categories', data.company?.adminUiConfig?.listColumnsConfig).filter(
+        (c) => c.visible
+      ),
+    [data.company?.adminUiConfig?.listColumnsConfig]
+  );
+
+  const hasFilters =
+    search.trim() !== '' ||
+    levelFilter !== 'all' ||
+    parentFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    usageFilter !== 'all' ||
+    seoFilter !== 'all';
+
+  const resetFilters = () => {
+    setSearch('');
+    setLevelFilter('all');
+    setParentFilter('all');
+    setStatusFilter('all');
+    setUsageFilter('all');
+    setSeoFilter('all');
+  };
+
+  const allPageSelected =
+    paginatedItems.length > 0 && paginatedItems.every((r) => selectedIds.includes(r.cat.id));
+
+  const copyToClipboard = (val: string, label: string) => {
+    if (!val) return;
+    navigator.clipboard?.writeText(val);
+    onToast(`${label} copié : ${val}`);
+  };
+
+  const handleCellAction = (
+    action: string,
+    row: { cat: Category; isChild: boolean; parentName?: string },
+    copyValue: string,
+    copyLabel: string
+  ) => {
+    if (action === 'none') return;
+    if (action === 'open_category_modal') {
+      onEdit(row.cat);
+    } else if (action === 'go_to_products_filtered') {
+      onFilterProductsByCategory(row.cat.id);
+    } else if (action === 'filter_by_value') {
+      if (copyLabel === 'Niveau') {
+        setLevelFilter(row.isChild ? 'child' : 'root');
+      } else if (row.cat.parentId) {
+        setParentFilter(String(row.cat.parentId));
+      } else {
+        setParentFilter(String(row.cat.id));
+      }
+    } else if (action === 'copy_value') {
+      copyToClipboard(copyValue, copyLabel);
+    }
+  };
+
   return (
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      {/* Barre de recherche et filtrage contextuel façon liste Produits */}
+      <div className="p-4 border-b border-slate-200 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[240px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Rechercher par nom, slug, description, Meta Title, mots-clés SEO ou parent..."
+              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md"
+            />
+          </div>
+          <select
+            value={levelFilter}
+            onChange={(e) => setLevelFilter(e.target.value as any)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+          >
+            <option value="all">Tous niveaux ({items.length})</option>
+            <option value="root">Catégories racines ({rootCategories.length})</option>
+            <option value="child">Sous-catégories ({items.length - rootCategories.length})</option>
+          </select>
+          <select
+            value={parentFilter}
+            onChange={(e) => setParentFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+          >
+            <option value="all">Toutes parentes</option>
+            {rootCategories.map((rc) => (
+              <option key={rc.id} value={String(rc.id)}>
+                Parente : {rc.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as any)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+          >
+            <option value="all">Tous statuts</option>
+            <option value="active">Actives uniquement</option>
+            <option value="inactive">Masquées uniquement</option>
+          </select>
+          <select
+            value={usageFilter}
+            onChange={(e) => setUsageFilter(e.target.value as any)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+          >
+            <option value="all">Produits liés (tous)</option>
+            <option value="with_products">Avec produits (&gt; 0)</option>
+            <option value="empty">Vides (0 produit)</option>
+          </select>
+          <select
+            value={seoFilter}
+            onChange={(e) => setSeoFilter(e.target.value as any)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+          >
+            <option value="all">SEO (tous)</option>
+            <option value="ok">SEO configuré</option>
+            <option value="incomplete">SEO à compléter</option>
+          </select>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="px-3 py-2 border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Réinitialiser</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenColumnsModal}
+            className="px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Colonnes &amp; Liens</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Barre d'actions groupées */}
+      {selectedIds.length > 0 && canWrite && (
+        <div className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="px-2.5 py-1 rounded-md bg-blue-700 text-white font-bold">
+              {selectedIds.length} sélectionnée(s)
+            </span>
+            <button
+              type="button"
+              disabled={batchBusy}
+              onClick={async () => {
+                setBatchBusy(true);
+                await onBatchSetActive(selectedIds, true);
+                setSelectedIds([]);
+                setBatchBusy(false);
+              }}
+              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+            >
+              Activer la sélection
+            </button>
+            <button
+              type="button"
+              disabled={batchBusy}
+              onClick={async () => {
+                setBatchBusy(true);
+                await onBatchSetActive(selectedIds, false);
+                setSelectedIds([]);
+                setBatchBusy(false);
+              }}
+              className="px-2.5 py-1 rounded bg-slate-700 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+            >
+              Masquer la sélection
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedIds([])}
+            className="text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
+          >
+            Tout désélectionner
+          </button>
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
-              <SortableTh label="Catégorie / Sous-catégorie" sortKey="name" sort={catSort.sort} onSort={catSort.toggleSort} className="py-2.5 px-4" />
-              <SortableTh label="Slug URL" sortKey="slug" sort={catSort.sort} onSort={catSort.toggleSort} className="py-2.5 px-4" />
-              <SortableTh label="Parent" sortKey="parent" sort={catSort.sort} onSort={catSort.toggleSort} className="py-2.5 px-4" />
-              <SortableTh label="Produits" sortKey="products" sort={catSort.sort} onSort={catSort.toggleSort} align="center" className="py-2.5 px-4" />
-              <SortableTh label="SEO" sortKey="seo" sort={catSort.sort} onSort={catSort.toggleSort} align="center" className="py-2.5 px-4" />
-              <SortableTh label="Statut" sortKey="active" sort={catSort.sort} onSort={catSort.toggleSort} align="center" className="py-2.5 px-4" />
+              <th className="py-2.5 px-3 w-9 text-center">
+                <input
+                  type="checkbox"
+                  checked={allPageSelected}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setSelectedIds(Array.from(new Set([...selectedIds, ...paginatedItems.map((r) => r.cat.id)])));
+                    } else {
+                      const pageSet = new Set(paginatedItems.map((r) => r.cat.id));
+                      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
+                    }
+                  }}
+                />
+              </th>
+              {activeCols.map((col) => {
+                const label = col.customLabel?.trim() || col.def.label;
+                const align =
+                  col.id === 'products_count' || col.id === 'seo_status' || col.id === 'status'
+                    ? 'center'
+                    : 'left';
+                return (
+                  <SortableTh
+                    key={col.id}
+                    label={label}
+                    sortKey={col.id}
+                    sort={catSort.sort}
+                    onSort={catSort.toggleSort}
+                    align={align}
+                    className="py-2.5 px-4"
+                  />
+                );
+              })}
               <th className="py-2.5 px-4 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm">
-            {catSort.sortedItems.length === 0 ? (
+            {paginatedItems.length === 0 ? (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-slate-400 text-xs">
-                  Aucune catégorie enregistrée.
+                <td colSpan={activeCols.length + 2} className="py-10 text-center text-slate-400 text-xs">
+                  Aucune catégorie ne correspond aux filtres sélectionnés.
                 </td>
               </tr>
             ) : (
-              catSort.sortedItems.map(({ cat, isChild, parentName }) => {
+              paginatedItems.map((row) => {
+                const { cat, isChild, parentName } = row;
                 const frSeo = cat.translations?.fr;
                 const hasSeo = Boolean(frSeo?.metaTitle || frSeo?.metaDescription);
+                const prodStats = countMap.get(cat.id) || { total: 0, active: 0 };
+                const childCount = childCountMap.get(cat.id) || 0;
+                const transCount = Object.keys(cat.translations || {}).filter((k) => k !== 'fr').length;
+
                 return (
                   <tr key={cat.id} className="hover:bg-slate-50">
-                    <td className="py-3 px-4">
-                      <div className={`flex items-center gap-2 ${isChild ? 'pl-6' : ''}`}>
-                        {isChild ? (
-                          <span className="text-slate-400 text-xs">↳</span>
-                        ) : (
-                          <FolderTree className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                        )}
-                        <div>
-                          <div className="font-medium text-slate-900">{cat.name}</div>
-                          {cat.description && (
-                            <div className="text-[11px] text-slate-500 line-clamp-1">{cat.description}</div>
-                          )}
-                        </div>
-                      </div>
+                    <td className="py-3 px-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(cat.id)}
+                        onChange={(e) => {
+                          setSelectedIds((prev) =>
+                            e.target.checked
+                              ? [...prev, cat.id]
+                              : prev.filter((id) => id !== cat.id)
+                          );
+                        }}
+                      />
                     </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-600">/{cat.slug}</td>
-                    <td className="py-3 px-4 text-xs text-slate-600">
-                      {parentName ? (
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">{parentName}</span>
-                      ) : (
-                        <span className="text-slate-400">Racine</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-center font-mono text-xs font-semibold text-slate-700">
-                      {countMap.get(cat.id) || 0}
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      {hasSeo ? (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          SEO OK
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200">
-                          À compléter
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <button
-                        type="button"
-                        disabled={!canWrite}
-                        onClick={() => onToggleActive(cat)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium cursor-pointer disabled:opacity-50 ${
-                          cat.isActive
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-slate-100 text-slate-500 border border-slate-200'
-                        }`}
-                      >
-                        {cat.isActive ? 'Active' : 'Inactive'}
-                      </button>
-                    </td>
-                    <td className="py-3 px-4 text-right">
+                    {activeCols.map((col) => {
+                      const detailed = col.detailLevel === 'detailed';
+                      if (col.id === 'category_name') {
+                        return (
+                          <td key={col.id} className="py-3 px-4">
+                            <button
+                              type="button"
+                              onClick={() => handleCellAction(col.clickAction, row, cat.name, 'Nom catégorie')}
+                              className={`text-left flex items-center gap-2 ${isChild ? 'pl-5' : ''} ${
+                                col.clickAction !== 'none' ? 'hover:text-blue-700 cursor-pointer' : ''
+                              }`}
+                            >
+                              {isChild ? (
+                                <span className="text-slate-400 text-xs">↳</span>
+                              ) : (
+                                <FolderTree className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                              )}
+                              <div>
+                                <div className="font-medium text-slate-900">{cat.name}</div>
+                                {detailed && cat.description && (
+                                  <div className="text-[11px] text-slate-500 line-clamp-1">{cat.description}</div>
+                                )}
+                              </div>
+                            </button>
+                          </td>
+                        );
+                      }
+                      if (col.id === 'level_type') {
+                        return (
+                          <td key={col.id} className="py-3 px-4">
+                            <button
+                              type="button"
+                              onClick={() => handleCellAction(col.clickAction, row, isChild ? 'Sous-cat.' : 'Racine', 'Niveau')}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                                isChild
+                                  ? 'bg-slate-50 text-slate-700 border-slate-200'
+                                  : 'bg-blue-50 text-blue-700 border-blue-200'
+                              } ${col.clickAction !== 'none' ? 'cursor-pointer hover:opacity-80' : ''}`}
+                            >
+                              {isChild ? 'Sous-catégorie' : 'Racine'}
+                              {detailed && !isChild && childCount > 0 ? ` (${childCount} sous-cat.)` : ''}
+                            </button>
+                          </td>
+                        );
+                      }
+                      if (col.id === 'slug') {
+                        return (
+                          <td key={col.id} className="py-3 px-4">
+                            <button
+                              type="button"
+                              onClick={() => handleCellAction(col.clickAction, row, `/${cat.slug}`, 'Slug')}
+                              className={`text-left font-mono text-xs text-slate-600 ${
+                                col.clickAction !== 'none' ? 'hover:text-blue-700 cursor-pointer' : ''
+                              }`}
+                            >
+                              <div>/{cat.slug}</div>
+                              {detailed && transCount > 0 && (
+                                <div className="text-[10px] font-sans text-slate-400">
+                                  +{transCount} langue(s) traduite(s)
+                                </div>
+                              )}
+                            </button>
+                          </td>
+                        );
+                      }
+                      if (col.id === 'parent') {
+                        return (
+                          <td key={col.id} className="py-3 px-4 text-xs text-slate-600">
+                            {parentName ? (
+                              <button
+                                type="button"
+                                onClick={() => handleCellAction(col.clickAction, row, parentName, 'Parente')}
+                                className={`px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium ${
+                                  col.clickAction !== 'none' ? 'hover:bg-blue-50 hover:text-blue-700 cursor-pointer' : ''
+                                }`}
+                              >
+                                {parentName}
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">Racine</span>
+                            )}
+                          </td>
+                        );
+                      }
+                      if (col.id === 'products_count') {
+                        return (
+                          <td key={col.id} className="py-3 px-4 text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleCellAction(col.clickAction, row, String(prodStats.total), 'Nb produits')}
+                              className={`inline-flex flex-col items-center font-mono text-xs font-semibold text-slate-700 ${
+                                col.clickAction !== 'none' ? 'hover:text-blue-700 cursor-pointer' : ''
+                              }`}
+                              title="Cliquer pour voir les produits associés"
+                            >
+                              <span>{prodStats.total}</span>
+                              {detailed && prodStats.total > 0 && (
+                                <span className="text-[10px] font-sans font-normal text-slate-400">
+                                  dont {prodStats.active} actif(s)
+                                </span>
+                              )}
+                            </button>
+                          </td>
+                        );
+                      }
+                      if (col.id === 'seo_status') {
+                        return (
+                          <td key={col.id} className="py-3 px-4 text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleCellAction(col.clickAction, row, frSeo?.metaTitle || '', 'Meta Title')}
+                              className={`inline-flex flex-col items-center gap-0.5 ${
+                                col.clickAction !== 'none' ? 'cursor-pointer' : ''
+                              }`}
+                            >
+                              {hasSeo ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  SEO OK
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200">
+                                  À compléter
+                                </span>
+                              )}
+                              {detailed && frSeo?.metaTitle && (
+                                <span className="text-[10px] text-slate-400 max-w-[160px] truncate">
+                                  {frSeo.metaTitle}
+                                </span>
+                              )}
+                            </button>
+                          </td>
+                        );
+                      }
+                      if (col.id === 'status') {
+                        return (
+                          <td key={col.id} className="py-3 px-4 text-center">
+                            <button
+                              type="button"
+                              disabled={!canWrite}
+                              onClick={() => onToggleActive(cat)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                                cat.isActive
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
+                              }`}
+                            >
+                              {cat.isActive ? 'Active' : 'Masquée'}
+                            </button>
+                          </td>
+                        );
+                      }
+                      return <td key={col.id} className="py-3 px-4 text-xs text-slate-400">—</td>;
+                    })}
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
+                        {prodStats.total > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onFilterProductsByCategory(cat.id)}
+                            className="p-1.5 text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 rounded cursor-pointer"
+                            title={`Voir les ${prodStats.total} produit(s) dans Catalogue → Produits`}
+                          >
+                            <Package className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={!canWrite}
@@ -8087,7 +8622,18 @@ const CategoriesSortableTable: React.FC<CategoriesSortableTableProps> = ({
           </tbody>
         </table>
       </div>
+
+      <AdminPaginationBar
+        totalItems={catSort.sortedItems.length}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
+        pageSizeOptions={[50, 100, 250, 500, 1000]}
+        itemLabel="catégories"
+      />
     </div>
   );
 };
+
 

@@ -1,9 +1,9 @@
 /**
  * Configuration complète du module « Personnalisation Colonnes & Liens des Listes Admin »
- * pour les 3 listes principales : Commandes, Clients et Produits.
+ * pour Commandes, Clients, Produits, Brouillons, Catégories et Déclinaisons & Caractéristiques.
  */
 
-export type AdminListKey = 'orders' | 'customers' | 'products';
+export type AdminListKey = 'orders' | 'customers' | 'products' | 'drafts' | 'categories' | 'combinations';
 
 export type ColumnDetailLevel = 'compact' | 'detailed';
 
@@ -12,10 +12,14 @@ export type ColumnClickAction =
   | 'open_order_detail'
   | 'open_customer_modal'
   | 'open_product_modal'
+  | 'open_draft_modal'
+  | 'open_category_modal'
+  | 'open_combination_modal'
   | 'open_tracking_url'
   | 'copy_value'
   | 'filter_by_value'
   | 'go_to_orders_for_customer'
+  | 'go_to_products_filtered'
   | 'go_to_storefront_product';
 
 export interface AdminColumnDefinition {
@@ -407,10 +411,321 @@ export const PRODUCT_COLUMNS_CATALOG: AdminColumnDefinition[] = [
   },
 ];
 
+export const DRAFT_COLUMNS_CATALOG: AdminColumnDefinition[] = [
+  {
+    id: 'draft_item',
+    label: 'Brouillon & Aperçu',
+    description: 'Miniature, titre, SKU / EAN et produit associé.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'open_draft_modal',
+    allowedClickActions: [
+      { value: 'open_draft_modal', label: 'Ouvrir / Finaliser le brouillon' },
+      { value: 'copy_value', label: 'Copier le SKU / titre' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Photo + Titre',
+    detailedPreview: 'Photo + Titre + SKU + EAN + Produit lié',
+  },
+  {
+    id: 'source_type',
+    label: 'Type de brouillon',
+    description: 'API Fournisseur, Clipper, Produit Fournisseur, Scraping externe, Manuel, Vidéo ou Notice.',
+    defaultVisible: true,
+    defaultDetail: 'compact',
+    defaultClickAction: 'filter_by_value',
+    allowedClickActions: [
+      { value: 'filter_by_value', label: 'Filtrer la liste sur ce type' },
+      { value: 'open_draft_modal', label: 'Ouvrir le brouillon' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Badge Type',
+    detailedPreview: 'Badge Type + sous-source exacte',
+  },
+  {
+    id: 'supplier_site',
+    label: 'Fournisseur / Site source',
+    description: 'Nom du fournisseur dropshipping, domaine externe scrapé ou origine manuelle.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'filter_by_value',
+    allowedClickActions: [
+      { value: 'filter_by_value', label: 'Filtrer sur ce fournisseur / site' },
+      { value: 'copy_value', label: 'Copier le SKU source' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Sunsky Online',
+    detailedPreview: 'Sunsky Online + SKU source / URL externe',
+  },
+  {
+    id: 'category_brand',
+    label: 'Catégorie & Produit lié',
+    description: 'Catégorie cible ou fiche produit associée.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'open_draft_modal',
+    allowedClickActions: [
+      { value: 'open_draft_modal', label: 'Ouvrir le brouillon' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Audio & Hi-Fi',
+    detailedPreview: 'Catégorie + Marque ou Produit associé cliquable',
+  },
+  {
+    id: 'pricing_meta',
+    label: 'Prix / Marge & Médias',
+    description: 'Prix achat HT, prix de vente TTC, marge, photos, déclinaisons ou durée vidéo.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'open_draft_modal',
+    allowedClickActions: [
+      { value: 'open_draft_modal', label: 'Ouvrir le brouillon' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: '39,90 € TTC',
+    detailedPreview: 'PV TTC · Achat HT · Marge · Nb photos & déclinaisons',
+  },
+  {
+    id: 'completeness',
+    label: 'Complétude / Alertes',
+    description: 'Indique si la fiche est prête à publier ou s’il manque photo, EAN, prix ou catégorie.',
+    defaultVisible: true,
+    defaultDetail: 'compact',
+    defaultClickAction: 'open_draft_modal',
+    allowedClickActions: [
+      { value: 'open_draft_modal', label: 'Ouvrir pour compléter' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Prêt / À compléter',
+    detailedPreview: 'Liste précise des champs manquants (EAN, photo, prix…)',
+  },
+  {
+    id: 'updated_at',
+    label: 'Modifié le',
+    description: 'Date et heure de dernière modification du brouillon.',
+    defaultVisible: true,
+    defaultDetail: 'compact',
+    defaultClickAction: 'none',
+    allowedClickActions: [
+      { value: 'none', label: 'Aucun lien' },
+      { value: 'open_draft_modal', label: 'Ouvrir le brouillon' },
+    ],
+    compactPreview: '29/12/2026',
+    detailedPreview: '29/12/2026 à 15:40',
+  },
+];
+
+export const CATEGORY_COLUMNS_CATALOG: AdminColumnDefinition[] = [
+  {
+    id: 'category_name',
+    label: 'Catégorie / Sous-catégorie',
+    description: 'Nom hiérarchique, icône et description courte.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'open_category_modal',
+    allowedClickActions: [
+      { value: 'open_category_modal', label: 'Éditer la catégorie & SEO' },
+      { value: 'go_to_products_filtered', label: 'Voir les produits dans Catalogue' },
+      { value: 'copy_value', label: 'Copier le nom' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: '↳ Écouteurs Bluetooth',
+    detailedPreview: '↳ Écouteurs Bluetooth + extrait description',
+  },
+  {
+    id: 'level_type',
+    label: 'Niveau',
+    description: 'Catégorie racine ou Sous-catégorie.',
+    defaultVisible: true,
+    defaultDetail: 'compact',
+    defaultClickAction: 'filter_by_value',
+    allowedClickActions: [
+      { value: 'filter_by_value', label: 'Filtrer sur ce niveau' },
+      { value: 'open_category_modal', label: 'Éditer la catégorie' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Racine / Sous-cat.',
+    detailedPreview: 'Badge Niveau + nombre de sous-catégories',
+  },
+  {
+    id: 'slug',
+    label: 'Slug URL',
+    description: 'Segment d’URL canonique pour le SEO vitrine.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'copy_value',
+    allowedClickActions: [
+      { value: 'copy_value', label: 'Copier le slug' },
+      { value: 'open_category_modal', label: 'Éditer la catégorie & SEO' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: '/ecouteurs-bluetooth',
+    detailedPreview: '/ecouteurs-bluetooth + nb langues traduites',
+  },
+  {
+    id: 'parent',
+    label: 'Catégorie parente',
+    description: 'Catégorie racine parente (le cas échéant).',
+    defaultVisible: true,
+    defaultDetail: 'compact',
+    defaultClickAction: 'filter_by_value',
+    allowedClickActions: [
+      { value: 'filter_by_value', label: 'Filtrer sur cette parente' },
+      { value: 'open_category_modal', label: 'Éditer la catégorie' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Audio & Hi-Fi',
+    detailedPreview: 'Audio & Hi-Fi (ou Racine)',
+  },
+  {
+    id: 'products_count',
+    label: 'Produits liés',
+    description: 'Nombre de produits rattachés à cette catégorie.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'go_to_products_filtered',
+    allowedClickActions: [
+      { value: 'go_to_products_filtered', label: 'Afficher ces produits dans Catalogue → Produits' },
+      { value: 'open_category_modal', label: 'Éditer la catégorie' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: '24',
+    detailedPreview: '24 produits (dont 21 actifs)',
+  },
+  {
+    id: 'seo_status',
+    label: 'État SEO & Meta',
+    description: 'Présence du Meta Title, Meta Description et H1.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'open_category_modal',
+    allowedClickActions: [
+      { value: 'open_category_modal', label: 'Ouvrir les réglages SEO' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'SEO OK',
+    detailedPreview: 'SEO OK + extrait Meta Title',
+  },
+  {
+    id: 'status',
+    label: 'Statut',
+    description: 'Visibilité active ou masquée sur la boutique.',
+    defaultVisible: true,
+    defaultDetail: 'compact',
+    defaultClickAction: 'none',
+    allowedClickActions: [{ value: 'none', label: 'Interrupteur direct Actif/Masqué' }],
+    compactPreview: 'Active',
+    detailedPreview: 'Active / Masquée',
+  },
+];
+
+export const COMBINATION_COLUMNS_CATALOG: AdminColumnDefinition[] = [
+  {
+    id: 'item_name',
+    label: 'Attribut / Caractéristique / SKU',
+    description: 'Nom interne, nom public ou référence produit selon l’onglet actif.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'open_combination_modal',
+    allowedClickActions: [
+      { value: 'open_combination_modal', label: 'Ouvrir / Éditer la fiche' },
+      { value: 'copy_value', label: 'Copier le nom ou SKU' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Couleur',
+    detailedPreview: 'Couleur · Public : Choisissez votre couleur',
+  },
+  {
+    id: 'kind_display',
+    label: 'Type d’affichage / Portée',
+    description: 'Liste déroulante, Nuancier couleur, Boutons radio, Unité ou Fiche/Filtre.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'filter_by_value',
+    allowedClickActions: [
+      { value: 'filter_by_value', label: 'Filtrer sur ce type' },
+      { value: 'open_combination_modal', label: 'Éditer' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'Nuancier couleur',
+    detailedPreview: 'Nuancier couleur · Fiche technique · Filtre vitrine',
+  },
+  {
+    id: 'values_preview',
+    label: 'Valeurs / Combinaisons',
+    description: 'Nombre de valeurs prédéfinies avec aperçu couleur/texte ou détail variante.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'open_combination_modal',
+    allowedClickActions: [
+      { value: 'open_combination_modal', label: 'Gérer les valeurs' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: '8 valeurs',
+    detailedPreview: 'Pastilles + liste des premières valeurs',
+  },
+  {
+    id: 'products_usage',
+    label: 'Produits / Stock',
+    description: 'Nombre de produits utilisant cet attribut/caractéristique ou stock de la variante.',
+    defaultVisible: true,
+    defaultDetail: 'detailed',
+    defaultClickAction: 'go_to_products_filtered',
+    allowedClickActions: [
+      { value: 'go_to_products_filtered', label: 'Voir les produits concernés' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: '14 produits',
+    detailedPreview: '14 produits (32 déclinaisons)',
+  },
+  {
+    id: 'translations_info',
+    label: 'Traductions',
+    description: 'Langues traduites pour ce groupe ou cette caractéristique.',
+    defaultVisible: false,
+    defaultDetail: 'compact',
+    defaultClickAction: 'open_combination_modal',
+    allowedClickActions: [
+      { value: 'open_combination_modal', label: 'Éditer les traductions' },
+      { value: 'none', label: 'Aucun lien' },
+    ],
+    compactPreview: 'EN, ES, DE',
+    detailedPreview: 'EN: Color · ES: Color · DE: Farbe',
+  },
+  {
+    id: 'sort_order',
+    label: 'Ordre',
+    description: 'Position d’affichage dans la boutique et l’éditeur produit.',
+    defaultVisible: true,
+    defaultDetail: 'compact',
+    defaultClickAction: 'none',
+    allowedClickActions: [
+      { value: 'none', label: 'Aucun lien' },
+      { value: 'open_combination_modal', label: 'Éditer' },
+    ],
+    compactPreview: '10',
+    detailedPreview: 'Position #10',
+  },
+  {
+    id: 'status',
+    label: 'Statut',
+    description: 'Actif ou désactivé.',
+    defaultVisible: true,
+    defaultDetail: 'compact',
+    defaultClickAction: 'none',
+    allowedClickActions: [{ value: 'none', label: 'Interrupteur direct Actif/Inactif' }],
+    compactPreview: 'Actif',
+    detailedPreview: 'Actif / Désactivé',
+  },
+];
+
 export const LIST_COLUMNS_CATALOG: Record<AdminListKey, AdminColumnDefinition[]> = {
   orders: ORDER_COLUMNS_CATALOG,
   customers: CUSTOMER_COLUMNS_CATALOG,
   products: PRODUCT_COLUMNS_CATALOG,
+  drafts: DRAFT_COLUMNS_CATALOG,
+  categories: CATEGORY_COLUMNS_CATALOG,
+  combinations: COMBINATION_COLUMNS_CATALOG,
 };
 
 export function resolveListColumns(

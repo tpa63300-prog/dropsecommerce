@@ -29,10 +29,20 @@ export const TABBED_NATIVE_MENU_IDS = new Set([
   'settings',
 ]);
 
-const REMOVED_LEGACY_MENU_IDS = new Set(['admin_tools', 'product_videos', 'email', 'planning', 'module_matching', 'seo_pro']);
+const REMOVED_LEGACY_MENU_IDS = new Set([
+  'admin_tools',
+  'product_videos',
+  'email',
+  'planning',
+  'module_matching',
+  'seo_pro',
+  'all_drafts',
+  'categories',
+  'combinations',
+]);
 
 const REMOVED_LEGACY_NATIVE_TABS_BY_MENU: Record<string, Set<string>> = {
-  catalog: new Set(['categories', 'combinations', 'product_videos']),
+  catalog: new Set(['product_videos']),
   settings: new Set([
     'company',
     'email_payments',
@@ -55,7 +65,10 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
   ],
   catalog: [
     { id: 'products', label: 'Produits', order: 1, visible: true, isNative: true, subTabs: [] },
-    { id: 'stock_alerts', label: 'Alertes retour en stock', order: 2, visible: true, isNative: true, subTabs: [] },
+    { id: 'all_drafts', label: 'Tous les brouillons', order: 2, visible: true, isNative: true, subTabs: [] },
+    { id: 'categories', label: 'Catégorie & Sous-cat.', order: 3, visible: true, isNative: true, subTabs: [] },
+    { id: 'combinations', label: 'Déclinaisons & Caractéristiques', order: 4, visible: true, isNative: true, subTabs: [] },
+    { id: 'stock_alerts', label: 'Alertes retour en stock', order: 5, visible: true, isNative: true, subTabs: [] },
   ],
   dropship_suppliers: [
     {
@@ -255,9 +268,6 @@ export const DEFAULT_ADMIN_MENU_ITEMS: AdminMenuItemConfig[] = [
   { id: 'dashboard', label: 'Tableau de bord', group: 'Pilotage', sectionId: 'sec_pilotage', visible: true, order: 1, allowedRoles: [], customTabs: [] },
   { id: 'orders', label: 'Commandes', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 2, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.orders) },
   { id: 'catalog', label: 'Catalogue', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 3, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.catalog) },
-  { id: 'all_drafts', label: 'Tous les brouillons', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 4, allowedRoles: [], customTabs: [] },
-  { id: 'categories', label: 'Catégorie & Sous-cat.', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 5, allowedRoles: [], customTabs: [] },
-  { id: 'combinations', label: 'Combinaisons & Caractéristiques', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 6, allowedRoles: [], customTabs: [] },
   { id: 'customers', label: 'Clients', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 7, allowedRoles: [], customTabs: [] },
   { id: 'documents', label: 'Documents PDF', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 9, allowedRoles: [], customTabs: [] },
   { id: 'dropship_suppliers', label: 'Fournisseurs dropship', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 10, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.dropship_suppliers) },
@@ -432,16 +442,13 @@ export function resolveAdminMenuItems(uiCfg?: AdminUiConfig | null): AdminMenuIt
   const saved = rawSaved.filter((m) => m && typeof m.id === 'string' && !REMOVED_LEGACY_MENU_IDS.has(m.id));
   const savedById = new Map(saved.map((m) => [m.id, m]));
   // Si une sauvegarde ancienne ne possède pas encore les nouveaux menus réorganisés, on privilégie l'ordre natif propre
-  const hasReorgMenus = savedById.has('dropship_suppliers') && savedById.has('all_drafts');
+  const hasReorgMenus = savedById.has('dropship_suppliers');
 
   const mergedNative: AdminMenuItemConfig[] = DEFAULT_ADMIN_MENU_ITEMS.map((def) => {
     const hit = savedById.get(def.id);
     const sid = resolveSectionIdForGroup(hit?.group || def.group, hit?.sectionId || def.sectionId, sections);
     const secLabel = sectionById.get(sid)?.label || def.group;
-    const upgradedLabel =
-      def.id === 'combinations' && (!hit?.label || hit.label === 'Combinaisons de produits')
-        ? def.label
-        : hit?.label || def.label;
+    const upgradedLabel = hit?.label || def.label;
     const marketplacesSavedOrder = (savedById.get('marketplaces_google') as any)?.order;
     const isNewSupplierPurchases = def.id === 'supplier_purchases' && !hit;
     const resolvedOrder = isNewSupplierPurchases

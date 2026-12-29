@@ -36,6 +36,9 @@ const LIST_LABELS: Record<AdminListKey, string> = {
   orders: 'Liste des Commandes',
   customers: 'Liste des Clients',
   products: 'Liste des Produits',
+  drafts: 'Tous les brouillons',
+  categories: 'Catégorie & Sous-cat.',
+  combinations: 'Déclinaisons & Caractéristiques',
 };
 
 export const ListColumnsConfigPanel: React.FC<{
@@ -133,7 +136,7 @@ export const ListColumnsConfigPanel: React.FC<{
     <div className="space-y-4">
       {allowSwitchList && (
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-          {(['orders', 'customers', 'products'] as AdminListKey[]).map((k) => (
+          {(['orders', 'customers', 'products', 'drafts', 'categories', 'combinations'] as AdminListKey[]).map((k) => (
             <button
               key={k}
               type="button"

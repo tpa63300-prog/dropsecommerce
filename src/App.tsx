@@ -109,9 +109,6 @@ type NativeNavSection =
   | 'dashboard'
   | 'orders'
   | 'catalog'
-  | 'all_drafts'
-  | 'categories'
-  | 'combinations'
   | 'customers'
   | 'documents'
   | 'dropship_suppliers'
@@ -132,9 +129,6 @@ const SECTION_TITLES: Record<NativeNavSection, { group: string; title: string }>
   dashboard: { group: 'Pilotage', title: 'Tableau de bord' },
   orders: { group: 'Vendre', title: 'Commandes (OMS)' },
   catalog: { group: 'Vendre', title: 'Catalogue Produits' },
-  all_drafts: { group: 'Vendre', title: 'Tous les brouillons' },
-  categories: { group: 'Vendre', title: 'Catégorie & Sous-cat.' },
-  combinations: { group: 'Vendre', title: 'Combinaisons & Caractéristiques' },
   customers: { group: 'Vendre', title: 'Clients & Sources' },
   documents: { group: 'Vendre', title: 'Documents PDF (Bons de commande, Factures, BL, Avoirs)' },
   dropship_suppliers: { group: 'Vendre', title: 'Fournisseurs dropship' },
@@ -179,24 +173,29 @@ export default function App() {
     section: NavSection | null;
     orderId: number | null;
     settingsTab?: SettingsTab;
+    catalogTab?: string | null;
   } => {
     const clean = pathname.replace(/\/+$/, '');
     const m = clean.match(/^\/admin\/([a-z0-9_-]+)(?:\/(\d+))?$/i);
     if (!m) return { section: null, orderId: null };
-    const secCandidate = m[1] as NavSection;
+    const secCandidate = m[1];
+    const sp = new URLSearchParams(search);
+    if (secCandidate === 'all_drafts' || secCandidate === 'categories' || secCandidate === 'combinations') {
+      return { section: 'catalog', orderId: null, catalogTab: secCandidate };
+    }
     const validSections: NativeNavSection[] = [
-      'dashboard', 'orders', 'catalog', 'all_drafts', 'categories', 'combinations', 'customers', 'documents',
+      'dashboard', 'orders', 'catalog', 'customers', 'documents',
       'dropship_suppliers', 'marketplaces_google', 'supplier_purchases', 'promotions', 'newsletter', 'reviews',
       'ai', 'sav', 'accounting', 'modules', 'settings',
     ];
     if (!validSections.includes(secCandidate as NativeNavSection)) return { section: null, orderId: null };
     const orderId = secCandidate === 'orders' && m[2] ? Number(m[2]) : null;
-    const sp = new URLSearchParams(search);
-    const tabParam = sp.get('tab') as SettingsTab | null;
+    const tabParam = sp.get('tab');
     return {
-      section: secCandidate,
+      section: secCandidate as NavSection,
       orderId: orderId && Number.isFinite(orderId) ? orderId : null,
-      settingsTab: secCandidate === 'settings' && tabParam ? tabParam : undefined,
+      settingsTab: secCandidate === 'settings' && tabParam ? (tabParam as SettingsTab) : undefined,
+      catalogTab: secCandidate === 'catalog' && tabParam ? tabParam : null,
     };
   };
 
@@ -222,7 +221,11 @@ export default function App() {
     subTabId: string | null;
     tabLabel?: string;
     subTabLabel?: string;
-  } | null>(null);
+  } | null>(() =>
+    initialAdminUrl.catalogTab
+      ? { menuId: 'catalog', tabId: initialAdminUrl.catalogTab, subTabId: null }
+      : null
+  );
   const [forceExpandMenuId, setForceExpandMenuId] = useState<string | null>(null);
   const [videoModal, setVideoModal] = useState<{
     open: boolean;
@@ -394,6 +397,9 @@ export default function App() {
         setSection(parsed.section);
         setSelectedOrderId(parsed.orderId);
         if (parsed.settingsTab) setSettingsInitialTab(parsed.settingsTab);
+        if (parsed.catalogTab) {
+          setSidebarTabTarget({ menuId: 'catalog', tabId: parsed.catalogTab, subTabId: null });
+        }
         setActiveAttachedModuleCode(null);
       }
     };
@@ -584,7 +590,13 @@ export default function App() {
     )
       .then(async (res) => {
         await loadBootstrap();
-        setSection('all_drafts');
+        setSection('catalog');
+        setSidebarTabTarget({
+          menuId: 'catalog',
+          tabId: 'all_drafts',
+          subTabId: null,
+          tabLabel: 'Tous les brouillons',
+        });
         if (res.draft) {
           setPendingWorkbench({ supplier, draft: res.draft });
         }
@@ -1106,8 +1118,34 @@ export default function App() {
           setSectionResetKey((k) => k + 1);
         }
       }
+      if (target.includes(':')) {
+        const [sec, sub] = target.split(':');
+        if (sec && sub) {
+          markMenuNotificationSeen(sec);
+          setSection(sec as NavSection);
+          setSidebarTabTarget({ menuId: sec, tabId: sub, subTabId: null });
+          if (sec !== 'settings') setSettingsInitialTab(undefined);
+          return;
+        }
+      }
       if (target === 'product_videos') {
         setSection('catalog');
+        return;
+      }
+      if (target === 'all_drafts' || target === 'categories' || target === 'combinations' || target === 'admin_tools') {
+        const resolvedCatalogTab = target === 'admin_tools' ? 'all_drafts' : target;
+        const tabLabels: Record<string, string> = {
+          all_drafts: 'Tous les brouillons',
+          categories: 'Catégorie & Sous-cat.',
+          combinations: 'Déclinaisons & Caractéristiques',
+        };
+        setSection('catalog');
+        setSidebarTabTarget({
+          menuId: 'catalog',
+          tabId: resolvedCatalogTab,
+          subTabId: null,
+          tabLabel: tabLabels[resolvedCatalogTab],
+        });
         return;
       }
       if (target === 'modules') {
@@ -1123,10 +1161,6 @@ export default function App() {
       }
       if (target === 'suppliers') {
         setSection('dropship_suppliers');
-        return;
-      }
-      if (target === 'admin_tools') {
-        setSection('all_drafts');
         return;
       }
       if (target === 'module_matching') {
@@ -1196,9 +1230,6 @@ export default function App() {
       case 'dashboard': return <LayoutDashboard className="w-4 h-4" />;
       case 'orders': return <ShoppingCart className="w-4 h-4" />;
       case 'catalog': return <Package className="w-4 h-4" />;
-      case 'all_drafts': return <FileEdit className="w-4 h-4" />;
-      case 'categories': return <FolderTree className="w-4 h-4" />;
-      case 'combinations': return <Layers className="w-4 h-4" />;
       case 'customers': return <Users className="w-4 h-4" />;
       case 'documents': return <FileText className="w-4 h-4" />;
       case 'dropship_suppliers': return <Truck className="w-4 h-4" />;
@@ -2241,6 +2272,8 @@ export default function App() {
                       window.history.replaceState({}, '', u.pathname + u.search + u.hash);
                     }
                   }}
+                  initialWorkbench={pendingWorkbench}
+                  onClearInitialWorkbench={() => setPendingWorkbench(null)}
                   onRefresh={loadBootstrap}
                   onToast={showToast}
                   requestDelete={setDeleteReq}
@@ -2260,59 +2293,8 @@ export default function App() {
                     });
                   }}
                   onOpenExternalScraping={() => {
-                    handleNavigate('all_drafts');
+                    handleNavigate('catalog:all_drafts');
                   }}
-                />
-              )}
-              {section === 'all_drafts' && (
-                <CentralDraftsView
-                  data={data}
-                  initialWorkbench={pendingWorkbench}
-                  onClearInitialWorkbench={() => setPendingWorkbench(null)}
-                  onRefresh={loadBootstrap}
-                  onToast={showToast}
-                  requestDelete={setDeleteReq}
-                  canWrite={canWrite('catalog')}
-                  canDelete={canDelete('catalog')}
-                  onEditProduct={(prodId) => {
-                    setEditProductIdFromStorefront(prodId);
-                    handleNavigate('catalog');
-                  }}
-                  onOpenVideoProject={(projId) => {
-                    const enabled = data.modules.some((m) => m.code === 'ai_video_studio' && m.isEnabled);
-                    if (!enabled) {
-                      showToast('Activez d’abord le module « Création de vidéos IA » dans Modules.', 'error');
-                      handleNavigate('modules');
-                      return;
-                    }
-                    setVideoModal({
-                      open: true,
-                      projectId: projId,
-                      lockedProductId: null,
-                    });
-                  }}
-                />
-              )}
-              {section === 'categories' && (
-                <CatalogView
-                  data={data}
-                  forcedTab="categories"
-                  onRefresh={loadBootstrap}
-                  onToast={showToast}
-                  requestDelete={setDeleteReq}
-                  canWrite={canWrite('catalog')}
-                  canDelete={canDelete('catalog')}
-                />
-              )}
-              {section === 'combinations' && (
-                <CatalogView
-                  data={data}
-                  forcedTab="combinations"
-                  onRefresh={loadBootstrap}
-                  onToast={showToast}
-                  requestDelete={setDeleteReq}
-                  canWrite={canWrite('catalog')}
-                  canDelete={canDelete('catalog')}
                 />
               )}
               {section === 'orders' && (

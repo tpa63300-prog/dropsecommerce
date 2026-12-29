@@ -29,7 +29,15 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
+  SlidersHorizontal,
+  RotateCcw,
+  AlertTriangle,
+  Calendar,
 } from 'lucide-react';
+import { AdminPaginationBar } from './AdminPaginationBar.tsx';
+import { ListColumnsConfigModal } from './ListColumnsConfigModal.tsx';
+import { SortableTh, useTableSort } from './SortableTableHeader.tsx';
+import { resolveListColumns } from '../lib/listColumns.ts';
 import type {
   AiVideoProject,
   BootstrapData,
@@ -88,9 +96,17 @@ export const CentralDraftsView: React.FC<Props> = ({
   const [sourceFilter, setSourceFilter] = useState<DraftSourceFilter>('all');
   const [supplierFilter, setSupplierFilter] = useState<string>('all');
   const [externalSiteFilter, setExternalSiteFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [completenessFilter, setCompletenessFilter] = useState<
+    'all' | 'ready' | 'missing_photo' | 'missing_ean' | 'missing_price' | 'missing_category' | 'unlinked_media'
+  >('all');
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
   const [search, setSearch] = useState('');
-  const [sortField, setSortField] = useState<'date' | 'title' | 'kind'>('date');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [showColumnsModal, setShowColumnsModal] = useState(false);
+  const [selectedUids, setSelectedUids] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   // Studio Pré-Import fournisseur ouvert depuis la centrale
@@ -243,6 +259,8 @@ export const CentralDraftsView: React.FC<Props> = ({
     return Array.from(s).sort();
   }, [externalScrapeDrafts]);
 
+  const categoryMap = useMemo(() => new Map(data.categories.map((c) => [c.id, c])), [data.categories]);
+
   // Liste unifiée filtrée
   type UnifiedDraftRow = {
     uid: string;
@@ -253,8 +271,22 @@ export const CentralDraftsView: React.FC<Props> = ({
     subtitle: string;
     meta: string;
     thumb?: string;
+    sku?: string;
+    ean13?: string;
     supplierId?: number | null;
+    supplierName?: string;
     siteDomain?: string;
+    categoryId?: number | null;
+    categoryLabel?: string;
+    purchaseHt?: number | null;
+    saleTtc?: number | null;
+    marginPercent?: number | null;
+    photosCount: number;
+    variantsCount: number;
+    linkedProductId?: number | null;
+    linkedProductName?: string;
+    linkedProductSku?: string;
+    missingFlags: string[];
     updatedAt: string;
     rawImportDraft?: SupplierImportDraft;
     rawProduct?: Product;
@@ -271,6 +303,15 @@ export const CentralDraftsView: React.FC<Props> = ({
       const isClipper = Boolean(d.payload?.sourceUrl || d.payload?.clipUrl);
       const pHt = Number(d.payload?.purchasePriceHt || 0);
       const pvTtc = Number(d.payload?.salePriceTtc || 0);
+      const imgs = Array.isArray(d.payload?.images) ? d.payload.images : [];
+      const catId = d.payload?.categoryId ? Number(d.payload.categoryId) : null;
+      const catObj = catId ? categoryMap.get(catId) : null;
+      const ean = String(d.payload?.ean13 || '');
+      const missingFlags: string[] = [];
+      if (imgs.length === 0) missingFlags.push('Sans photo');
+      if (!ean) missingFlags.push('Sans EAN');
+      if (pvTtc <= 0) missingFlags.push('Prix = 0');
+      if (!catId) missingFlags.push('Sans catégorie');
       rows.push({
         uid: `import-${d.id}`,
         kind: 'supplier_api',
@@ -279,8 +320,19 @@ export const CentralDraftsView: React.FC<Props> = ({
         title: d.title || d.supplierSku || `Pré-import #${d.id}`,
         subtitle: `Fournisseur : ${sup?.name || `#${d.supplierId}`} · SKU : ${d.supplierSku || '—'}`,
         meta: `Achat HT : ${formatEur(pHt)} · PV TTC : ${formatEur(pvTtc)}`,
-        thumb: d.payload?.images?.[0]?.url || d.payload?.images?.[0] || undefined,
+        thumb: imgs[0]?.url || (typeof imgs[0] === 'string' ? imgs[0] : undefined),
+        sku: d.supplierSku || '',
+        ean13: ean,
         supplierId: d.supplierId,
+        supplierName: sup?.name || `#${d.supplierId}`,
+        categoryId: catId,
+        categoryLabel: catObj?.name || '',
+        purchaseHt: pHt,
+        saleTtc: pvTtc,
+        marginPercent: pHt > 0 && pvTtc > 0 ? ((pvTtc / 1.2 - pHt) / (pvTtc / 1.2)) * 100 : null,
+        photosCount: imgs.length,
+        variantsCount: Array.isArray(d.payload?.variants) ? d.payload.variants.length : 0,
+        missingFlags,
         updatedAt: d.updatedAt || d.createdAt,
         rawImportDraft: d,
       });
@@ -290,6 +342,12 @@ export const CentralDraftsView: React.FC<Props> = ({
       const supId = p.defaultSupplierId || p.supplierLinks?.[0]?.supplierId || null;
       const sup = supId ? data.suppliers.find((s) => s.id === supId) : null;
       const cover = p.images.find((i) => i.isCover)?.url || p.images[0]?.url;
+      const catObj = p.categoryId ? categoryMap.get(p.categoryId) : null;
+      const missingFlags: string[] = [];
+      if (p.images.length === 0) missingFlags.push('Sans photo');
+      if (!p.ean13) missingFlags.push('Sans EAN');
+      if (p.salePriceTtc <= 0) missingFlags.push('Prix = 0');
+      if (!p.categoryId) missingFlags.push('Sans catégorie');
       rows.push({
         uid: `prod-sup-${p.id}`,
         kind: 'supplier_product',
@@ -299,13 +357,30 @@ export const CentralDraftsView: React.FC<Props> = ({
         subtitle: `Fournisseur : ${sup?.name || 'Fournisseur'} · SKU : ${p.sku}`,
         meta: `PV TTC : ${formatEur(p.salePriceTtc)} · Marge : ${p.marginPercent.toFixed(1)}% · ${p.variants?.length || 0} décl.`,
         thumb: cover,
+        sku: p.sku,
+        ean13: p.ean13,
         supplierId: supId,
+        supplierName: sup?.name || 'Fournisseur',
+        categoryId: p.categoryId,
+        categoryLabel: catObj?.name || '',
+        purchaseHt: p.purchasePriceHt,
+        saleTtc: p.salePriceTtc,
+        marginPercent: p.marginPercent,
+        photosCount: p.images.length,
+        variantsCount: p.variants?.length || 0,
+        missingFlags,
         updatedAt: String((p as any).updatedAt || (p as any).createdAt || ''),
         rawProduct: p,
       });
     }
 
     for (const ext of externalScrapeDrafts) {
+      const catObj = ext.categoryId ? categoryMap.get(ext.categoryId) : null;
+      const missingFlags: string[] = [];
+      if (!ext.images || ext.images.length === 0) missingFlags.push('Sans photo');
+      if (!ext.ean13) missingFlags.push('Sans EAN');
+      if (ext.salePriceTtc <= 0) missingFlags.push('Prix = 0');
+      if (!ext.categoryId) missingFlags.push('Sans catégorie');
       rows.push({
         uid: `ext-${ext.id}`,
         kind: 'external_scrape',
@@ -315,7 +390,17 @@ export const CentralDraftsView: React.FC<Props> = ({
         subtitle: `Site externe : ${ext.siteName || ext.siteDomain} (${ext.siteDomain}) · SKU : ${ext.sku}`,
         meta: `Scrapé : ${formatEur(ext.priceTtcScraped)} TTC → PV : ${formatEur(ext.salePriceTtc)} TTC · ${ext.images?.length || 0} photo(s) · ${ext.variants?.length || 0} décl.`,
         thumb: ext.images?.[0],
+        sku: ext.sku,
+        ean13: ext.ean13 || '',
         siteDomain: ext.siteDomain,
+        supplierName: ext.siteName || ext.siteDomain,
+        categoryId: ext.categoryId,
+        categoryLabel: catObj?.name || '',
+        purchaseHt: ext.priceTtcScraped,
+        saleTtc: ext.salePriceTtc,
+        photosCount: ext.images?.length || 0,
+        variantsCount: ext.variants?.length || 0,
+        missingFlags,
         updatedAt: ext.updatedAt || ext.createdAt,
         rawExternalDraft: ext,
       });
@@ -323,6 +408,12 @@ export const CentralDraftsView: React.FC<Props> = ({
 
     for (const p of manualDraftProducts) {
       const cover = p.images.find((i) => i.isCover)?.url || p.images[0]?.url;
+      const catObj = p.categoryId ? categoryMap.get(p.categoryId) : null;
+      const missingFlags: string[] = [];
+      if (p.images.length === 0) missingFlags.push('Sans photo');
+      if (!p.ean13) missingFlags.push('Sans EAN');
+      if (p.salePriceTtc <= 0) missingFlags.push('Prix = 0');
+      if (!p.categoryId) missingFlags.push('Sans catégorie');
       rows.push({
         uid: `prod-man-${p.id}`,
         kind: 'manual_product',
@@ -332,6 +423,17 @@ export const CentralDraftsView: React.FC<Props> = ({
         subtitle: `SKU : ${p.sku}${p.ean13 ? ` · EAN : ${p.ean13}` : ''}`,
         meta: `PV TTC : ${formatEur(p.salePriceTtc)} · Stock interne : ${p.internalStock}`,
         thumb: cover,
+        sku: p.sku,
+        ean13: p.ean13,
+        supplierName: 'Manuel interne',
+        categoryId: p.categoryId,
+        categoryLabel: catObj?.name || '',
+        purchaseHt: p.purchasePriceHt,
+        saleTtc: p.salePriceTtc,
+        marginPercent: p.marginPercent,
+        photosCount: p.images.length,
+        variantsCount: p.variants?.length || 0,
+        missingFlags,
         updatedAt: String((p as any).updatedAt || (p as any).createdAt || ''),
         rawProduct: p,
       });
@@ -339,6 +441,8 @@ export const CentralDraftsView: React.FC<Props> = ({
 
     for (const v of videoDrafts) {
       const linkedProd = v.productId ? data.products.find((p) => p.id === v.productId) : null;
+      const missingFlags: string[] = [];
+      if (!linkedProd) missingFlags.push('Sans produit associé');
       rows.push({
         uid: `video-${v.id}`,
         kind: 'ai_video',
@@ -348,6 +452,14 @@ export const CentralDraftsView: React.FC<Props> = ({
         subtitle: `Plateforme : ${v.platform.toUpperCase()} (${v.aspectRatio}) · ${v.durationSec}s${linkedProd ? ` · Produit : ${linkedProd.name} (${linkedProd.sku})` : ''}`,
         meta: `${v.scenes?.length || 0} scène(s) · Hook : ${(v.hookText || '—').slice(0, 60)}`,
         thumb: v.thumbnailUrl || linkedProd?.images?.[0]?.url || undefined,
+        sku: v.productSku || linkedProd?.sku || '',
+        supplierName: `${v.platform.toUpperCase()} (${v.aspectRatio})`,
+        photosCount: v.scenes?.length || 0,
+        variantsCount: 0,
+        linkedProductId: linkedProd?.id ?? null,
+        linkedProductName: linkedProd?.name || '',
+        linkedProductSku: linkedProd?.sku || '',
+        missingFlags,
         updatedAt: v.updatedAt || v.createdAt,
         rawVideo: v,
       });
@@ -356,6 +468,8 @@ export const CentralDraftsView: React.FC<Props> = ({
     for (const m of manualPdfDrafts) {
       const linkedProd = m.productId ? data.products.find((p) => p.id === m.productId) : null;
       const langs = Object.keys(m.translations || {});
+      const missingFlags: string[] = [];
+      if (!linkedProd) missingFlags.push('Sans produit associé');
       rows.push({
         uid: `manual-${m.id}`,
         kind: 'manual_pdf',
@@ -367,30 +481,58 @@ export const CentralDraftsView: React.FC<Props> = ({
           : 'Ce mode d’emploi n’est associé à aucun produit',
         meta: `Langues : ${langs.length ? langs.map((l) => l.toUpperCase()).join(', ') : 'FR'} · ${m.schematized ? 'Schématisé' : 'Standard'}`,
         thumb: m.sourceImages?.[0] || linkedProd?.images?.[0]?.url || undefined,
+        sku: linkedProd?.sku || '',
+        supplierName: langs.length ? langs.map((l) => l.toUpperCase()).join(', ') : 'FR',
+        photosCount: m.sourceImages?.length || 0,
+        variantsCount: 0,
+        linkedProductId: linkedProd?.id ?? null,
+        linkedProductName: linkedProd?.name || '',
+        linkedProductSku: linkedProd?.sku || '',
+        missingFlags,
         updatedAt: m.updatedAt || m.createdAt,
         rawManual: m,
       });
     }
 
     const q = search.trim().toLowerCase();
-    return rows
-      .filter((r) => {
-        if (sourceFilter !== 'all' && r.kind !== sourceFilter) return false;
-        if (supplierFilter !== 'all') {
-          if (r.supplierId !== Number(supplierFilter)) return false;
-        }
-        if (externalSiteFilter !== 'all') {
-          if (r.siteDomain !== externalSiteFilter) return false;
-        }
-        if (!q) return true;
-        return (
-          r.title.toLowerCase().includes(q) ||
-          r.subtitle.toLowerCase().includes(q) ||
-          r.meta.toLowerCase().includes(q) ||
-          r.badgeLabel.toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
+    const nowMs = Date.now();
+    return rows.filter((r) => {
+      if (sourceFilter !== 'all' && r.kind !== sourceFilter) return false;
+      if (supplierFilter !== 'all' && r.supplierId !== Number(supplierFilter)) return false;
+      if (externalSiteFilter !== 'all' && r.siteDomain !== externalSiteFilter) return false;
+      if (categoryFilter === 'none') {
+        if (r.categoryId) return false;
+      } else if (categoryFilter !== 'all') {
+        if (String(r.categoryId || '') !== categoryFilter) return false;
+      }
+      if (completenessFilter === 'ready' && r.missingFlags.length > 0) return false;
+      if (completenessFilter === 'missing_photo' && !r.missingFlags.includes('Sans photo')) return false;
+      if (completenessFilter === 'missing_ean' && !r.missingFlags.includes('Sans EAN')) return false;
+      if (completenessFilter === 'missing_price' && !r.missingFlags.includes('Prix = 0')) return false;
+      if (completenessFilter === 'missing_category' && !r.missingFlags.includes('Sans catégorie')) return false;
+      if (completenessFilter === 'unlinked_media' && !r.missingFlags.includes('Sans produit associé')) return false;
+
+      if (dateFilter !== 'all') {
+        const dtMs = new Date(r.updatedAt || 0).getTime();
+        if (!Number.isFinite(dtMs) || dtMs <= 0) return false;
+        const maxAgeMs =
+          dateFilter === 'today' ? 86400000 : dateFilter === '7d' ? 7 * 86400000 : 30 * 86400000;
+        if (nowMs - dtMs > maxAgeMs) return false;
+      }
+
+      if (!q) return true;
+      return (
+        r.title.toLowerCase().includes(q) ||
+        r.subtitle.toLowerCase().includes(q) ||
+        r.meta.toLowerCase().includes(q) ||
+        r.badgeLabel.toLowerCase().includes(q) ||
+        (r.sku || '').toLowerCase().includes(q) ||
+        (r.ean13 || '').toLowerCase().includes(q) ||
+        (r.supplierName || '').toLowerCase().includes(q) ||
+        (r.categoryLabel || '').toLowerCase().includes(q) ||
+        (r.linkedProductName || '').toLowerCase().includes(q)
+      );
+    });
   }, [
     importDrafts,
     supplierDraftProducts,
@@ -400,11 +542,142 @@ export const CentralDraftsView: React.FC<Props> = ({
     manualPdfDrafts,
     data.suppliers,
     data.products,
+    categoryMap,
     sourceFilter,
     supplierFilter,
     externalSiteFilter,
+    categoryFilter,
+    completenessFilter,
+    dateFilter,
     search,
   ]);
+
+  const {
+    sort: draftSort,
+    toggleSort: toggleDraftSort,
+    sortedItems: sortedDraftRows,
+  } = useTableSort(
+    unifiedRows,
+    useMemo(
+      () => ({
+        draft_item: (r: UnifiedDraftRow) => r.title,
+        source_type: (r: UnifiedDraftRow) => r.badgeLabel,
+        supplier_site: (r: UnifiedDraftRow) => r.supplierName || '',
+        category_brand: (r: UnifiedDraftRow) => r.categoryLabel || r.linkedProductName || '',
+        pricing_meta: (r: UnifiedDraftRow) => r.saleTtc ?? -1,
+        completeness: (r: UnifiedDraftRow) => r.missingFlags.length,
+        updated_at: (r: UnifiedDraftRow) => new Date(r.updatedAt || 0).getTime(),
+      }),
+      []
+    ),
+    { key: 'updated_at', dir: 'desc' }
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [sourceFilter, supplierFilter, externalSiteFilter, categoryFilter, completenessFilter, dateFilter, search]);
+
+  const paginatedRows = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return sortedDraftRows.slice(start, start + pageSize);
+  }, [sortedDraftRows, page, pageSize]);
+
+  const activeDraftCols = useMemo(
+    () => resolveListColumns('drafts', data.company?.adminUiConfig?.listColumnsConfig).filter((c) => c.visible),
+    [data.company?.adminUiConfig?.listColumnsConfig]
+  );
+
+  const hasActiveFilters =
+    sourceFilter !== 'all' ||
+    supplierFilter !== 'all' ||
+    externalSiteFilter !== 'all' ||
+    categoryFilter !== 'all' ||
+    completenessFilter !== 'all' ||
+    dateFilter !== 'all' ||
+    search.trim().length > 0;
+
+  const resetFilters = () => {
+    setSourceFilter('all');
+    setSupplierFilter('all');
+    setExternalSiteFilter('all');
+    setCategoryFilter('all');
+    setCompletenessFilter('all');
+    setDateFilter('all');
+    setSearch('');
+  };
+
+  const openDraftRow = (row: UnifiedDraftRow) => {
+    if (row.rawImportDraft) {
+      const sup = data.suppliers.find((s) => s.id === row.rawImportDraft!.supplierId);
+      if (!sup) {
+        onToast('Fournisseur introuvable.', 'error');
+        return;
+      }
+      setWorkbench({ supplier: sup, draft: row.rawImportDraft });
+    } else if (row.rawProduct) {
+      onEditProduct(row.rawProduct.id);
+    } else if (row.rawExternalDraft) {
+      setEditingExtDraft(row.rawExternalDraft);
+    } else if (row.rawVideo) {
+      onOpenVideoProject(row.rawVideo.id);
+    } else if (row.rawManual) {
+      setManualModal(row.rawManual);
+    }
+  };
+
+  const handleBulkPublishProducts = async () => {
+    const targets = sortedDraftRows.filter((r) => selectedUids.includes(r.uid) && (r.rawProduct || r.rawExternalDraft));
+    if (targets.length === 0) {
+      onToast('Aucun produit ou brouillon scraping publiable dans la sélection.', 'error');
+      return;
+    }
+    setBulkBusy(true);
+    let ok = 0;
+    try {
+      for (const r of targets) {
+        if (r.rawProduct) {
+          await apiFetch(`/api/products/${r.rawProduct.id}/toggle`, {
+            method: 'PATCH',
+            body: JSON.stringify({ isActive: true, isDraft: false }),
+          });
+          ok++;
+        } else if (r.rawExternalDraft) {
+          await apiFetch(`/api/external-scraper/drafts/${r.rawExternalDraft.id}/publish`, { method: 'POST' });
+          ok++;
+        }
+      }
+      setSelectedUids([]);
+      onToast(`${ok} brouillon(s) activé(s) et publié(s) au Catalogue !`);
+      await onRefresh();
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur lors de la publication groupée.', 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkDeleteSelected = () => {
+    const targets = sortedDraftRows.filter((r) => selectedUids.includes(r.uid));
+    if (targets.length === 0) return;
+    requestDelete({
+      title: `Supprimer ${targets.length} brouillon(s) sélectionné(s)`,
+      itemName: `${targets.length} élément(s) en brouillon`,
+      canDelete,
+      roleName: data.currentEmployee?.roleName,
+      onConfirm: async () => {
+        for (const r of targets) {
+          if (r.rawImportDraft) await apiFetch(`/api/import-drafts/${r.rawImportDraft.id}`, { method: 'DELETE' });
+          else if (r.rawProduct) await apiFetch(`/api/products/${r.rawProduct.id}`, { method: 'DELETE' });
+          else if (r.rawExternalDraft) await apiFetch(`/api/external-scraper/drafts/${r.rawExternalDraft.id}`, { method: 'DELETE' });
+          else if (r.rawVideo) await apiFetch(`/api/video-studio/projects/${r.rawVideo.id}`, { method: 'DELETE' });
+          else if (r.rawManual) await apiFetch(`/api/manuals/${r.rawManual.id}`, { method: 'DELETE' });
+        }
+        setSelectedUids([]);
+        onToast(`${targets.length} brouillon(s) supprimé(s).`);
+        await onRefresh();
+      },
+    });
+  };
 
   const handleActivateProductDraft = async (p: Product) => {
     setBusyKey(`prod-${p.id}`);
@@ -566,93 +839,95 @@ export const CentralDraftsView: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
-      {/* En-tête + filtres */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <FileEdit className="w-4 h-4 text-amber-600" />
-              Tous les brouillons — Produits, Pré-imports, Brouillons de Vidéos &amp; Modes d’emplois
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tous vos contenus en brouillon regroupés au même endroit : produits, pré-imports fournisseurs, brouillons de vidéos et brouillons des modes d’emplois avec le produit associé.
-            </p>
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        {/* Barre de puces rapides par type de brouillon */}
+        <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {filterChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={() => {
+                  setSourceFilter(chip.key);
+                  if (chip.key !== 'supplier_api' && chip.key !== 'supplier_product' && chip.key !== 'all') {
+                    setSupplierFilter('all');
+                  }
+                  if (chip.key !== 'external_scrape' && chip.key !== 'all') {
+                    setExternalSiteFilter('all');
+                  }
+                }}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
+                  sourceFilter === chip.key
+                    ? 'bg-blue-700 text-white border-blue-700'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {chip.icon}
+                <span>{chip.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                    sourceFilter === chip.key ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
+                  }`}
+                >
+                  {chip.count}
+                </span>
+              </button>
+            ))}
           </div>
-          <span className="px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
-            {totalDrafts} élément(s) en brouillon
+          <span className="px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold shrink-0">
+            {sortedDraftRows.length} / {totalDrafts} brouillon(s)
           </span>
         </div>
 
-        {/* Puces filtres par type */}
-        <div className="flex flex-wrap gap-1.5">
-          {filterChips.map((chip) => (
-            <button
-              key={chip.key}
-              type="button"
-              onClick={() => {
-                setSourceFilter(chip.key);
-                if (chip.key !== 'supplier_api' && chip.key !== 'supplier_product' && chip.key !== 'all') {
-                  setSupplierFilter('all');
-                }
-                if (chip.key !== 'external_scrape' && chip.key !== 'all') {
-                  setExternalSiteFilter('all');
-                }
-              }}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
-                sourceFilter === chip.key
-                  ? 'bg-blue-700 text-white border-blue-700'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              {chip.icon}
-              <span>{chip.label}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
-                  sourceFilter === chip.key ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
-                }`}
-              >
-                {chip.count}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        {/* Recherche + Filtres avancés Fournisseur / Site externe */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+        {/* Barre recherche & filtres complets style Produits + bouton Colonnes & Liens */}
+        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[220px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Rechercher par titre, SKU, fournisseur, site externe, vidéo ou notice..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+              placeholder="Rechercher par titre, SKU, EAN-13, fournisseur, site, produit associé..."
+              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md"
             />
           </div>
 
-          <div className="inline-flex items-center gap-1.5">
-            <Filter className="w-3.5 h-3.5 text-slate-400" />
-            <select
-              value={supplierFilter}
-              onChange={(e) => setSupplierFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-            >
-              <option value="all">Tous les fournisseurs actifs</option>
-              {getActiveDropshipSuppliers(data.suppliers, data.modules).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.code})
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            value={supplierFilter}
+            onChange={(e) => setSupplierFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+            title="Filtrer par fournisseur actif"
+          >
+            <option value="all">Par Fournisseur (tous)</option>
+            {getActiveDropshipSuppliers(data.suppliers, data.modules).map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} ({s.code})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+            title="Filtrer par catégorie"
+          >
+            <option value="all">Toutes catégories</option>
+            <option value="none">Sans catégorie</option>
+            {data.categories.map((c) => (
+              <option key={c.id} value={String(c.id)}>
+                {c.parentId ? `↳ ${c.name}` : c.name}
+              </option>
+            ))}
+          </select>
 
           {uniqueExternalDomains.length > 0 && (
             <select
               value={externalSiteFilter}
               onChange={(e) => setExternalSiteFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+              className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
             >
-              <option value="all">Tous les sites externes ({uniqueExternalDomains.length})</option>
+              <option value="all">Tous sites externes ({uniqueExternalDomains.length})</option>
               {uniqueExternalDomains.map((dom) => (
                 <option key={dom} value={dom}>
                   {dom}
@@ -661,379 +936,660 @@ export const CentralDraftsView: React.FC<Props> = ({
             </select>
           )}
 
-          <div className="inline-flex items-center gap-1 ml-auto">
-            {([
-              { key: 'date', label: 'Date' },
-              { key: 'title', label: 'Titre' },
-              { key: 'kind', label: 'Type' },
-            ] as const).map((opt) => {
-              const active = sortField === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => {
-                    if (active) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-                    else {
-                      setSortField(opt.key);
-                      setSortDir(opt.key === 'date' ? 'desc' : 'asc');
-                    }
-                  }}
-                  className={`px-2 py-1 text-[11px] font-semibold rounded border inline-flex items-center gap-1 cursor-pointer ${
-                    active
-                      ? 'bg-blue-50 text-blue-700 border-blue-200'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <span>{opt.label}</span>
-                  {active ? (
-                    sortDir === 'asc' ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />
-                  ) : (
-                    <ArrowUpDown className="w-3 h-3 opacity-50" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <select
+            value={completenessFilter}
+            onChange={(e) => setCompletenessFilter(e.target.value as any)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+            title="Filtrer par complétude / éléments manquants"
+          >
+            <option value="all">Complétude (tous)</option>
+            <option value="ready">Complets (prêts à publier)</option>
+            <option value="missing_photo">Sans photo</option>
+            <option value="missing_ean">Sans EAN-13</option>
+            <option value="missing_price">Sans prix (0 €)</option>
+            <option value="missing_category">Sans catégorie</option>
+            <option value="unlinked_media">Vidéos / Notices sans produit</option>
+          </select>
+
+          <select
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value as any)}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+            title="Filtrer par date de modification"
+          >
+            <option value="all">Toutes périodes</option>
+            <option value="today">Aujourd’hui (24h)</option>
+            <option value="7d">7 derniers jours</option>
+            <option value="30d">30 derniers jours</option>
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="px-2.5 py-2 border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer"
+              title="Réinitialiser tous les filtres"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Réinitialiser</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowColumnsModal(true)}
+            className="px-3 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Colonnes &amp; Liens</span>
+          </button>
         </div>
-      </div>
 
-      {/* Liste unifiée des brouillons */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        {unifiedRows.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-            <div className="text-sm font-semibold text-slate-700">Aucun brouillon pour ces filtres</div>
-            <p className="text-xs text-slate-500">
-              Tous les éléments correspondant à vos critères sont déjà finalisés ou publiés.
-            </p>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {[...unifiedRows]
-              .sort((a, b) => {
-                const factor = sortDir === 'asc' ? 1 : -1;
-                if (sortField === 'title') return a.title.localeCompare(b.title, 'fr') * factor;
-                if (sortField === 'kind') return a.badgeLabel.localeCompare(b.badgeLabel, 'fr') * factor;
-                return (new Date(a.updatedAt || 0).getTime() - new Date(b.updatedAt || 0).getTime()) * factor;
-              })
-              .map((row) => {
-              const isBusy =
-                busyKey === `prod-${row.rawProduct?.id}` ||
-                busyKey === `ext-${row.rawExternalDraft?.id}` ||
-                busyKey === `video-${row.rawVideo?.id}` ||
-                busyKey === `manual-${row.rawManual?.id}`;
-
-              return (
-                <div
-                  key={row.uid}
-                  className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70"
+        {/* Barre actions groupées */}
+        {selectedUids.length > 0 && canWrite && (
+          <div className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-1 rounded-md bg-blue-700 text-white font-bold">
+                {selectedUids.length} sélectionné(s)
+              </span>
+              {selectedUids.length < sortedDraftRows.length && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedUids(sortedDraftRows.map((r) => r.uid))}
+                  className="text-blue-800 underline font-semibold cursor-pointer"
                 >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    {row.thumb ? (
-                      <img
-                        src={row.thumb}
-                        alt={row.title}
-                        referrerPolicy="no-referrer"
-                        className="w-11 h-11 rounded object-cover border border-slate-200 shrink-0 bg-slate-50"
-                      />
-                    ) : (
-                      <div className="w-11 h-11 rounded bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
-                        {row.kind === 'ai_video' ? (
-                          <Film className="w-5 h-5 text-violet-500" />
-                        ) : row.kind === 'manual_pdf' ? (
-                          <BookOpen className="w-5 h-5 text-indigo-500" />
-                        ) : row.kind === 'external_scrape' ? (
-                          <Globe className="w-5 h-5 text-cyan-600" />
-                        ) : (
-                          <Package className="w-5 h-5" />
-                        )}
-                      </div>
-                    )}
-
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`px-2 py-0.5 text-[10px] font-bold rounded border ${row.badgeClass}`}
-                        >
-                          {row.badgeLabel}
-                        </span>
-                        <span className="font-semibold text-sm text-slate-900 truncate max-w-md">{row.title}</span>
-                      </div>
-                      {(row.rawVideo || row.rawManual) && (() => {
-                        const linkedId = row.rawVideo?.productId ?? row.rawManual?.productId ?? null;
-                        const linkedProduct = linkedId ? data.products.find((p) => p.id === linkedId) : null;
-                        return (
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            {linkedProduct ? (
-                              <button
-                                type="button"
-                                onClick={() => onEditProduct(linkedProduct.id)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-semibold cursor-pointer"
-                                title="Ouvrir la fiche du produit associé"
-                              >
-                                <Package className="w-3 h-3 shrink-0" />
-                                <span>
-                                  Produit associé : {linkedProduct.name} ({linkedProduct.sku})
-                                </span>
-                              </button>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-medium">
-                                <Package className="w-3 h-3 shrink-0" />
-                                <span>
-                                  {row.rawVideo
-                                    ? 'Cette vidéo n’est associée à aucun produit'
-                                    : 'Ce mode d’emploi n’est associé à aucun produit'}
-                                </span>
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })()}
-                      <div className="text-xs text-slate-600 mt-0.5 truncate max-w-2xl">{row.subtitle}</div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">{row.meta}</div>
-                    </div>
-                  </div>
-
-                  {/* Actions directes selon le type de brouillon */}
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {/* 1. API / Clipper ImportDraft */}
-                    {row.rawImportDraft && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={!canWrite}
-                          onClick={() => {
-                            const sup = data.suppliers.find((s) => s.id === row.rawImportDraft!.supplierId);
-                            if (!sup) {
-                              onToast('Fournisseur introuvable.', 'error');
-                              return;
-                            }
-                            setWorkbench({ supplier: sup, draft: row.rawImportDraft! });
-                          }}
-                          className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Continuer / Finaliser
-                        </button>
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              requestDelete({
-                                title: 'Supprimer ce brouillon fournisseur',
-                                itemName: row.title,
-                                canDelete,
-                                roleName: data.currentEmployee?.roleName,
-                                onConfirm: async () => {
-                                  await apiFetch(`/api/import-drafts/${row.rawImportDraft!.id}`, { method: 'DELETE' });
-                                  onToast('Brouillon fournisseur supprimé.');
-                                  await onRefresh();
-                                },
-                              })
-                            }
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                            title="Supprimer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </>
-                    )}
-
-                    {/* 2. Produit brouillon (fournisseur ou manuel) */}
-                    {row.rawProduct && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={!canWrite || isBusy}
-                          onClick={() => handleActivateProductDraft(row.rawProduct!)}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                          Activer &amp; Publier
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canWrite}
-                          onClick={() => onEditProduct(row.rawProduct!.id)}
-                          className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-medium rounded inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Éditer
-                        </button>
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              requestDelete({
-                                title: 'Supprimer ce produit brouillon',
-                                itemName: `${row.rawProduct!.name} (${row.rawProduct!.sku})`,
-                                canDelete,
-                                roleName: data.currentEmployee?.roleName,
-                                onConfirm: async () => {
-                                  await apiFetch(`/api/products/${row.rawProduct!.id}`, { method: 'DELETE' });
-                                  onToast('Produit brouillon supprimé.');
-                                  await onRefresh();
-                                },
-                              })
-                            }
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                            title="Supprimer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </>
-                    )}
-
-                    {/* 3. Brouillon Scraping site externe */}
-                    {row.rawExternalDraft && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={!canWrite || isBusy}
-                          onClick={() => handlePublishExternalDraft(row.rawExternalDraft!)}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
-                          Finaliser &amp; Publier
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canWrite}
-                          onClick={() => setEditingExtDraft(row.rawExternalDraft!)}
-                          className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-medium rounded inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Modifier
-                        </button>
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              requestDelete({
-                                title: 'Supprimer ce brouillon scrapé',
-                                itemName: row.title,
-                                canDelete,
-                                roleName: data.currentEmployee?.roleName,
-                                onConfirm: async () => {
-                                  await apiFetch(`/api/external-scraper/drafts/${row.rawExternalDraft!.id}`, {
-                                    method: 'DELETE',
-                                  });
-                                  onToast('Brouillon scraping supprimé.');
-                                  await onRefresh();
-                                },
-                              })
-                            }
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                            title="Supprimer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </>
-                    )}
-
-                    {/* 4. Vidéo IA brouillon */}
-                    {row.rawVideo && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={!canWrite || isBusy}
-                          onClick={() => handleFinalizeVideoDraft(row.rawVideo!)}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                          Finaliser vidéo
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenVideoProject(row.rawVideo!.id)}
-                          className="px-2.5 py-1.5 bg-violet-50 border border-violet-200 hover:bg-violet-100 text-violet-800 text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Éditer
-                        </button>
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              requestDelete({
-                                title: 'Supprimer cette vidéo brouillon',
-                                itemName: row.title,
-                                canDelete,
-                                roleName: data.currentEmployee?.roleName,
-                                onConfirm: async () => {
-                                  await apiFetch(`/api/video-studio/projects/${row.rawVideo!.id}`, {
-                                    method: 'DELETE',
-                                  });
-                                  onToast('Vidéo brouillon supprimée.');
-                                  await onRefresh();
-                                },
-                              })
-                            }
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                            title="Supprimer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </>
-                    )}
-
-                    {/* 5. Notice & Manuel brouillon */}
-                    {row.rawManual && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={!canWrite || isBusy}
-                          onClick={() => handleFinalizeManualDraft(row.rawManual!)}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                          Finaliser &amp; Activer
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!canWrite}
-                          onClick={() => setManualModal(row.rawManual!)}
-                          className="px-2.5 py-1.5 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Éditer notice
-                        </button>
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              requestDelete({
-                                title: 'Supprimer cette notice en brouillon',
-                                itemName: row.title,
-                                canDelete,
-                                roleName: data.currentEmployee?.roleName,
-                                onConfirm: async () => {
-                                  await apiFetch(`/api/manuals/${row.rawManual!.id}`, { method: 'DELETE' });
-                                  onToast('Notice supprimée.');
-                                  await onRefresh();
-                                },
-                              })
-                            }
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                            title="Supprimer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                  Tout sélectionner ({sortedDraftRows.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedUids([])}
+                className="text-slate-600 hover:text-slate-900 underline cursor-pointer"
+              >
+                Effacer sélection
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={handleBulkPublishProducts}
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Activer &amp; Publier la sélection</span>
+              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={handleBulkDeleteSelected}
+                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Supprimer la sélection</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
+
+        {/* Tableau style Produits */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-500">
+                <th className="py-2.5 pl-4 pr-2 w-8">
+                  <input
+                    type="checkbox"
+                    aria-label="Sélectionner la page"
+                    checked={paginatedRows.length > 0 && paginatedRows.every((r) => selectedUids.includes(r.uid))}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedUids((prev) => Array.from(new Set([...prev, ...paginatedRows.map((r) => r.uid)])));
+                      } else {
+                        const pageSet = new Set(paginatedRows.map((r) => r.uid));
+                        setSelectedUids((prev) => prev.filter((id) => !pageSet.has(id)));
+                      }
+                    }}
+                    className="cursor-pointer"
+                  />
+                </th>
+                {activeDraftCols.map((col) => (
+                  <SortableTh
+                    key={col.id}
+                    label={col.customLabel || col.def.label}
+                    sortKey={(col.id in { draft_item: 1, source_type: 1, supplier_site: 1, category_brand: 1, pricing_meta: 1, completeness: 1, updated_at: 1 } ? col.id : 'updated_at') as any}
+                    sort={draftSort}
+                    onSort={toggleDraftSort}
+                    align={col.id === 'pricing_meta' ? 'right' : col.id === 'completeness' ? 'center' : 'left'}
+                    className="py-2.5 px-4"
+                  />
+                ))}
+                <th className="py-2.5 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-sm">
+              {paginatedRows.length === 0 ? (
+                <tr>
+                  <td colSpan={activeDraftCols.length + 2} className="py-12 text-center">
+                    <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
+                    <div className="text-sm font-semibold text-slate-700">Aucun brouillon pour ces filtres</div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Ajustez vos critères ou réinitialisez les filtres pour afficher tous vos brouillons.
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                paginatedRows.map((row) => {
+                  const isBusy =
+                    busyKey === `prod-${row.rawProduct?.id}` ||
+                    busyKey === `ext-${row.rawExternalDraft?.id}` ||
+                    busyKey === `video-${row.rawVideo?.id}` ||
+                    busyKey === `manual-${row.rawManual?.id}`;
+
+                  return (
+                    <tr
+                      key={row.uid}
+                      className={`hover:bg-slate-50 transition-colors ${selectedUids.includes(row.uid) ? 'bg-blue-50/40' : ''}`}
+                    >
+                      <td className="py-3 pl-4 pr-2 w-8">
+                        <input
+                          type="checkbox"
+                          aria-label={`Sélectionner ${row.title}`}
+                          checked={selectedUids.includes(row.uid)}
+                          onChange={() =>
+                            setSelectedUids((prev) =>
+                              prev.includes(row.uid) ? prev.filter((x) => x !== row.uid) : [...prev, row.uid]
+                            )
+                          }
+                          className="cursor-pointer"
+                        />
+                      </td>
+
+                      {activeDraftCols.map((col) => {
+                        const det = col.detailLevel === 'detailed';
+                        const act = col.clickAction;
+                        switch (col.id) {
+                          case 'draft_item':
+                            return (
+                              <td key={col.id} className="py-3 px-4">
+                                <div className="flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (act === 'open_draft_modal') openDraftRow(row);
+                                      else if (act === 'copy_value') {
+                                        const val = row.sku || row.title;
+                                        navigator.clipboard?.writeText(val);
+                                        onToast(`Copié : ${val}`);
+                                      }
+                                    }}
+                                    className="shrink-0 cursor-pointer"
+                                  >
+                                    {row.thumb ? (
+                                      <img
+                                        src={row.thumb}
+                                        alt={row.title}
+                                        referrerPolicy="no-referrer"
+                                        className="w-11 h-11 rounded object-cover border border-slate-200 shrink-0 bg-slate-50"
+                                      />
+                                    ) : (
+                                      <div className="w-11 h-11 rounded bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                                        {row.kind === 'ai_video' ? (
+                                          <Film className="w-5 h-5 text-violet-500" />
+                                        ) : row.kind === 'manual_pdf' ? (
+                                          <BookOpen className="w-5 h-5 text-indigo-500" />
+                                        ) : row.kind === 'external_scrape' ? (
+                                          <Globe className="w-5 h-5 text-cyan-600" />
+                                        ) : (
+                                          <Package className="w-5 h-5" />
+                                        )}
+                                      </div>
+                                    )}
+                                  </button>
+                                  <div className="min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (act === 'open_draft_modal') openDraftRow(row);
+                                        else if (act === 'copy_value') {
+                                          const val = row.sku || row.title;
+                                          navigator.clipboard?.writeText(val);
+                                          onToast(`Copié : ${val}`);
+                                        }
+                                      }}
+                                      className={`font-medium text-slate-900 truncate max-w-[260px] text-left block ${
+                                        act !== 'none' ? 'hover:text-blue-700 hover:underline cursor-pointer' : 'cursor-default'
+                                      }`}
+                                    >
+                                      {row.title}
+                                    </button>
+                                    {det && (
+                                      <div className="text-[11px] font-mono text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                                        {row.sku && <span className="font-semibold text-slate-700">{row.sku}</span>}
+                                        {row.ean13 && <span>· {row.ean13}</span>}
+                                        {!row.sku && !row.ean13 && <span className="font-sans truncate max-w-[240px]">{row.subtitle}</span>}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                            );
+
+                          case 'source_type':
+                            return (
+                              <td
+                                key={col.id}
+                                className="py-3 px-4 text-xs"
+                                onClick={() => {
+                                  if (act === 'filter_by_value') setSourceFilter(row.kind);
+                                  else if (act === 'open_draft_modal') openDraftRow(row);
+                                }}
+                              >
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 text-[11px] font-bold rounded border ${row.badgeClass} ${
+                                    act !== 'none' ? 'cursor-pointer hover:opacity-85' : ''
+                                  }`}
+                                >
+                                  {row.badgeLabel}
+                                </span>
+                                {det && row.siteDomain && (
+                                  <div className="text-[11px] text-cyan-700 font-mono mt-0.5">{row.siteDomain}</div>
+                                )}
+                              </td>
+                            );
+
+                          case 'supplier_site':
+                            return (
+                              <td
+                                key={col.id}
+                                className="py-3 px-4 text-xs"
+                                onClick={() => {
+                                  if (act === 'filter_by_value') {
+                                    if (row.supplierId) setSupplierFilter(String(row.supplierId));
+                                    else if (row.siteDomain) setExternalSiteFilter(row.siteDomain);
+                                  } else if (act === 'copy_value' && row.sku) {
+                                    navigator.clipboard?.writeText(row.sku);
+                                    onToast(`SKU copié : ${row.sku}`);
+                                  }
+                                }}
+                              >
+                                <div className={`font-medium text-slate-800 ${act !== 'none' ? 'cursor-pointer hover:text-blue-700' : ''}`}>
+                                  {row.supplierName || '—'}
+                                </div>
+                                {det && row.sku && (
+                                  <div className="text-[11px] font-mono text-slate-500">SKU : {row.sku}</div>
+                                )}
+                              </td>
+                            );
+
+                          case 'category_brand':
+                            return (
+                              <td key={col.id} className="py-3 px-4 text-xs">
+                                {row.linkedProductId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onEditProduct(row.linkedProductId!)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Package className="w-3 h-3 shrink-0" />
+                                    <span className="truncate max-w-[180px]">
+                                      {row.linkedProductName} ({row.linkedProductSku})
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <div>
+                                    <span className="font-medium text-slate-800">
+                                      {row.categoryLabel || (row.kind === 'ai_video' || row.kind === 'manual_pdf' ? 'Non associée' : 'Sans catégorie')}
+                                    </span>
+                                    {det && row.rawExternalDraft?.brandName && (
+                                      <div className="text-[11px] text-slate-500">Marque : {row.rawExternalDraft.brandName}</div>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            );
+
+                          case 'pricing_meta':
+                            return (
+                              <td
+                                key={col.id}
+                                className="py-3 px-4 text-right text-xs whitespace-nowrap"
+                                onClick={() => act === 'open_draft_modal' && openDraftRow(row)}
+                              >
+                                {row.saleTtc !== undefined && row.saleTtc !== null ? (
+                                  <>
+                                    <div className="font-mono text-sm font-semibold text-slate-900">
+                                      {formatEur(row.saleTtc)}
+                                    </div>
+                                    {det && (
+                                      <div className="text-[11px] text-slate-500 font-mono">
+                                        {row.purchaseHt !== undefined && row.purchaseHt !== null ? `Achat ${formatEur(row.purchaseHt)} · ` : ''}
+                                        {row.photosCount} ph. · {row.variantsCount} décl.
+                                      </div>
+                                    )}
+                                  </>
+                                ) : (
+                                  <div className="text-slate-600 text-right">{row.meta}</div>
+                                )}
+                              </td>
+                            );
+
+                          case 'completeness':
+                            return (
+                              <td
+                                key={col.id}
+                                className="py-3 px-4 text-center text-xs"
+                                onClick={() => act === 'open_draft_modal' && openDraftRow(row)}
+                              >
+                                {row.missingFlags.length === 0 ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    Prêt
+                                  </span>
+                                ) : (
+                                  <div className="inline-flex flex-wrap justify-center gap-1">
+                                    {det ? (
+                                      row.missingFlags.map((flag) => (
+                                        <span
+                                          key={flag}
+                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold"
+                                        >
+                                          <AlertTriangle className="w-2.5 h-2.5" />
+                                          {flag}
+                                        </span>
+                                      ))
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
+                                        <AlertTriangle className="w-3 h-3" />
+                                        {row.missingFlags.length} alerte(s)
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            );
+
+                          case 'updated_at':
+                            return (
+                              <td key={col.id} className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                                {row.updatedAt ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <Calendar className="w-3 h-3 text-slate-400" />
+                                    <span>
+                                      {det
+                                        ? new Date(row.updatedAt).toLocaleString('fr-FR', {
+                                            day: '2-digit',
+                                            month: '2-digit',
+                                            year: 'numeric',
+                                            hour: '2-digit',
+                                            minute: '2-digit',
+                                          })
+                                        : new Date(row.updatedAt).toLocaleDateString('fr-FR')}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                            );
+
+                          default:
+                            return <td key={col.id} className="py-3 px-4 text-xs">—</td>;
+                        }
+                      })}
+
+                      {/* Actions directes selon le type de brouillon */}
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {row.rawImportDraft && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!canWrite}
+                                onClick={() => openDraftRow(row)}
+                                className="px-2.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                Finaliser
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    requestDelete({
+                                      title: 'Supprimer ce brouillon fournisseur',
+                                      itemName: row.title,
+                                      canDelete,
+                                      roleName: data.currentEmployee?.roleName,
+                                      onConfirm: async () => {
+                                        await apiFetch(`/api/import-drafts/${row.rawImportDraft!.id}`, { method: 'DELETE' });
+                                        onToast('Brouillon fournisseur supprimé.');
+                                        await onRefresh();
+                                      },
+                                    })
+                                  }
+                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                  title="Supprimer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {row.rawProduct && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!canWrite || isBusy}
+                                onClick={() => handleActivateProductDraft(row.rawProduct!)}
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                                Publier
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canWrite}
+                                onClick={() => onEditProduct(row.rawProduct!.id)}
+                                className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded cursor-pointer"
+                                title="Éditer"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    requestDelete({
+                                      title: 'Supprimer ce produit brouillon',
+                                      itemName: `${row.rawProduct!.name} (${row.rawProduct!.sku})`,
+                                      canDelete,
+                                      roleName: data.currentEmployee?.roleName,
+                                      onConfirm: async () => {
+                                        await apiFetch(`/api/products/${row.rawProduct!.id}`, { method: 'DELETE' });
+                                        onToast('Produit brouillon supprimé.');
+                                        await onRefresh();
+                                      },
+                                    })
+                                  }
+                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                  title="Supprimer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {row.rawExternalDraft && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!canWrite || isBusy}
+                                onClick={() => handlePublishExternalDraft(row.rawExternalDraft!)}
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+                                Publier
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canWrite}
+                                onClick={() => setEditingExtDraft(row.rawExternalDraft!)}
+                                className="p-1.5 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded cursor-pointer"
+                                title="Modifier"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    requestDelete({
+                                      title: 'Supprimer ce brouillon scrapé',
+                                      itemName: row.title,
+                                      canDelete,
+                                      roleName: data.currentEmployee?.roleName,
+                                      onConfirm: async () => {
+                                        await apiFetch(`/api/external-scraper/drafts/${row.rawExternalDraft!.id}`, {
+                                          method: 'DELETE',
+                                        });
+                                        onToast('Brouillon scraping supprimé.');
+                                        await onRefresh();
+                                      },
+                                    })
+                                  }
+                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                  title="Supprimer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {row.rawVideo && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!canWrite || isBusy}
+                                onClick={() => handleFinalizeVideoDraft(row.rawVideo!)}
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                                Finaliser
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onOpenVideoProject(row.rawVideo!.id)}
+                                className="p-1.5 text-violet-700 hover:bg-violet-50 rounded cursor-pointer"
+                                title="Éditer vidéo"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    requestDelete({
+                                      title: 'Supprimer cette vidéo brouillon',
+                                      itemName: row.title,
+                                      canDelete,
+                                      roleName: data.currentEmployee?.roleName,
+                                      onConfirm: async () => {
+                                        await apiFetch(`/api/video-studio/projects/${row.rawVideo!.id}`, {
+                                          method: 'DELETE',
+                                        });
+                                        onToast('Vidéo brouillon supprimée.');
+                                        await onRefresh();
+                                      },
+                                    })
+                                  }
+                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                  title="Supprimer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {row.rawManual && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!canWrite || isBusy}
+                                onClick={() => handleFinalizeManualDraft(row.rawManual!)}
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                                Activer
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canWrite}
+                                onClick={() => setManualModal(row.rawManual!)}
+                                className="p-1.5 text-indigo-700 hover:bg-indigo-50 rounded cursor-pointer"
+                                title="Éditer notice"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    requestDelete({
+                                      title: 'Supprimer cette notice en brouillon',
+                                      itemName: row.title,
+                                      canDelete,
+                                      roleName: data.currentEmployee?.roleName,
+                                      onConfirm: async () => {
+                                        await apiFetch(`/api/manuals/${row.rawManual!.id}`, { method: 'DELETE' });
+                                        onToast('Notice supprimée.');
+                                        await onRefresh();
+                                      },
+                                    })
+                                  }
+                                  className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                  title="Supprimer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <AdminPaginationBar
+          totalItems={sortedDraftRows.length}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          itemLabel="brouillons"
+          pageSizeOptions={[50, 100, 250, 500, 1000]}
+        />
       </div>
+
+      <ListColumnsConfigModal
+        isOpen={showColumnsModal}
+        onClose={() => setShowColumnsModal(false)}
+        initialListKey="drafts"
+        data={data}
+        onRefresh={onRefresh}
+        onToast={onToast}
+      />
 
       {/* Modale d'édition d'un brouillon Scraping site externe */}
       {editingExtDraft && (

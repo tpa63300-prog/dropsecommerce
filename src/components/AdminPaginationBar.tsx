@@ -18,7 +18,7 @@ export const AdminPaginationBar: React.FC<AdminPaginationBarProps> = ({
   onPageChange,
   onPageSizeChange,
   itemLabel = 'éléments',
-  pageSizeOptions = [25, 50, 100, 250],
+  pageSizeOptions = [25, 50, 100, 250, 500, 1000],
 }) => {
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const safePage = Math.min(Math.max(1, page), totalPages);

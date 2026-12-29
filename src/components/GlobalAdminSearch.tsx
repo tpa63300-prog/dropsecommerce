@@ -223,7 +223,7 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
           subtitle: `/${cat.slug} · ${cat.parentId ? 'Sous-catégorie' : 'Catégorie racine'}`,
           icon: <FolderTree className="w-3.5 h-3.5 text-amber-600" />,
           onSelect: () => {
-            onNavigate('categories');
+            onNavigate('catalog:categories');
             setOpen(false);
           },
         });
@@ -317,7 +317,7 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
           icon: <BookOpen className="w-3.5 h-3.5 text-indigo-600" />,
           onSelect: () => {
             if (m.productId) onEditProduct(m.productId);
-            else onNavigate('all_drafts');
+            else onNavigate('catalog:all_drafts');
             setOpen(false);
           },
         });

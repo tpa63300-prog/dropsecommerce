@@ -2160,7 +2160,7 @@ async function backfillUpgrades(): Promise<void> {
             return {
               ...it,
               customTabs: it.customTabs.filter(
-                (t: any) => t && !['categories', 'combinations', 'product_videos'].includes(t.id)
+                (t: any) => t && !['product_videos'].includes(t.id)
               ),
             };
           }
