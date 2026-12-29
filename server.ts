@@ -7,7 +7,7 @@ import zlib from 'zlib';
 import dns from 'dns/promises';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { eq, desc, asc, lt } from 'drizzle-orm';
+import { eq, desc, asc, lt, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
 import {
@@ -1818,6 +1818,135 @@ async function startServer() {
     } catch (error) {
       console.error('[AbandonedCarts] delete error:', error);
       res.status(500).json({ error: 'Erreur lors de la suppression du panier abandonné.' });
+    }
+  });
+
+  api.post('/products/bulk-tax', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const schema = z.object({
+      targetTaxRuleId: z.number().int().positive(),
+      recalcMode: z.enum(['keep_ttc', 'keep_ht']).default('keep_ttc'),
+      filters: z
+        .object({
+          supplierId: z.number().int().positive().nullable().optional(),
+          categoryId: z.number().int().positive().nullable().optional(),
+          subCategoryId: z.number().int().positive().nullable().optional(),
+          brandId: z.number().int().positive().nullable().optional(),
+          currentTaxRuleId: z.union([z.number().int().positive(), z.literal('none'), z.null()]).optional(),
+          status: z.enum(['all', 'active', 'inactive', 'draft', 'published']).default('all'),
+          search: z.string().max(120).optional(),
+        })
+        .default({ status: 'all' }),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Paramètres de mise à jour TVA invalides.' });
+    }
+    const { targetTaxRuleId, recalcMode, filters } = parsed.data;
+    const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+
+    try {
+      const [targetRule] = await db.select().from(taxRules).where(eq(taxRules.id, targetTaxRuleId)).limit(1);
+      if (!targetRule) {
+        return res.status(404).json({ error: 'Règle de TVA cible introuvable.' });
+      }
+      const newRate = Math.max(0, Number(targetRule.rate) || 0);
+      const factor = 1 + newRate / 100;
+
+      const allProds = await db.select().from(products);
+      const query = (filters.search || '').trim().toLowerCase();
+
+      const matched = allProds.filter((p) => {
+        if (filters.supplierId && p.defaultSupplierId !== filters.supplierId) return false;
+        if (filters.categoryId && p.categoryId !== filters.categoryId) return false;
+        if (filters.subCategoryId && p.subCategoryId !== filters.subCategoryId) return false;
+        if (filters.brandId && p.brandId !== filters.brandId) return false;
+        if (filters.currentTaxRuleId === 'none') {
+          if (p.taxRuleId !== null) return false;
+        } else if (typeof filters.currentTaxRuleId === 'number') {
+          if (p.taxRuleId !== filters.currentTaxRuleId) return false;
+        }
+        if (filters.status === 'active' && (!p.isActive || p.isDraft)) return false;
+        if (filters.status === 'inactive' && (p.isActive || p.isDraft)) return false;
+        if (filters.status === 'draft' && !p.isDraft) return false;
+        if (filters.status === 'published' && p.isDraft) return false;
+        if (query) {
+          const hay = `${p.name} ${p.sku} ${p.ean13}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+
+      if (matched.length === 0) {
+        return res.json({ updatedCount: 0, variantUpdatedCount: 0, targetTaxRule: targetRule });
+      }
+
+      const now = new Date();
+      for (const p of matched) {
+        let nextHt = Number(p.salePriceHt) || 0;
+        let nextTtc = Number(p.salePriceTtc) || 0;
+        if (recalcMode === 'keep_ttc') {
+          nextTtc = round2(nextTtc);
+          nextHt = round2(nextTtc / factor);
+        } else {
+          nextHt = round2(nextHt);
+          nextTtc = round2(nextHt * factor);
+        }
+        const costHt =
+          (Number(p.purchasePriceHt) || 0) + (p.includeShippingInPrice ? Number(p.supplierShippingCostHt) || 0 : 0);
+        const marginAmount = round2(nextHt - costHt);
+        const marginPercent = nextHt > 0 ? round2((marginAmount / nextHt) * 100) : 0;
+
+        await db
+          .update(products)
+          .set({
+            taxRuleId: targetRule.id,
+            salePriceHt: nextHt,
+            salePriceTtc: nextTtc,
+            marginAmount,
+            marginPercent,
+            updatedAt: now,
+          })
+          .where(eq(products.id, p.id));
+      }
+
+      const matchedIds = matched.map((p) => p.id);
+      const relatedVariants = await db
+        .select()
+        .from(productVariants)
+        .where(inArray(productVariants.productId, matchedIds));
+
+      for (const v of relatedVariants) {
+        let vHt = Number(v.salePriceHt) || 0;
+        let vTtc = Number(v.salePriceTtc) || 0;
+        if (recalcMode === 'keep_ttc') {
+          vTtc = round2(vTtc);
+          vHt = round2(vTtc / factor);
+        } else {
+          vHt = round2(vHt);
+          vTtc = round2(vHt * factor);
+        }
+        await db
+          .update(productVariants)
+          .set({ salePriceHt: vHt, salePriceTtc: vTtc })
+          .where(eq(productVariants.id, v.id));
+      }
+
+      await logEmployeeAction(
+        req,
+        'bulk_update_tax',
+        'product',
+        `TVA appliquée en lot (${targetRule.name} — ${newRate}%, mode ${recalcMode === 'keep_ttc' ? 'TTC fixe' : 'HT fixe'}) sur ${matched.length} produit(s) et ${relatedVariants.length} déclinaison(s).`
+      );
+
+      res.json({
+        updatedCount: matched.length,
+        variantUpdatedCount: relatedVariants.length,
+        targetTaxRule: targetRule,
+      });
+    } catch (e) {
+      console.error('[bulk-tax] error:', e);
+      res.status(500).json({ error: 'Erreur lors de la mise à jour en lot de la TVA.' });
     }
   });
 

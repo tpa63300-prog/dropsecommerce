@@ -21,6 +21,14 @@ import {
   FolderTree,
 } from 'lucide-react';
 import { NativeSitemapPanel } from './NativeSitemapPanel.tsx';
+import { RichHtmlEditor } from './RichHtmlEditor.tsx';
+import {
+  GOOGLE_META_DESC_MAX,
+  GOOGLE_META_TITLE_MAX,
+  SeoCounterBadge,
+  getSeoInputClasses,
+  stripMetaSpecialChars,
+} from './SeoLengthField.tsx';
 
 interface Props {
   data: BootstrapData;
@@ -924,31 +932,35 @@ export const SeoProView: React.FC<Props> = ({ data, onRefresh, onToast, canWrite
 
             <div className="space-y-3">
               <div>
-                <div className="flex justify-between text-xs mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1">
                   <label className="font-medium text-slate-700">Balise Meta Title</label>
-                  <span className={`font-mono ${editProd.metaTitle.length > 65 ? 'text-red-600' : 'text-emerald-700'}`}>
-                    {editProd.metaTitle.length}/65 car.
-                  </span>
+                  <SeoCounterBadge
+                    length={(editProd.metaTitle || '').length}
+                    max={GOOGLE_META_TITLE_MAX}
+                    label={`max ${GOOGLE_META_TITLE_MAX} car. Google`}
+                  />
                 </div>
                 <input
                   type="text"
                   value={editProd.metaTitle}
                   onChange={(e) => setEditProd({ ...editProd, metaTitle: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  className={getSeoInputClasses((editProd.metaTitle || '').length, GOOGLE_META_TITLE_MAX, 'w-full px-3 py-2 text-sm border rounded-md transition-colors')}
                 />
               </div>
               <div>
-                <div className="flex justify-between text-xs mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1">
                   <label className="font-medium text-slate-700">Meta Description</label>
-                  <span className={`font-mono ${editProd.metaDescription.length > 160 ? 'text-red-600' : 'text-emerald-700'}`}>
-                    {editProd.metaDescription.length}/160 car.
-                  </span>
+                  <SeoCounterBadge
+                    length={stripMetaSpecialChars(editProd.metaDescription || '').trim().length}
+                    max={GOOGLE_META_DESC_MAX}
+                    label={`max ${GOOGLE_META_DESC_MAX} car. Google`}
+                  />
                 </div>
                 <textarea
                   rows={3}
-                  value={editProd.metaDescription}
-                  onChange={(e) => setEditProd({ ...editProd, metaDescription: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  value={stripMetaSpecialChars(editProd.metaDescription || '')}
+                  onChange={(e) => setEditProd({ ...editProd, metaDescription: stripMetaSpecialChars(e.target.value) })}
+                  className={getSeoInputClasses(stripMetaSpecialChars(editProd.metaDescription || '').trim().length, GOOGLE_META_DESC_MAX, 'w-full px-3 py-2 text-sm border rounded-md transition-colors')}
                 />
               </div>
               <div>
@@ -962,11 +974,10 @@ export const SeoProView: React.FC<Props> = ({ data, onRefresh, onToast, canWrite
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Description courte (intro fiche produit)</label>
-                <textarea
-                  rows={2}
+                <RichHtmlEditor
                   value={editProd.shortDescription}
-                  onChange={(e) => setEditProd({ ...editProd, shortDescription: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  onChange={(html) => setEditProd({ ...editProd, shortDescription: html })}
+                  minHeightPx={110}
                 />
               </div>
             </div>

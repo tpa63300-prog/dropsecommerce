@@ -121,6 +121,29 @@ export async function getActiveAiSettings() {
   };
 }
 
+function stripTagsAndSpecialMeta(raw: string): string {
+  return String(raw || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/[^\p{L}\p{N}\s.,!?'"’\-:/()%€+]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function trimToSeoLimit(raw: string, max: number, cleanMeta = false): string {
+  const base = (cleanMeta ? stripTagsAndSpecialMeta(raw) : String(raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).trim();
+  if (base.length <= max) return base;
+  const sliced = base.slice(0, max);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(max * 0.65) ? sliced.slice(0, lastSpace) : sliced;
+  return cut.replace(/[,;:\-–—\s]+$/, '').trim();
+}
+
 export async function generateProductSeo(params: {
   productName: string;
   rawDescription: string;
@@ -144,7 +167,7 @@ Description actuelle / notes : ${params.rawDescription || 'Aucune'}
 Ton éditorial : ${cfg.editorialTone}
 Consignes de marque : ${cfg.brandVoiceGuidelines}
 
-Retourne un tableau JSON d'objets (un par langue demandée) contenant : isoCode, name, shortDescription (160-240 caractères), description (texte riche structuré clair), metaTitle (<= 60 caractères), metaDescription (<= 155 caractères), slug (url-simplifiee), imageMetaTitle (balise title optimisée pour la photo produit).`;
+Retourne un tableau JSON d'objets (un par langue demandée) contenant : isoCode, name (IMPÉRATIF : <= 70 caractères recommandés Google, clair et sans bourrage), shortDescription (160-240 caractères), description (texte riche structuré clair), metaTitle (IMPÉRATIF : <= 60 caractères stricts), metaDescription (IMPÉRATIF : <= 155 caractères stricts, texte brut sans balises HTML ni caractères spéciaux décoratifs), slug (url-simplifiee), imageMetaTitle (balise title optimisée pour la photo produit).`;
 
   const response = await ai.models.generateContent({
     model,
@@ -175,7 +198,14 @@ Retourne un tableau JSON d'objets (un par langue demandée) contenant : isoCode,
 
   await recordAiUsage('product_seo', model, response);
   const text = (response.text ?? '[]').trim();
-  return JSON.parse(text);
+  const parsed = JSON.parse(text);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((item: any) => ({
+    ...item,
+    name: trimToSeoLimit(item?.name || '', 70, false),
+    metaTitle: trimToSeoLimit(item?.metaTitle || '', 60, true),
+    metaDescription: trimToSeoLimit(item?.metaDescription || '', 155, true),
+  }));
 }
 
 export async function suggestCategoryMapping(params: {
@@ -332,7 +362,7 @@ Tâches :
 1. Choisis l'ID de catégorie parente (recommendedCategoryId, 0 si aucune) et l'ID de sous-catégorie (recommendedSubCategoryId, 0 si aucune) les plus pertinents.
 2. Choisis l'ID de marque existante (recommendedBrandId, 0 si aucune) ou propose un nom de marque.
 3. Donne un conseil concis de positionnement tarifaire/marge en français (pricingAdvice).
-4. Génère des fiches SEO optimisées (name, shortDescription, description, metaTitle, metaDescription, slug) pour chaque langue demandée.`;
+4. Génère des fiches SEO optimisées (name <= 70 caractères Google stricts, shortDescription, description, metaTitle <= 60 caractères stricts, metaDescription <= 155 caractères stricts sans caractères spéciaux ni HTML, slug) pour chaque langue demandée.`;
 
   const response = await ai.models.generateContent({
     model,
@@ -372,7 +402,16 @@ Tâches :
   });
 
   await recordAiUsage('supplier_import', model, response);
-  return JSON.parse((response.text ?? '{}').trim());
+  const parsed = JSON.parse((response.text ?? '{}').trim());
+  if (parsed && Array.isArray(parsed.translations)) {
+    parsed.translations = parsed.translations.map((tr: any) => ({
+      ...tr,
+      name: trimToSeoLimit(tr?.name || '', 70, false),
+      metaTitle: trimToSeoLimit(tr?.metaTitle || '', 60, true),
+      metaDescription: trimToSeoLimit(tr?.metaDescription || '', 155, true),
+    }));
+  }
+  return parsed;
 }
 
 export async function generateProductManualFromScratch(params: {
@@ -599,7 +638,12 @@ Règles strictes :
   });
 
   await recordAiUsage(`seo_${params.scope}`, model, response, params.employeeEmail || 'admin');
-  return JSON.parse((response.text ?? '{}').trim());
+  const parsed = JSON.parse((response.text ?? '{}').trim());
+  return {
+    ...parsed,
+    metaTitle: trimToSeoLimit(parsed?.metaTitle || '', 60, true),
+    metaDescription: trimToSeoLimit(parsed?.metaDescription || '', 155, true),
+  };
 }
 
 

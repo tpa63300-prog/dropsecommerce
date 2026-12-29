@@ -1171,13 +1171,13 @@ export function createGrowthModulesAdminRouter(
             .replace(/\{name\}/g, p.name)
             .replace(/\{brand\}/g, bName)
             .replace(/\{shop\}/g, shopName)
-            .slice(0, 62);
+            .slice(0, 60);
           let newMetaDesc = metaDescPattern
             .replace(/\{name\}/g, p.name)
             .replace(/\{brand\}/g, bName)
             .replace(/\{price\}/g, `${p.salePriceTtc.toFixed(2)} €`)
             .replace(/\{shop\}/g, shopName)
-            .slice(0, 158);
+            .slice(0, 155);
           let newSlug = slugifyText(p.name);
           let newShort = p.shortDescription || newMetaDesc;
           let imgAltBase = `${p.name} — ${bName}`;
@@ -1192,7 +1192,8 @@ Marque : ${bName}
 Prix TTC : ${p.salePriceTtc.toFixed(2)} €
 Description : ${(p.description || p.shortDescription || '').slice(0, 500)}
 Mots-clés boutique : ${String(seoCfg.targetKeywords || '')}
-Ton : ${String(seoCfg.aiTone || 'Expert e-commerce persuasif')}`,
+Ton : ${String(seoCfg.aiTone || 'Expert e-commerce persuasif')}
+Contraintes strictes Google SEO : metaTitle <= 60 caractères, metaDescription <= 155 caractères (texte brut sans balises HTML ni symboles décoratifs).`,
                 config: {
                   thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
                   responseMimeType: 'application/json',
@@ -1211,8 +1212,8 @@ Ton : ${String(seoCfg.aiTone || 'Expert e-commerce persuasif')}`,
               });
               await recordAiUsage('product_seo', 'gemini-4-hydrogen', resp, empEmail);
               const j = JSON.parse((resp.text || '{}').trim());
-              if (j.metaTitle) newMetaTitle = String(j.metaTitle).slice(0, 65);
-              if (j.metaDescription) newMetaDesc = String(j.metaDescription).slice(0, 160);
+              if (j.metaTitle) newMetaTitle = String(j.metaTitle).trim().slice(0, 60);
+              if (j.metaDescription) newMetaDesc = String(j.metaDescription).trim().slice(0, 155);
               if (j.slug) newSlug = slugifyText(String(j.slug));
               if (j.shortDescription) newShort = String(j.shortDescription).slice(0, 320);
               if (j.imageAlt) imgAltBase = String(j.imageAlt).slice(0, 140);
@@ -1289,8 +1290,8 @@ Ton : ${String(seoCfg.aiTone || 'Expert e-commerce persuasif')}`,
             String(cat.slug || '')
           );
 
-          let newMetaTitle = `${cat.name}${parent ? ` — ${parent.name}` : ''} | ${shopName}`.slice(0, 62);
-          let newMetaDesc = `Découvrez notre sélection ${cat.name}${parent ? ` (${parent.name})` : ''} sur ${shopName}. Livraison rapide, meilleurs prix et garantie incluse.`.slice(0, 158);
+          let newMetaTitle = `${cat.name}${parent ? ` — ${parent.name}` : ''} | ${shopName}`.slice(0, 60);
+          let newMetaDesc = `Découvrez notre sélection ${cat.name}${parent ? ` (${parent.name})` : ''} sur ${shopName}. Livraison rapide, meilleurs prix et garantie incluse.`.slice(0, 155);
           let newSlug = slugifyText(cat.slug || cat.name) || cat.slug;
           let newDesc =
             cat.description && cat.description.trim().length >= 80
@@ -1327,8 +1328,8 @@ Consignes : metaTitle <= 60 caractères, metaDescription entre 125 et 155 caract
               });
               await recordAiUsage('product_seo', 'gemini-4-hydrogen', resp, empEmail);
               const j = JSON.parse((resp.text || '{}').trim());
-              if (j.metaTitle) newMetaTitle = String(j.metaTitle).slice(0, 65);
-              if (j.metaDescription) newMetaDesc = String(j.metaDescription).slice(0, 160);
+              if (j.metaTitle) newMetaTitle = String(j.metaTitle).trim().slice(0, 60);
+              if (j.metaDescription) newMetaDesc = String(j.metaDescription).trim().slice(0, 155);
               if (j.slug) {
                 const candidate = slugifyText(String(j.slug));
                 if (candidate && !allCats.some((other) => other.id !== cat.id && other.slug === candidate)) {
@@ -1381,7 +1382,7 @@ Consignes : metaTitle <= 60 caractères, metaDescription entre 125 et 155 caract
         for (const pg of rows) {
           const before = computeCmsSeoScore(pg).score;
           const rawCmsText = (pg.contentText || pg.contentHtml || '').replace(/<[^>]+>/g, ' ').trim();
-          let mt = `${pg.title} | ${shopName}`.slice(0, 62);
+          let mt = `${pg.title} | ${shopName}`.slice(0, 60);
           let md = (rawCmsText || pg.title).slice(0, 155);
           let sl = slugifyText(pg.slug || pg.title);
 
@@ -1409,8 +1410,8 @@ Contenu : ${rawCmsText.slice(0, 700)}`,
               });
               await recordAiUsage('product_seo', 'gemini-4-hydrogen', resp, empEmail);
               const j = JSON.parse((resp.text || '{}').trim());
-              if (j.metaTitle) mt = String(j.metaTitle).slice(0, 65);
-              if (j.metaDescription) md = String(j.metaDescription).slice(0, 160);
+              if (j.metaTitle) mt = String(j.metaTitle).trim().slice(0, 60);
+              if (j.metaDescription) md = String(j.metaDescription).trim().slice(0, 155);
               if (j.slug) sl = slugifyText(String(j.slug));
             } catch (aiErr) {
               console.error('[SEO AI CMS fallback]', aiErr);

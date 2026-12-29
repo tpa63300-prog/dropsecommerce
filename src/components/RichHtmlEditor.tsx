@@ -24,7 +24,14 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import { ensureHtmlParagraphs, sanitizeHref, sanitizeRichHtml, stripHtmlToText } from '../lib/htmlSanitizer.ts';
+import {
+  ensureHtmlParagraphs,
+  sanitizeFontFamily,
+  sanitizeFontSize,
+  sanitizeHref,
+  sanitizeRichHtml,
+  stripHtmlToText,
+} from '../lib/htmlSanitizer.ts';
 
 interface RichHtmlEditorProps {
   value: string;
@@ -33,6 +40,36 @@ interface RichHtmlEditorProps {
   minHeightPx?: number;
   disabled?: boolean;
 }
+
+const FONT_FAMILY_OPTIONS = [
+  { label: 'Police', value: '' },
+  { label: 'Arial', value: 'Arial' },
+  { label: 'Inter', value: 'Inter' },
+  { label: 'Verdana', value: 'Verdana' },
+  { label: 'Georgia', value: 'Georgia' },
+  { label: 'Times New Roman', value: 'Times New Roman' },
+  { label: 'Trebuchet MS', value: 'Trebuchet MS' },
+  { label: 'Tahoma', value: 'Tahoma' },
+  { label: 'Roboto', value: 'Roboto' },
+  { label: 'Montserrat', value: 'Montserrat' },
+  { label: 'Playfair Display', value: 'Playfair Display' },
+  { label: 'Courier New', value: 'Courier New' },
+];
+
+const FONT_SIZE_OPTIONS = [
+  { label: 'Taille', value: '' },
+  { label: '10 px', value: '10px' },
+  { label: '12 px', value: '12px' },
+  { label: '13 px', value: '13px' },
+  { label: '14 px', value: '14px' },
+  { label: '16 px', value: '16px' },
+  { label: '18 px', value: '18px' },
+  { label: '20 px', value: '20px' },
+  { label: '24 px', value: '24px' },
+  { label: '28 px', value: '28px' },
+  { label: '32 px', value: '32px' },
+  { label: '36 px', value: '36px' },
+];
 
 export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
   value,
@@ -45,6 +82,8 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
   const lastEmittedRef = useRef<string>('');
   const [sourceMode, setSourceMode] = useState(false);
   const [linkPopover, setLinkPopover] = useState<{ open: boolean; url: string }>({ open: false, url: '' });
+  const [selectedFontFamily, setSelectedFontFamily] = useState('');
+  const [selectedFontSize, setSelectedFontSize] = useState('');
   const savedRangeRef = useRef<Range | null>(null);
 
   // Synchronise la valeur externe (changement de produit ou de langue FR/EN/ES...) sans casser le curseur
@@ -67,6 +106,23 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
     onChange(cleaned);
   };
 
+  const captureSelection = () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editorRef.current?.contains(sel.anchorNode)) {
+      savedRangeRef.current = sel.getRangeAt(0).cloneRange();
+    }
+  };
+
+  const restoreSelection = () => {
+    const sel = window.getSelection();
+    if (sel && savedRangeRef.current) {
+      sel.removeAllRanges();
+      sel.addRange(savedRangeRef.current);
+      return sel;
+    }
+    return sel;
+  };
+
   const exec = (command: string, commandVal?: string) => {
     if (disabled || sourceMode) return;
     editorRef.current?.focus();
@@ -78,12 +134,64 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
     emitCleanedHtml();
   };
 
+  const applyInlineSpanStyle = (cssProp: 'fontFamily' | 'fontSize', safeValue: string) => {
+    if (disabled || sourceMode || !safeValue) return;
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    const sel = restoreSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!el.contains(range.commonAncestorContainer)) return;
+
+    if (!range.collapsed) {
+      const span = document.createElement('span');
+      if (cssProp === 'fontFamily') span.style.fontFamily = safeValue;
+      else span.style.fontSize = safeValue;
+      try {
+        range.surroundContents(span);
+      } catch {
+        const frag = range.extractContents();
+        span.appendChild(frag);
+        range.insertNode(span);
+      }
+      const nextRange = document.createRange();
+      nextRange.selectNodeContents(span);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      savedRangeRef.current = nextRange.cloneRange();
+      emitCleanedHtml();
+      return;
+    }
+
+    // Aucun texte sélectionné : utiliser execCommand en secours pour les caractères suivants
+    try {
+      if (cssProp === 'fontFamily') {
+        document.execCommand('fontName', false, safeValue.split(',')[0].replace(/"/g, ''));
+      } else {
+        document.execCommand('fontSize', false, '3');
+      }
+      emitCleanedHtml();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleFontFamilyChange = (family: string) => {
+    setSelectedFontFamily(family);
+    const safe = sanitizeFontFamily(family);
+    if (safe) applyInlineSpanStyle('fontFamily', safe);
+  };
+
+  const handleFontSizeChange = (size: string) => {
+    setSelectedFontSize(size);
+    const safe = sanitizeFontSize(size);
+    if (safe) applyInlineSpanStyle('fontSize', safe);
+  };
+
   const openLinkDialog = () => {
     if (disabled || sourceMode) return;
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0) {
-      savedRangeRef.current = sel.getRangeAt(0).cloneRange();
-    }
+    captureSelection();
     setLinkPopover({ open: true, url: 'https://' });
   };
 
@@ -94,11 +202,7 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
       return;
     }
     editorRef.current?.focus();
-    const sel = window.getSelection();
-    if (sel && savedRangeRef.current) {
-      sel.removeAllRanges();
-      sel.addRange(savedRangeRef.current);
-    }
+    restoreSelection();
     try {
       document.execCommand('createLink', false, safe);
     } catch {
@@ -143,7 +247,7 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
 
   return (
     <div className="border border-slate-300 rounded-md overflow-hidden bg-white focus-within:ring-2 focus-within:ring-blue-600/20 focus-within:border-blue-600">
-      {/* Barre d'outils WYSIWYG style PrestaShop */}
+      {/* Barre d'outils WYSIWYG enrichie avec sélecteurs de police et taille */}
       <div className="px-2 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-0.5">
         <button type="button" onClick={() => exec('undo')} disabled={disabled || sourceMode} title="Annuler" className={btnCls}>
           <Undo2 className="w-3.5 h-3.5" />
@@ -151,6 +255,40 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
         <button type="button" onClick={() => exec('redo')} disabled={disabled || sourceMode} title="Rétablir" className={btnCls}>
           <Redo2 className="w-3.5 h-3.5" />
         </button>
+
+        <span className="w-px h-4 bg-slate-300 mx-1" aria-hidden="true" />
+
+        <select
+          aria-label="Style de police"
+          title="Style de police"
+          value={selectedFontFamily}
+          disabled={disabled || sourceMode}
+          onMouseDown={captureSelection}
+          onChange={(e) => handleFontFamilyChange(e.target.value)}
+          className="px-1.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:border-slate-400 focus:outline-none focus:border-blue-600 disabled:opacity-40 cursor-pointer max-w-[130px]"
+        >
+          {FONT_FAMILY_OPTIONS.map((opt) => (
+            <option key={opt.label} value={opt.value} style={opt.value ? { fontFamily: opt.value } : undefined}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Taille de police"
+          title="Taille de police"
+          value={selectedFontSize}
+          disabled={disabled || sourceMode}
+          onMouseDown={captureSelection}
+          onChange={(e) => handleFontSizeChange(e.target.value)}
+          className="px-1.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:border-slate-400 focus:outline-none focus:border-blue-600 disabled:opacity-40 cursor-pointer w-[76px]"
+        >
+          {FONT_SIZE_OPTIONS.map((opt) => (
+            <option key={opt.label} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
 
         <span className="w-px h-4 bg-slate-300 mx-1" aria-hidden="true" />
 
@@ -295,6 +433,8 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
             suppressContentEditableWarning
             onInput={emitCleanedHtml}
             onBlur={emitCleanedHtml}
+            onMouseUp={captureSelection}
+            onKeyUp={captureSelection}
             onPaste={handlePaste}
             style={{ minHeight: `${minHeightPx}px` }}
             className="w-full px-3.5 py-3 text-sm text-slate-800 focus:outline-none leading-relaxed [&_h2]:text-lg [&_h2]:font-bold [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:mt-2.5 [&_h3]:mb-1 [&_p]:mb-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-2 [&_blockquote]:border-l-2 [&_blockquote]:border-slate-300 [&_blockquote]:pl-3 [&_blockquote]:italic [&_blockquote]:text-slate-600 [&_a]:text-blue-700 [&_a]:underline [&_hr]:my-3 [&_hr]:border-slate-200"
@@ -307,7 +447,7 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
         <span>
           {sourceMode
             ? 'Mode code source HTML (les balises dangereuses sont automatiquement filtrées à l’enregistrement)'
-            : 'Éditeur visuel enrichi — le code HTML est généré automatiquement en arrière-plan'}
+            : 'Éditeur visuel enrichi — police, taille et mise en forme HTML gérées automatiquement'}
         </span>
         <span className="font-mono tabular-nums">
           {wordCount} mot{wordCount > 1 ? 's' : ''} · {plainChars} car.
@@ -316,6 +456,19 @@ export const RichHtmlEditor: React.FC<RichHtmlEditorProps> = ({
     </div>
   );
 };
+
+function extractSafeReactStyle(el: HTMLElement): React.CSSProperties | undefined {
+  const st: React.CSSProperties = {};
+  const align = el.style?.textAlign;
+  if (align === 'left' || align === 'center' || align === 'right' || align === 'justify') {
+    st.textAlign = align;
+  }
+  const fam = sanitizeFontFamily(el.style?.fontFamily || '');
+  if (fam) st.fontFamily = fam;
+  const sz = sanitizeFontSize(el.style?.fontSize || '');
+  if (sz) st.fontSize = sz;
+  return Object.keys(st).length > 0 ? st : undefined;
+}
 
 function renderDomNodeToReact(node: ChildNode, key: string): React.ReactNode {
   if (node.nodeType === Node.TEXT_NODE) {
@@ -326,53 +479,54 @@ function renderDomNodeToReact(node: ChildNode, key: string): React.ReactNode {
   }
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
+  const safeStyle = extractSafeReactStyle(el);
   const children = Array.from(el.childNodes).map((child, idx) => renderDomNodeToReact(child, `${key}-${idx}`));
 
   switch (tag) {
     case 'h1':
     case 'h2':
-      return <h3 key={key} className="text-base font-bold mt-3 mb-1.5">{children}</h3>;
+      return <h3 key={key} style={safeStyle} className="text-base font-bold mt-3 mb-1.5">{children}</h3>;
     case 'h3':
     case 'h4':
-      return <h4 key={key} className="text-sm font-bold mt-2.5 mb-1">{children}</h4>;
+      return <h4 key={key} style={safeStyle} className="text-sm font-bold mt-2.5 mb-1">{children}</h4>;
     case 'p':
     case 'div':
-      return <p key={key} className="mb-2 leading-relaxed">{children}</p>;
+      return <p key={key} style={safeStyle} className="mb-2 leading-relaxed">{children}</p>;
     case 'br':
       return <br key={key} />;
     case 'hr':
       return <hr key={key} className="my-3 border-current opacity-20" />;
     case 'strong':
     case 'b':
-      return <strong key={key} className="font-semibold">{children}</strong>;
+      return <strong key={key} style={safeStyle} className="font-semibold">{children}</strong>;
     case 'em':
     case 'i':
-      return <em key={key} className="italic">{children}</em>;
+      return <em key={key} style={safeStyle} className="italic">{children}</em>;
     case 'u':
-      return <u key={key} className="underline">{children}</u>;
+      return <u key={key} style={safeStyle} className="underline">{children}</u>;
     case 's':
     case 'strike':
     case 'del':
-      return <s key={key} className="line-through">{children}</s>;
+      return <s key={key} style={safeStyle} className="line-through">{children}</s>;
     case 'ul':
-      return <ul key={key} className="list-disc pl-5 mb-2 space-y-1">{children}</ul>;
+      return <ul key={key} style={safeStyle} className="list-disc pl-5 mb-2 space-y-1">{children}</ul>;
     case 'ol':
-      return <ol key={key} className="list-decimal pl-5 mb-2 space-y-1">{children}</ol>;
+      return <ol key={key} style={safeStyle} className="list-decimal pl-5 mb-2 space-y-1">{children}</ol>;
     case 'li':
-      return <li key={key}>{children}</li>;
+      return <li key={key} style={safeStyle}>{children}</li>;
     case 'blockquote':
-      return <blockquote key={key} className="border-l-2 border-current/30 pl-3 italic opacity-90 my-2">{children}</blockquote>;
+      return <blockquote key={key} style={safeStyle} className="border-l-2 border-current/30 pl-3 italic opacity-90 my-2">{children}</blockquote>;
     case 'a': {
       const safeUrl = sanitizeHref(el.getAttribute('href') || '');
-      if (!safeUrl) return <span key={key}>{children}</span>;
+      if (!safeUrl) return <span key={key} style={safeStyle}>{children}</span>;
       return (
-        <a key={key} href={safeUrl} target="_blank" rel="noopener noreferrer" className="underline font-medium">
+        <a key={key} href={safeUrl} target="_blank" rel="noopener noreferrer" style={safeStyle} className="underline font-medium">
           {children}
         </a>
       );
     }
     default:
-      return <span key={key}>{children}</span>;
+      return <span key={key} style={safeStyle}>{children}</span>;
   }
 }
 
@@ -398,4 +552,3 @@ export const SafeRichHtmlDisplay: React.FC<{
     </div>
   );
 };
-

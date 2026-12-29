@@ -32,6 +32,7 @@ import { Ean13SettingsTab } from './Ean13SettingsTab.tsx';
 import { MpnSettingsTab } from './MpnSettingsTab.tsx';
 import { ShippingRulesTab } from './ShippingRulesTab.tsx';
 import { RioAndEuVatPanel } from './RioAndEuVatPanel.tsx';
+import { BulkTaxUpdateSection } from './BulkTaxUpdateSection.tsx';
 import { AttachedSubTabsHost } from './AttachedSubTabsHost.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { RichHtmlEditor } from './RichHtmlEditor.tsx';
@@ -2925,6 +2926,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </tbody>
             </table>
           </div>
+
+          <BulkTaxUpdateSection data={data} onRefresh={onRefresh} onToast={onToast} canWrite={canWrite} />
         </div>
       )}
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { SafeRichHtmlDisplay } from '../RichHtmlEditor.tsx';
 import { ArrowLeft, CheckCircle2, Scale, ShoppingCart, Star, Trash2, X } from 'lucide-react';
 
 export interface ComparableProduct {
@@ -337,7 +338,11 @@ export const StorefrontComparatorPage: React.FC<PageProps> = ({
                     <td className="p-3.5 font-bold text-slate-700 bg-slate-50">Résumé</td>
                     {products.map((p) => (
                       <td key={p.id} className="p-3.5 border-l border-slate-200 text-slate-600 leading-relaxed">
-                        {p.shortDescription || '—'}
+                        {p.shortDescription ? (
+                          <SafeRichHtmlDisplay html={p.shortDescription} className="[&_p]:mb-1 [&_p:last-child]:mb-0" />
+                        ) : (
+                          '—'
+                        )}
                       </td>
                     ))}
                   </tr>

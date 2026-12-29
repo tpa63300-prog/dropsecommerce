@@ -660,8 +660,8 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
         await db
           .update(cmsPages)
           .set({
-            metaTitle: String(seo.metaTitle || '').slice(0, 160),
-            metaDescription: String(seo.metaDescription || '').slice(0, 320),
+            metaTitle: String(seo.metaTitle || '').slice(0, 60),
+            metaDescription: String(seo.metaDescription || '').slice(0, 155),
             updatedAt: new Date(),
           })
           .where(eq(cmsPages.id, cmsId));
@@ -679,8 +679,8 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
       if (scope === 'home') {
         sfCfg.homeSeo = {
           ...(sfCfg.homeSeo || {}),
-          metaTitle: String(seo.metaTitle || '').slice(0, 160),
-          metaDescription: String(seo.metaDescription || '').slice(0, 320),
+          metaTitle: String(seo.metaTitle || '').slice(0, 60),
+          metaDescription: String(seo.metaDescription || '').slice(0, 155),
         };
         await db
           .update(companySettings)
@@ -700,8 +700,8 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
           slug: slugClean || `selection-${Date.now()}`,
           title: String(seo.h1Title || seo.metaTitle || 'Sélection SEO').slice(0, 140),
           h1Title: String(seo.h1Title || '').slice(0, 160),
-          metaTitle: String(seo.metaTitle || '').slice(0, 160),
-          metaDescription: String(seo.metaDescription || '').slice(0, 320),
+          metaTitle: String(seo.metaTitle || '').slice(0, 60),
+          metaDescription: String(seo.metaDescription || '').slice(0, 155),
           introText: String(seo.introText || '').slice(0, 2000),
           categoryId: req.body?.categoryId ? Number(req.body.categoryId) : idx >= 0 ? existingPages[idx].categoryId : null,
           brandId: req.body?.brandId ? Number(req.body.brandId) : idx >= 0 ? existingPages[idx].brandId : null,
@@ -725,8 +725,8 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
         const mfCfg = { ...(sfCfg.menusFiltersConfig || {}) };
         mfCfg.comparatorSeo = {
           h1Title: String(seo.h1Title || 'Comparateur produits').slice(0, 160),
-          metaTitle: String(seo.metaTitle || '').slice(0, 160),
-          metaDescription: String(seo.metaDescription || '').slice(0, 320),
+          metaTitle: String(seo.metaTitle || '').slice(0, 60),
+          metaDescription: String(seo.metaDescription || '').slice(0, 155),
           introText: String(seo.introText || '').slice(0, 2000),
           seoKeywords: Array.isArray(seo.seoKeywords) ? seo.seoKeywords : [],
           faqItems: Array.isArray(seo.faqItems) ? seo.faqItems : [],

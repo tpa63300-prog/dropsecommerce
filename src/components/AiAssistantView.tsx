@@ -6,6 +6,13 @@ import { getAttachedTabModules } from '../lib/modulePlacement.ts';
 import { AttachedSubTabsHost } from './AttachedSubTabsHost.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { SeoProView } from './SeoProView.tsx';
+import { SafeRichHtmlDisplay } from './RichHtmlEditor.tsx';
+import {
+  GOOGLE_META_DESC_MAX,
+  GOOGLE_META_TITLE_MAX,
+  GOOGLE_PRODUCT_TITLE_MAX,
+  SeoCounterBadge,
+} from './SeoLengthField.tsx';
 import {
   Sparkles,
   Send,
@@ -908,12 +915,30 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
                       {seoResults.map((r, i) => (
                         <div key={i} className="border border-slate-200 rounded-lg p-4 space-y-2 text-xs">
                           <div className="font-bold text-blue-700 uppercase">Langue : {r.isoCode}</div>
-                          <div><span className="text-slate-400">Nom :</span> <strong className="text-slate-900">{r.name}</strong></div>
-                          <div><span className="text-slate-400">Meta Title :</span> {r.metaTitle}</div>
-                          <div><span className="text-slate-400">Meta Description :</span> {r.metaDescription}</div>
+                          <div className={`p-2 rounded border ${(r.name || '').length > GOOGLE_PRODUCT_TITLE_MAX ? 'bg-red-100 border-red-400 text-red-950' : 'border-transparent'}`}>
+                            <div className="flex flex-wrap items-center justify-between gap-1 mb-0.5">
+                              <span className="text-slate-500">Nom :</span>
+                              <SeoCounterBadge length={(r.name || '').length} max={GOOGLE_PRODUCT_TITLE_MAX} label={`max ${GOOGLE_PRODUCT_TITLE_MAX} car. Google`} />
+                            </div>
+                            <strong className="text-slate-900">{r.name}</strong>
+                          </div>
+                          <div className={`p-2 rounded border ${(r.metaTitle || '').length > GOOGLE_META_TITLE_MAX ? 'bg-red-100 border-red-400 text-red-950' : 'border-transparent'}`}>
+                            <div className="flex flex-wrap items-center justify-between gap-1 mb-0.5">
+                              <span className="text-slate-500">Meta Title :</span>
+                              <SeoCounterBadge length={(r.metaTitle || '').length} max={GOOGLE_META_TITLE_MAX} label={`max ${GOOGLE_META_TITLE_MAX} car. Google`} />
+                            </div>
+                            <span>{r.metaTitle}</span>
+                          </div>
+                          <div className={`p-2 rounded border ${(r.metaDescription || '').length > GOOGLE_META_DESC_MAX ? 'bg-red-100 border-red-400 text-red-950' : 'border-transparent'}`}>
+                            <div className="flex flex-wrap items-center justify-between gap-1 mb-0.5">
+                              <span className="text-slate-500">Meta Description :</span>
+                              <SeoCounterBadge length={(r.metaDescription || '').length} max={GOOGLE_META_DESC_MAX} label={`max ${GOOGLE_META_DESC_MAX} car. Google`} />
+                            </div>
+                            <span>{r.metaDescription}</span>
+                          </div>
                           <div><span className="text-slate-400">Meta Title Photo :</span> {r.imageMetaTitle}</div>
                           <div><span className="text-slate-400">Slug :</span> <span className="font-mono">{r.slug}</span></div>
-                          <p className="text-slate-600 pt-1">{r.shortDescription}</p>
+                          <SafeRichHtmlDisplay html={r.shortDescription || ''} className="text-slate-600 pt-1 [&_p]:mb-1" />
                         </div>
                       ))}
                     </div>
@@ -1073,12 +1098,18 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
                           <span className="text-[11px] font-semibold text-slate-500 uppercase">Slug URL indexable</span>
                           <div className="font-mono text-indigo-800 mt-0.5">{scopedSeoResult.slug}</div>
                         </div>
-                        <div>
-                          <span className="text-[11px] font-semibold text-slate-500 uppercase">Meta Title ({scopedSeoResult.metaTitle.length} car.)</span>
+                        <div className={`p-2 rounded border ${scopedSeoResult.metaTitle.length > GOOGLE_META_TITLE_MAX ? 'bg-red-100 border-red-400 text-red-950' : 'border-transparent'}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <span className="text-[11px] font-semibold text-slate-500 uppercase">Meta Title</span>
+                            <SeoCounterBadge length={scopedSeoResult.metaTitle.length} max={GOOGLE_META_TITLE_MAX} label={`max ${GOOGLE_META_TITLE_MAX} car. Google`} />
+                          </div>
                           <div className="text-slate-900 mt-0.5">{scopedSeoResult.metaTitle}</div>
                         </div>
-                        <div>
-                          <span className="text-[11px] font-semibold text-slate-500 uppercase">Meta Description ({scopedSeoResult.metaDescription.length} car.)</span>
+                        <div className={`p-2 rounded border ${scopedSeoResult.metaDescription.length > GOOGLE_META_DESC_MAX ? 'bg-red-100 border-red-400 text-red-950' : 'border-transparent'}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <span className="text-[11px] font-semibold text-slate-500 uppercase">Meta Description</span>
+                            <SeoCounterBadge length={scopedSeoResult.metaDescription.length} max={GOOGLE_META_DESC_MAX} label={`max ${GOOGLE_META_DESC_MAX} car. Google`} />
+                          </div>
                           <div className="text-slate-700 mt-0.5">{scopedSeoResult.metaDescription}</div>
                         </div>
                       </div>

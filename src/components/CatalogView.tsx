@@ -4752,7 +4752,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                             : 'bg-slate-50 text-slate-600 border-slate-200'
                         }`}
                       >
-                        {titleLen} / {recommendedGoogleMax} car. Google (max {recommendedPrestaMax} PrestaShop)
+                        {titleLen} / max {recommendedGoogleMax} car. Google (et {recommendedPrestaMax} Prestashop)
                         {isOverLimit ? ' · Dépassé' : ''}
                       </span>
                     </div>
@@ -4768,7 +4768,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     />
                     {isOverLimit && (
                       <p className="mt-1 text-[11px] font-semibold text-red-700">
-                        Attention : le titre dépasse {recommendedGoogleMax} caractères recommandés par Google (+{titleLen - recommendedGoogleMax} car.). La saisie reste autorisée.
+                        Attention : le titre dépasse max {recommendedGoogleMax} car. Google (et {recommendedPrestaMax} Prestashop) (+{titleLen - recommendedGoogleMax} car.). La saisie reste autorisée.
                       </p>
                     )}
                   </div>
@@ -4802,15 +4802,41 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
               <div className="pt-3 border-t border-slate-200 space-y-3">
                 <h4 className="text-xs font-semibold text-slate-800">Référencement naturel SEO — {selectedLang.toUpperCase()}</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs text-slate-600 mb-1">Balise Meta Title (max 60 car.)</label>
-                    <input
-                      type="text"
-                      value={currentLangContent.metaTitle}
-                      onChange={(e) => updateLangField('metaTitle', e.target.value)}
-                      className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-                    />
-                  </div>
+                  {(() => {
+                    const metaTitleLen = (currentLangContent.metaTitle || '').length;
+                    const metaTitleOver = metaTitleLen > 60;
+                    return (
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="block text-xs text-slate-600">Balise Meta Title</label>
+                          <span
+                            className={`text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                              metaTitleOver
+                                ? 'bg-red-100 text-red-800 border-red-300'
+                                : 'bg-slate-50 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {metaTitleLen} / max 60 car. Google{metaTitleOver ? ' · Dépassé' : ''}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          value={currentLangContent.metaTitle}
+                          onChange={(e) => updateLangField('metaTitle', e.target.value)}
+                          className={`w-full px-3 py-1.5 text-sm border rounded-md transition-colors ${
+                            metaTitleOver
+                              ? 'bg-red-100 border-red-500 text-red-950 font-medium focus:border-red-600 focus:ring-red-500'
+                              : 'bg-white border-slate-300'
+                          }`}
+                        />
+                        {metaTitleOver && (
+                          <p className="mt-1 text-[11px] font-semibold text-red-700">
+                            Dépassement de la limite conseillée par Google (+{metaTitleLen - 60} car.).
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div>
                     <label className="block text-xs text-slate-600 mb-1">URL simplifiée (Slug)</label>
                     <input
@@ -4824,26 +4850,36 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                 {(() => {
                   const cleanedMeta = stripMetaSpecialChars(currentLangContent.metaDescription || '');
                   const metaLen = cleanedMeta.trim().length;
+                  const metaOver = metaLen > 155;
                   return (
                     <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="block text-xs text-slate-600">Balise Meta Description (max 155 car.)</label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-xs text-slate-600">Balise Meta Description</label>
                         <span
-                          className={`text-[11px] font-mono font-semibold ${
-                            metaLen > 155 ? 'text-red-700' : 'text-slate-500'
+                          className={`text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                            metaOver
+                              ? 'bg-red-100 text-red-800 border-red-300'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
                           }`}
                         >
-                          {metaLen} / 155 car.
+                          {metaLen} / max 155 car. Google{metaOver ? ' · Dépassé' : ''}
                         </span>
                       </div>
                       <textarea
                         rows={2}
                         value={cleanedMeta}
                         onChange={(e) => updateLangField('metaDescription', stripMetaSpecialChars(e.target.value))}
-                        className={`w-full px-3 py-1.5 text-sm border rounded-md ${
-                          metaLen > 155 ? 'bg-red-50 border-red-400 text-red-950' : 'border-slate-300'
+                        className={`w-full px-3 py-1.5 text-sm border rounded-md transition-colors ${
+                          metaOver
+                            ? 'bg-red-100 border-red-500 text-red-950 font-medium focus:border-red-600 focus:ring-red-500'
+                            : 'bg-white border-slate-300'
                         }`}
                       />
+                      {metaOver && (
+                        <p className="mt-1 text-[11px] font-semibold text-red-700">
+                          Dépassement de la limite conseillée par Google (+{metaLen - 155} car.).
+                        </p>
+                      )}
                     </div>
                   );
                 })()}

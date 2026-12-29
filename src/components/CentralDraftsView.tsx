@@ -1,4 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { RichHtmlEditor } from './RichHtmlEditor.tsx';
+import {
+  GOOGLE_PRODUCT_TITLE_MAX,
+  PRESTASHOP_PRODUCT_TITLE_MAX,
+  SeoCounterBadge,
+  getSeoInputClasses,
+} from './SeoLengthField.tsx';
 import {
   FileEdit,
   Search,
@@ -1057,12 +1064,19 @@ export const CentralDraftsView: React.FC<Props> = ({
             <div className="p-5 max-h-[70vh] overflow-y-auto space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Nom du produit</label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="block font-semibold text-slate-700">Nom du produit</label>
+                    <SeoCounterBadge
+                      length={(editingExtDraft.name || '').length}
+                      max={GOOGLE_PRODUCT_TITLE_MAX}
+                      label={`max ${GOOGLE_PRODUCT_TITLE_MAX} car. Google (et ${PRESTASHOP_PRODUCT_TITLE_MAX} Prestashop)`}
+                    />
+                  </div>
                   <input
                     type="text"
                     value={editingExtDraft.name}
                     onChange={(e) => setEditingExtDraft({ ...editingExtDraft, name: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded"
+                    className={getSeoInputClasses((editingExtDraft.name || '').length, GOOGLE_PRODUCT_TITLE_MAX, 'w-full px-3 py-1.5 border rounded transition-colors')}
                   />
                 </div>
                 <div>
@@ -1123,20 +1137,18 @@ export const CentralDraftsView: React.FC<Props> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Résumé</label>
-                <textarea
-                  rows={2}
+                <RichHtmlEditor
                   value={editingExtDraft.shortDescription}
-                  onChange={(e) => setEditingExtDraft({ ...editingExtDraft, shortDescription: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded"
+                  onChange={(html) => setEditingExtDraft({ ...editingExtDraft, shortDescription: html })}
+                  minHeightPx={110}
                 />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Description complète</label>
-                <textarea
-                  rows={3}
+                <RichHtmlEditor
                   value={editingExtDraft.description}
-                  onChange={(e) => setEditingExtDraft({ ...editingExtDraft, description: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded"
+                  onChange={(html) => setEditingExtDraft({ ...editingExtDraft, description: html })}
+                  minHeightPx={170}
                 />
               </div>
               {detectedExtMedia.length > 0 && (

@@ -27,6 +27,15 @@ import {
   FileText,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import {
+  GOOGLE_META_DESC_MAX,
+  GOOGLE_META_TITLE_MAX,
+  GOOGLE_PRODUCT_TITLE_MAX,
+  PRESTASHOP_PRODUCT_TITLE_MAX,
+  SeoCounterBadge,
+  getSeoInputClasses,
+  stripMetaSpecialChars,
+} from './SeoLengthField.tsx';
 import type {
   BootstrapData,
   Supplier,
@@ -1434,12 +1443,19 @@ export function SupplierImportWorkbench({
               )}
 
               <div className="md:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Titre brut / Nom produit *</label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block font-medium text-slate-700">Titre brut / Nom produit *</label>
+                  <SeoCounterBadge
+                    length={(rawTitle || '').length}
+                    max={GOOGLE_PRODUCT_TITLE_MAX}
+                    label={`max ${GOOGLE_PRODUCT_TITLE_MAX} car. Google (et ${PRESTASHOP_PRODUCT_TITLE_MAX} Prestashop)`}
+                  />
+                </div>
                 <input
                   value={rawTitle}
                   onChange={(e) => setRawTitle(e.target.value)}
                   placeholder="Ex: Montre Connectée Sport AMOLED GPS étanche IP68"
-                  className="w-full px-3 py-2 border border-slate-300 rounded"
+                  className={getSeoInputClasses((rawTitle || '').length, GOOGLE_PRODUCT_TITLE_MAX, 'w-full px-3 py-2 border rounded transition-colors')}
                 />
               </div>
               <div>
@@ -2607,28 +2623,69 @@ export function SupplierImportWorkbench({
                 return (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-4 border border-slate-200 rounded-md">
                     <div className="md:col-span-2">
-                      <label className="block font-medium text-slate-700 mb-1">Nom produit ({activeLang.toUpperCase()})</label>
-                      <input value={tr.name} onChange={(e) => setTr({ name: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded" />
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <label className="block font-medium text-slate-700">Nom produit ({activeLang.toUpperCase()})</label>
+                        <SeoCounterBadge
+                          length={(tr.name || '').length}
+                          max={GOOGLE_PRODUCT_TITLE_MAX}
+                          label={`max ${GOOGLE_PRODUCT_TITLE_MAX} car. Google (et ${PRESTASHOP_PRODUCT_TITLE_MAX} Prestashop)`}
+                        />
+                      </div>
+                      <input
+                        value={tr.name}
+                        onChange={(e) => setTr({ name: e.target.value })}
+                        className={getSeoInputClasses((tr.name || '').length, GOOGLE_PRODUCT_TITLE_MAX, 'w-full px-3 py-2 border rounded transition-colors')}
+                      />
                     </div>
                     <div>
-                      <label className="block font-medium text-slate-700 mb-1">Balise Meta Title</label>
-                      <input value={tr.metaTitle} onChange={(e) => setTr({ metaTitle: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded" />
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <label className="block font-medium text-slate-700">Balise Meta Title</label>
+                        <SeoCounterBadge
+                          length={(tr.metaTitle || '').length}
+                          max={GOOGLE_META_TITLE_MAX}
+                          label={`max ${GOOGLE_META_TITLE_MAX} car. Google`}
+                        />
+                      </div>
+                      <input
+                        value={tr.metaTitle}
+                        onChange={(e) => setTr({ metaTitle: e.target.value })}
+                        className={getSeoInputClasses((tr.metaTitle || '').length, GOOGLE_META_TITLE_MAX, 'w-full px-3 py-2 border rounded transition-colors')}
+                      />
                     </div>
                     <div>
                       <label className="block font-medium text-slate-700 mb-1">Slug URL</label>
                       <input value={tr.slug} onChange={(e) => setTr({ slug: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded font-mono" />
                     </div>
                     <div className="md:col-span-2">
-                      <label className="block font-medium text-slate-700 mb-1">Meta Description</label>
-                      <input value={tr.metaDescription} onChange={(e) => setTr({ metaDescription: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded" />
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <label className="block font-medium text-slate-700">Meta Description</label>
+                        <SeoCounterBadge
+                          length={stripMetaSpecialChars(tr.metaDescription || '').trim().length}
+                          max={GOOGLE_META_DESC_MAX}
+                          label={`max ${GOOGLE_META_DESC_MAX} car. Google`}
+                        />
+                      </div>
+                      <input
+                        value={stripMetaSpecialChars(tr.metaDescription || '')}
+                        onChange={(e) => setTr({ metaDescription: stripMetaSpecialChars(e.target.value) })}
+                        className={getSeoInputClasses(stripMetaSpecialChars(tr.metaDescription || '').trim().length, GOOGLE_META_DESC_MAX, 'w-full px-3 py-2 border rounded transition-colors')}
+                      />
                     </div>
                     <div className="md:col-span-2">
                       <label className="block font-medium text-slate-700 mb-1">Résumé</label>
-                      <textarea rows={2} value={tr.shortDescription} onChange={(e) => setTr({ shortDescription: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded" />
+                      <RichHtmlEditor
+                        value={tr.shortDescription}
+                        onChange={(html) => setTr({ shortDescription: html })}
+                        minHeightPx={110}
+                      />
                     </div>
                     <div className="md:col-span-2">
                       <label className="block font-medium text-slate-700 mb-1">Description complète</label>
-                      <textarea rows={4} value={tr.description} onChange={(e) => setTr({ description: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded" />
+                      <RichHtmlEditor
+                        value={tr.description}
+                        onChange={(html) => setTr({ description: html })}
+                        minHeightPx={180}
+                      />
                     </div>
                   </div>
                 );

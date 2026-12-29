@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { SafeRichHtmlDisplay } from './RichHtmlEditor.tsx';
+import { stripHtmlToText } from '../lib/htmlSanitizer.ts';
 import {
   ArrowLeft,
   ArrowRight,
@@ -3764,7 +3765,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
             </button>
             {loc.shortDescription && (
               <p className="text-xs mt-1 line-clamp-2" style={{ color: theme.mutedColor }}>
-                {loc.shortDescription}
+                {stripHtmlToText(loc.shortDescription)}
               </p>
             )}
             {reviewsData.enabled && reviewsData.statsByProduct[p.id] && (
@@ -4152,9 +4153,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
               {loc.name}
             </h1>
             {loc.shortDescription && (
-              <p className="text-sm pt-1" style={{ color: theme.mutedColor }}>
-                {loc.shortDescription}
-              </p>
+              <SafeRichHtmlDisplay
+                html={loc.shortDescription}
+                className="text-sm pt-1 [&_p]:mb-1.5 [&_p:last-child]:mb-0"
+                style={{ color: theme.mutedColor }}
+              />
             )}
           </div>
         );
