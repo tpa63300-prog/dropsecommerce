@@ -10,10 +10,54 @@ import {
   productSupplierLinks,
   supplierRestockOrders,
   supplierRestockOrderItems,
+  supplierRestockDocuments,
+  accountingDocuments,
   companySettings,
   type SupplierRestockStatusEvent,
 } from '../db/schema.ts';
 import { hasPermission, type AuthRequest } from '../middleware/auth.ts';
+
+export const RESTOCK_DOC_TYPE_VALUES = [
+  'bon_commande_fournisseur',
+  'facture_fournisseur',
+  'bon_livraison',
+  'avoir_fournisseur',
+  'bordereau_transport',
+  'certificat_douane',
+  'autre',
+] as const;
+
+export const RESTOCK_DOC_TYPE_LABELS: Record<string, string> = {
+  bon_commande_fournisseur: 'Bon de commande fournisseur',
+  facture_fournisseur: 'Facture du fournisseur',
+  bon_livraison: 'Bon de livraison / BL',
+  avoir_fournisseur: 'Avoir fournisseur',
+  bordereau_transport: 'Bordereau / Facture transporteur',
+  certificat_douane: 'Document douanier / Import / RIO',
+  autre: 'Autre document fournisseur',
+};
+
+function isSafePdfDataUrl(url: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (trimmed.length > 20_000_000) return false;
+  return /^data:application\/pdf(?:;[^;,]+)*;base64,[A-Za-z0-9+/=]+$/.test(trimmed);
+}
+
+function mapRestockDocTypeToAccountingCategory(docType: string): string {
+  switch (docType) {
+    case 'bon_commande_fournisseur':
+      return 'bon_commande_fournisseur';
+    case 'facture_fournisseur':
+      return 'facture_achat';
+    case 'bon_livraison':
+      return 'bon_livraison';
+    case 'avoir_fournisseur':
+      return 'avoir';
+    default:
+      return 'autre';
+  }
+}
 
 function requireSuppliersOrCatalog(
   req: AuthRequest,
@@ -283,6 +327,24 @@ const restockItemInputSchema = z.object({
   inputUnitPrice: z.number().min(0).max(1000000),
 });
 
+const restockDocumentInputSchema = z.object({
+  docType: z.enum(RESTOCK_DOC_TYPE_VALUES).default('facture_fournisseur'),
+  title: z.string().min(1).max(200),
+  fileName: z.string().min(1).max(200),
+  originalFileName: z.string().max(200).optional().default(''),
+  fileDataUrl: z.string().min(20),
+  fileSizeBytes: z.number().int().min(0).optional().default(0),
+  convertedFromOriginal: z.boolean().optional().default(false),
+  documentRef: z.string().max(100).optional().default(''),
+  documentDate: z.string().max(25).optional().default(''),
+  amountHt: z.number().min(0).max(10000000).optional().default(0),
+  vatRate: z.number().min(0).max(100).optional().default(20),
+  amountVat: z.number().min(0).max(10000000).optional().default(0),
+  amountTtc: z.number().min(0).max(10000000).optional().default(0),
+  notes: z.string().max(1500).optional().default(''),
+  sendToAccounting: z.boolean().optional().default(true),
+});
+
 const createRestockSchema = z.object({
   supplierId: z.number().int().positive().nullable().optional(),
   supplierName: z.string().min(1).max(200),
@@ -306,6 +368,7 @@ const createRestockSchema = z.object({
   trackingUrl: z.string().max(500).optional().default(''),
   notes: z.string().max(3000).optional().default(''),
   items: z.array(restockItemInputSchema).min(1),
+  documents: z.array(restockDocumentInputSchema).optional().default([]),
 });
 
 const statusUpdateSchema = z.object({
@@ -351,12 +414,17 @@ async function loadFullRestockOrder(orderId: number) {
   const productIds = Array.from(new Set(items.map((i) => i.productId).filter((id): id is number => Boolean(id))));
   const variantIds = Array.from(new Set(items.map((i) => i.variantId).filter((id): id is number => Boolean(id))));
 
-  const [prodRows, varRows, imgRows, supRows, compRows] = await Promise.all([
+  const [prodRows, varRows, imgRows, supRows, compRows, docRows] = await Promise.all([
     productIds.length > 0 ? db.select().from(products).where(inArray(products.id, productIds)) : Promise.resolve([]),
     variantIds.length > 0 ? db.select().from(productVariants).where(inArray(productVariants.id, variantIds)) : Promise.resolve([]),
     productIds.length > 0 ? db.select().from(productImages).where(inArray(productImages.productId, productIds)).orderBy(asc(productImages.position)) : Promise.resolve([]),
     order.supplierId ? db.select().from(suppliers).where(eq(suppliers.id, order.supplierId)).limit(1) : Promise.resolve([]),
     db.select().from(companySettings).limit(1),
+    db
+      .select()
+      .from(supplierRestockDocuments)
+      .where(eq(supplierRestockDocuments.restockOrderId, orderId))
+      .orderBy(desc(supplierRestockDocuments.createdAt)),
   ]);
 
   const prodMap = new Map(prodRows.map((p) => [p.id, p]));
@@ -387,6 +455,8 @@ async function loadFullRestockOrder(orderId: number) {
     ...order,
     statusLabel: RESTOCK_STATUS_LABELS[order.status] || order.status,
     items: enrichedItems,
+    documents: docRows,
+    documentsCount: docRows.length,
     supplierDetails: supplier
       ? {
           id: supplier.id,
@@ -414,6 +484,102 @@ async function loadFullRestockOrder(orderId: number) {
         }
       : null,
   };
+}
+
+async function createRestockDocumentWithAccounting(params: {
+  order: typeof supplierRestockOrders.$inferSelect;
+  input: z.infer<typeof restockDocumentInputSchema>;
+  actor: string;
+}) {
+  const { order, input, actor } = params;
+  const cleanFileName = (input.fileName || 'document.pdf').replace(/[\\/]/g, '_');
+  const finalFileName = cleanFileName.toLowerCase().endsWith('.pdf')
+    ? cleanFileName
+    : `${cleanFileName.replace(/\.[^.]+$/, '')}.pdf`;
+
+  const docDate =
+    input.documentDate?.trim() ||
+    (order.orderedAt ? order.orderedAt.toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10));
+  const docRef = input.documentRef?.trim() || order.supplierOrderRef || order.orderNumber;
+
+  const vatRate = Math.max(0, Math.min(100, Number(input.vatRate ?? order.vatRate ?? 20)));
+  let ht = round2(Number(input.amountHt || 0));
+  let ttc = round2(Number(input.amountTtc || 0));
+  let vat = round2(Number(input.amountVat || 0));
+  if (ht === 0 && ttc === 0 && input.docType === 'facture_fournisseur') {
+    ht = round2(order.totalHt || 0);
+    ttc = round2(order.totalTtc || 0);
+    vat = round2(order.taxTotal || ttc - ht);
+  } else if (ttc > 0 && ht === 0) {
+    ht = round2(ttc / (1 + vatRate / 100));
+    vat = round2(ttc - ht);
+  } else if (ht > 0 && ttc === 0) {
+    ttc = round2(ht * (1 + vatRate / 100));
+    vat = round2(ttc - ht);
+  } else if (vat === 0 && ttc >= ht) {
+    vat = round2(ttc - ht);
+  }
+
+  let accountingDocumentId: number | null = null;
+  if (input.sendToAccounting !== false) {
+    const typeLabel = RESTOCK_DOC_TYPE_LABELS[input.docType] || input.docType;
+    const [accDoc] = await db
+      .insert(accountingDocuments)
+      .values({
+        docCategory: mapRestockDocTypeToAccountingCategory(input.docType),
+        title: `${input.title.trim()} (${order.orderNumber})`,
+        fileName: finalFileName,
+        mimeType: 'application/pdf',
+        fileDataUrl: input.fileDataUrl.trim(),
+        supplierOrParty: order.supplierName,
+        documentRef: docRef,
+        documentDate: docDate,
+        amountHt: ht,
+        vatRate,
+        amountVat: vat,
+        amountTtc: ttc,
+        suggestedAccount: input.docType === 'bordereau_transport' ? '624100' : '607000',
+        suggestedJournal: 'AC',
+        aiScanned: false,
+        aiConfidence: 0,
+        extractedNotes:
+          input.notes?.trim() ||
+          `${typeLabel} importé depuis Achat Fournisseurs (${order.orderNumber}).`,
+        status: 'a_valider',
+        isPointed: false,
+        restockOrderId: order.id,
+        restockOrderNumber: order.orderNumber,
+      })
+      .returning();
+    accountingDocumentId = accDoc?.id ?? null;
+  }
+
+  const [createdDoc] = await db
+    .insert(supplierRestockDocuments)
+    .values({
+      restockOrderId: order.id,
+      docType: input.docType,
+      title: input.title.trim(),
+      fileName: finalFileName,
+      originalFileName: (input.originalFileName || finalFileName).replace(/[\\/]/g, '_'),
+      mimeType: 'application/pdf',
+      fileDataUrl: input.fileDataUrl.trim(),
+      fileSizeBytes: Number(input.fileSizeBytes || 0),
+      convertedFromOriginal: Boolean(input.convertedFromOriginal),
+      documentRef: docRef,
+      documentDate: docDate,
+      amountHt: ht,
+      vatRate,
+      amountVat: vat,
+      amountTtc: ttc,
+      notes: (input.notes || '').trim(),
+      sendToAccounting: input.sendToAccounting !== false,
+      accountingDocumentId,
+      uploadedBy: actor,
+    })
+    .returning();
+
+  return createdDoc;
 }
 
 export function createSupplierRestockAdminRouter(
@@ -617,9 +783,34 @@ export function createSupplierRestockAdminRouter(
       const filterStockApplied = String(req.query.stockApplied || '').trim(); // 'yes' | 'no'
       const filterSearch = String(req.query.search || '').trim().toLowerCase();
 
-      const [allOrders, allItems] = await Promise.all([
+      const [allOrders, allItems, allDocMetas] = await Promise.all([
         db.select().from(supplierRestockOrders).orderBy(desc(supplierRestockOrders.createdAt)),
         db.select().from(supplierRestockOrderItems).orderBy(asc(supplierRestockOrderItems.id)),
+        db
+          .select({
+            id: supplierRestockDocuments.id,
+            restockOrderId: supplierRestockDocuments.restockOrderId,
+            docType: supplierRestockDocuments.docType,
+            title: supplierRestockDocuments.title,
+            fileName: supplierRestockDocuments.fileName,
+            originalFileName: supplierRestockDocuments.originalFileName,
+            mimeType: supplierRestockDocuments.mimeType,
+            fileSizeBytes: supplierRestockDocuments.fileSizeBytes,
+            convertedFromOriginal: supplierRestockDocuments.convertedFromOriginal,
+            documentRef: supplierRestockDocuments.documentRef,
+            documentDate: supplierRestockDocuments.documentDate,
+            amountHt: supplierRestockDocuments.amountHt,
+            vatRate: supplierRestockDocuments.vatRate,
+            amountVat: supplierRestockDocuments.amountVat,
+            amountTtc: supplierRestockDocuments.amountTtc,
+            notes: supplierRestockDocuments.notes,
+            sendToAccounting: supplierRestockDocuments.sendToAccounting,
+            accountingDocumentId: supplierRestockDocuments.accountingDocumentId,
+            uploadedBy: supplierRestockDocuments.uploadedBy,
+            createdAt: supplierRestockDocuments.createdAt,
+          })
+          .from(supplierRestockDocuments)
+          .orderBy(desc(supplierRestockDocuments.createdAt)),
       ]);
 
       const itemsByOrder = new Map<number, typeof allItems>();
@@ -629,8 +820,16 @@ export function createSupplierRestockAdminRouter(
         itemsByOrder.set(it.restockOrderId, list);
       }
 
+      const docsByOrder = new Map<number, typeof allDocMetas>();
+      for (const d of allDocMetas) {
+        const list = docsByOrder.get(d.restockOrderId) || [];
+        list.push(d);
+        docsByOrder.set(d.restockOrderId, list);
+      }
+
       const enriched = allOrders.map((o) => {
         const items = itemsByOrder.get(o.id) || [];
+        const docsMeta = docsByOrder.get(o.id) || [];
         const totalQtyOrdered = items.reduce((s, it) => s + Number(it.quantityOrdered || 0), 0);
         const totalQtyReceived = items.reduce((s, it) => s + Number(it.quantityReceived || 0), 0);
         const totalQtyApplied = items.reduce((s, it) => s + Number(it.quantityAppliedToStock || 0), 0);
@@ -639,6 +838,8 @@ export function createSupplierRestockAdminRouter(
           ...o,
           statusLabel: RESTOCK_STATUS_LABELS[o.status] || o.status,
           itemsCount: items.length,
+          documentsCount: docsMeta.length,
+          documents: docsMeta,
           totalQtyOrdered,
           totalQtyReceived,
           totalQtyApplied,
@@ -827,11 +1028,23 @@ export function createSupplierRestockAdminRouter(
         }))
       );
 
+      if (Array.isArray(data.documents) && data.documents.length > 0) {
+        for (const docInput of data.documents) {
+          if (isSafePdfDataUrl(docInput.fileDataUrl)) {
+            await createRestockDocumentWithAccounting({
+              order: created,
+              input: docInput,
+              actor,
+            });
+          }
+        }
+      }
+
       await logEmployeeAction(
         req,
         'create',
         'supplier_purchases',
-        `Commande fournisseur ${orderNumber} (${resolvedSupplierName}) — ${computedLines.length} ligne(s), ${totalTtc.toFixed(2)} € TTC.`
+        `Commande fournisseur ${orderNumber} (${resolvedSupplierName}) — ${computedLines.length} ligne(s), ${totalTtc.toFixed(2)} € TTC${data.documents?.length ? `, ${data.documents.length} document(s)` : ''}.`
       );
 
       const full = await loadFullRestockOrder(created.id);
@@ -1451,6 +1664,222 @@ export function createSupplierRestockAdminRouter(
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Erreur suppression commande.' });
+    }
+  });
+
+  // 12. LISTE DES DOCUMENTS JOINTS D'UNE COMMANDE D'ACHAT
+  router.get('/supplier-restock/orders/:id/documents', async (req: AuthRequest, res: Response) => {
+    if (!requireSuppliersOrCatalog(req, res, 'read', enforcePermission)) {
+      return;
+    }
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'Identifiant invalide.' });
+      }
+      const docs = await db
+        .select()
+        .from(supplierRestockDocuments)
+        .where(eq(supplierRestockDocuments.restockOrderId, id))
+        .orderBy(desc(supplierRestockDocuments.createdAt));
+      res.json({ documents: docs });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur chargement documents.' });
+    }
+  });
+
+  // 13. TÉLÉCHARGER / LIRE UN DOCUMENT JOINT (AVEC fileDataUrl)
+  router.get('/supplier-restock/orders/:id/documents/:docId', async (req: AuthRequest, res: Response) => {
+    if (!requireSuppliersOrCatalog(req, res, 'read', enforcePermission)) {
+      return;
+    }
+    try {
+      const orderId = Number(req.params.id);
+      const docId = Number(req.params.docId);
+      if (!Number.isInteger(orderId) || orderId <= 0 || !Number.isInteger(docId) || docId <= 0) {
+        return res.status(400).json({ error: 'Identifiant invalide.' });
+      }
+      const [docRow] = await db
+        .select()
+        .from(supplierRestockDocuments)
+        .where(eq(supplierRestockDocuments.id, docId))
+        .limit(1);
+      if (!docRow || docRow.restockOrderId !== orderId) {
+        return res.status(404).json({ error: 'Document introuvable.' });
+      }
+      res.json({ document: docRow });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur lecture document.' });
+    }
+  });
+
+  // 14. AJOUTER UN DOCUMENT PDF (CONVERTI AUTO) À UNE COMMANDE + SYNC COMPTA EB
+  router.post('/supplier-restock/orders/:id/documents', async (req: AuthRequest, res: Response) => {
+    if (!requireSuppliersOrCatalog(req, res, 'write', enforcePermission)) {
+      return;
+    }
+    try {
+      const orderId = Number(req.params.id);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: 'Identifiant invalide.' });
+      }
+      const [order] = await db
+        .select()
+        .from(supplierRestockOrders)
+        .where(eq(supplierRestockOrders.id, orderId))
+        .limit(1);
+      if (!order) return res.status(404).json({ error: 'Commande fournisseur introuvable.' });
+
+      const parsed = restockDocumentInputSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Document invalide.', details: parsed.error.flatten() });
+      }
+      if (!isSafePdfDataUrl(parsed.data.fileDataUrl)) {
+        return res.status(400).json({ error: 'Le document doit être au format PDF (conversion automatique requise).' });
+      }
+
+      const actor = getActorName(req);
+      const createdDoc = await createRestockDocumentWithAccounting({
+        order,
+        input: parsed.data,
+        actor,
+      });
+
+      await logEmployeeAction(
+        req,
+        'create',
+        'supplier_purchases',
+        `Document PDF « ${createdDoc.title} » (${RESTOCK_DOC_TYPE_LABELS[createdDoc.docType] || createdDoc.docType}) joint à ${order.orderNumber}${createdDoc.accountingDocumentId ? ' + envoyé en Compta EB' : ''}.`
+      );
+
+      const full = await loadFullRestockOrder(orderId);
+      res.status(201).json({ document: createdDoc, order: full });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur ajout document.' });
+    }
+  });
+
+  // 15. ENVOYER / RE-SYNCHRONISER UN DOCUMENT EXISTANT VERS LA COMPTABILITÉ (EB)
+  router.post('/supplier-restock/orders/:id/documents/:docId/sync-accounting', async (req: AuthRequest, res: Response) => {
+    if (!requireSuppliersOrCatalog(req, res, 'write', enforcePermission)) {
+      return;
+    }
+    try {
+      const orderId = Number(req.params.id);
+      const docId = Number(req.params.docId);
+      if (!Number.isInteger(orderId) || orderId <= 0 || !Number.isInteger(docId) || docId <= 0) {
+        return res.status(400).json({ error: 'Identifiant invalide.' });
+      }
+      const [[order], [docRow]] = await Promise.all([
+        db.select().from(supplierRestockOrders).where(eq(supplierRestockOrders.id, orderId)).limit(1),
+        db.select().from(supplierRestockDocuments).where(eq(supplierRestockDocuments.id, docId)).limit(1),
+      ]);
+      if (!order || !docRow || docRow.restockOrderId !== orderId) {
+        return res.status(404).json({ error: 'Document introuvable.' });
+      }
+
+      if (docRow.accountingDocumentId) {
+        const [accExists] = await db
+          .select({ id: accountingDocuments.id })
+          .from(accountingDocuments)
+          .where(eq(accountingDocuments.id, docRow.accountingDocumentId))
+          .limit(1);
+        if (accExists) {
+          const full = await loadFullRestockOrder(orderId);
+          return res.json({ alreadySynced: true, accountingDocumentId: accExists.id, order: full });
+        }
+      }
+
+      const typeLabel = RESTOCK_DOC_TYPE_LABELS[docRow.docType] || docRow.docType;
+      const [accDoc] = await db
+        .insert(accountingDocuments)
+        .values({
+          docCategory: mapRestockDocTypeToAccountingCategory(docRow.docType),
+          title: `${docRow.title} (${order.orderNumber})`,
+          fileName: docRow.fileName,
+          mimeType: 'application/pdf',
+          fileDataUrl: docRow.fileDataUrl,
+          supplierOrParty: order.supplierName,
+          documentRef: docRow.documentRef || order.supplierOrderRef || order.orderNumber,
+          documentDate: docRow.documentDate || new Date().toISOString().slice(0, 10),
+          amountHt: docRow.amountHt,
+          vatRate: docRow.vatRate,
+          amountVat: docRow.amountVat,
+          amountTtc: docRow.amountTtc,
+          suggestedAccount: docRow.docType === 'bordereau_transport' ? '624100' : '607000',
+          suggestedJournal: 'AC',
+          aiScanned: false,
+          aiConfidence: 0,
+          extractedNotes: docRow.notes || `${typeLabel} importé depuis Achat Fournisseurs (${order.orderNumber}).`,
+          status: 'a_valider',
+          isPointed: false,
+          restockOrderId: order.id,
+          restockOrderNumber: order.orderNumber,
+        })
+        .returning();
+
+      await db
+        .update(supplierRestockDocuments)
+        .set({ sendToAccounting: true, accountingDocumentId: accDoc.id })
+        .where(eq(supplierRestockDocuments.id, docRow.id));
+
+      await logEmployeeAction(
+        req,
+        'sync',
+        'supplier_purchases',
+        `Document « ${docRow.title} » (${order.orderNumber}) envoyé vers Comptabilité EBP (#${accDoc.id}).`
+      );
+
+      const full = await loadFullRestockOrder(orderId);
+      res.json({ ok: true, accountingDocumentId: accDoc.id, order: full });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur synchronisation comptabilité.' });
+    }
+  });
+
+  // 16. SUPPRIMER UN DOCUMENT JOINT D'UNE COMMANDE D'ACHAT
+  router.delete('/supplier-restock/orders/:id/documents/:docId', async (req: AuthRequest, res: Response) => {
+    if (!requireSuppliersOrCatalog(req, res, 'delete', enforcePermission)) {
+      return;
+    }
+    try {
+      const orderId = Number(req.params.id);
+      const docId = Number(req.params.docId);
+      if (!Number.isInteger(orderId) || orderId <= 0 || !Number.isInteger(docId) || docId <= 0) {
+        return res.status(400).json({ error: 'Identifiant invalide.' });
+      }
+      const [docRow] = await db
+        .select()
+        .from(supplierRestockDocuments)
+        .where(eq(supplierRestockDocuments.id, docId))
+        .limit(1);
+      if (!docRow || docRow.restockOrderId !== orderId) {
+        return res.status(404).json({ error: 'Document introuvable.' });
+      }
+
+      const alsoDeleteAccounting = req.query.deleteAccounting === 'true';
+      if (alsoDeleteAccounting && docRow.accountingDocumentId) {
+        const [accDoc] = await db
+          .select()
+          .from(accountingDocuments)
+          .where(eq(accountingDocuments.id, docRow.accountingDocumentId))
+          .limit(1);
+        if (accDoc && accDoc.status !== 'comptabilise') {
+          await db.delete(accountingDocuments).where(eq(accountingDocuments.id, accDoc.id));
+        }
+      }
+
+      await db.delete(supplierRestockDocuments).where(eq(supplierRestockDocuments.id, docId));
+      await logEmployeeAction(
+        req,
+        'delete',
+        'supplier_purchases',
+        `Suppression document « ${docRow.title} » de la commande #${orderId}.`
+      );
+      const full = await loadFullRestockOrder(orderId);
+      res.json({ ok: true, order: full });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur suppression document.' });
     }
   });
 

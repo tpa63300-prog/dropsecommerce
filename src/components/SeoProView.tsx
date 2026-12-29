@@ -29,6 +29,7 @@ import {
   getSeoInputClasses,
   stripMetaSpecialChars,
 } from './SeoLengthField.tsx';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 
 interface Props {
   data: BootstrapData;
@@ -878,10 +879,23 @@ export const SeoProView: React.FC<Props> = ({ data, onRefresh, onToast, canWrite
 
       {/* ONGLET JOURNAL */}
       {tab === 'logs' && (
-        <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
-          {(audit?.logs || []).length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">Aucune optimisation SEO enregistrée pour le moment.</div>
-          ) : (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-800">
+              Journal des optimisations &amp; audits SEO ({(audit?.logs || []).length})
+            </span>
+            <LogPeriodPurgeBar
+              section="seo_audit_logs"
+              sectionLabel="Journaux SEO Pro"
+              onPurged={loadAudit}
+              onToast={onToast}
+              compact
+            />
+          </div>
+          <div className="divide-y divide-slate-100">
+            {(audit?.logs || []).length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">Aucune optimisation SEO enregistrée pour le moment.</div>
+            ) : (
             (audit?.logs || []).map((l) => (
               <div key={l.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div>
@@ -899,6 +913,7 @@ export const SeoProView: React.FC<Props> = ({ data, onRefresh, onToast, canWrite
               </div>
             ))
           )}
+          </div>
         </div>
       )}
 

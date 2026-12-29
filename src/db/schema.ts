@@ -1288,10 +1288,13 @@ export const accountingDocuments = pgTable('accounting_documents', {
   isPointed: boolean('is_pointed').notNull().default(false),
   pointedBy: text('pointed_by').notNull().default(''),
   pointedAt: timestamp('pointed_at'),
+  restockOrderId: integer('restock_order_id'),
+  restockOrderNumber: text('restock_order_number').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 }, (t) => [
   index('idx_acc_docs_status_cat').on(t.status, t.docCategory),
   index('idx_acc_docs_date').on(t.documentDate),
+  index('idx_acc_docs_restock').on(t.restockOrderId),
 ]);
 
 export const accountingEntries = pgTable('accounting_entries', {
@@ -2229,6 +2232,34 @@ export const supplierRestockOrderItems = pgTable('supplier_restock_order_items',
   index('idx_restock_items_product').on(t.productId, t.variantId),
   index('idx_restock_items_ean').on(t.ean13),
   index('idx_restock_items_sku').on(t.ourSku),
+]);
+
+export const supplierRestockDocuments = pgTable('supplier_restock_documents', {
+  id: serial('id').primaryKey(),
+  restockOrderId: integer('restock_order_id').references(() => supplierRestockOrders.id, { onDelete: 'cascade' }).notNull(),
+  docType: text('doc_type').notNull().default('facture_fournisseur'), // bon_commande_fournisseur | facture_fournisseur | bon_livraison | avoir_fournisseur | bordereau_transport | certificat_douane | autre
+  title: text('title').notNull(),
+  fileName: text('file_name').notNull(),
+  originalFileName: text('original_file_name').notNull().default(''),
+  mimeType: text('mime_type').notNull().default('application/pdf'),
+  fileDataUrl: text('file_data_url').notNull(),
+  fileSizeBytes: integer('file_size_bytes').notNull().default(0),
+  convertedFromOriginal: boolean('converted_from_original').notNull().default(false),
+  documentRef: text('document_ref').notNull().default(''),
+  documentDate: text('document_date').notNull().default(''),
+  amountHt: doublePrecision('amount_ht').notNull().default(0),
+  vatRate: doublePrecision('vat_rate').notNull().default(20),
+  amountVat: doublePrecision('amount_vat').notNull().default(0),
+  amountTtc: doublePrecision('amount_ttc').notNull().default(0),
+  notes: text('notes').notNull().default(''),
+  sendToAccounting: boolean('send_to_accounting').notNull().default(true),
+  accountingDocumentId: integer('accounting_document_id').references(() => accountingDocuments.id, { onDelete: 'set null' }),
+  uploadedBy: text('uploaded_by').notNull().default('Admin'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_restock_docs_order').on(t.restockOrderId, t.createdAt),
+  index('idx_restock_docs_type').on(t.docType),
+  index('idx_restock_docs_acc').on(t.accountingDocumentId),
 ]);
 
 // Relations

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import type { BootstrapData, CronExecutionLog } from '../types/erp.ts';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 
 interface ExtendedCronTaskDef {
   code: string;
@@ -1086,15 +1087,24 @@ export const MarketplaceCronCenterView: React.FC<Props> = ({ onRefresh, onToast,
       {/* TAB 4: EXECUTION LOGS */}
       {activeTab === 'logs' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+          <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
             <div className="text-xs font-bold text-slate-800">Historique détaillé des exécutions CRON</div>
-            <button
-              type="button"
-              onClick={loadCronCenter}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Actualiser
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <LogPeriodPurgeBar
+                section="cron_execution_logs"
+                sectionLabel="Journaux CRON Marketplaces"
+                onPurged={loadCronCenter}
+                onToast={onToast}
+                compact
+              />
+              <button
+                type="button"
+                onClick={loadCronCenter}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Actualiser
+              </button>
+            </div>
           </div>
           {logs.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">

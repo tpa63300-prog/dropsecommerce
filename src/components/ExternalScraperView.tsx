@@ -39,6 +39,7 @@ import { formatEur } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { ExternalScraperPanel } from './ExternalScraperPanel.tsx';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 
 interface Props {
   data: BootstrapData;
@@ -787,8 +788,17 @@ export const ExternalScraperView: React.FC<Props> = ({
 
           {/* Journal des synchronisations */}
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800">
-              Historique des extractions &amp; synchronisations ({logs.length})
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-800">
+              <span>Historique des extractions &amp; synchronisations ({logs.length})</span>
+              <LogPeriodPurgeBar
+                section="external_scrape_logs"
+                sectionLabel="Journaux Scraping externe"
+                onPurged={onRefresh}
+                onToast={onToast}
+                canDelete={canDelete}
+                requestDelete={requestDelete}
+                compact
+              />
             </div>
             {logs.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">Aucun événement enregistré.</div>

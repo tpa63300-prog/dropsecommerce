@@ -1696,6 +1696,32 @@ export interface AccountingDocument {
   isPointed: boolean;
   pointedBy: string;
   pointedAt: string | null;
+  restockOrderId?: number | null;
+  restockOrderNumber?: string;
+  createdAt: string;
+}
+
+export interface SupplierRestockDocumentMeta {
+  id: number;
+  restockOrderId: number;
+  docType: string;
+  title: string;
+  fileName: string;
+  originalFileName: string;
+  mimeType: string;
+  fileDataUrl?: string;
+  fileSizeBytes: number;
+  convertedFromOriginal: boolean;
+  documentRef: string;
+  documentDate: string;
+  amountHt: number;
+  vatRate: number;
+  amountVat: number;
+  amountTtc: number;
+  notes: string;
+  sendToAccounting: boolean;
+  accountingDocumentId: number | null;
+  uploadedBy: string;
   createdAt: string;
 }
 

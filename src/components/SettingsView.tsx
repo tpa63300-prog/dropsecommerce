@@ -70,6 +70,8 @@ import {
   ServerPhpInfoPanel,
 } from './modules/InfraModulesPanels.tsx';
 import { EnterpriseScaleCenterView } from './EnterpriseScaleCenterView.tsx';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
+import { LogsManagementSettingsTab } from './LogsManagementSettingsTab.tsx';
 import {
   Save,
   Plus,
@@ -123,6 +125,7 @@ export type SettingsTab =
   | 'admin_visual'
   | 'employees'
   | 'logs'
+  | 'logs_management'
   | 'workspaces'
   | 'email_payments'
   | 'ai'
@@ -810,24 +813,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ? 'Retour au profil administrateur réel.'
         : 'Mode test de droits activé pour cet employé.'
     );
-  };
-
-  const handlePurgeLogs = (olderThanDays: number, label: string) => {
-    requestDelete({
-      title: 'Purger les logs employés',
-      itemName: label,
-      description: 'Les entrées correspondantes de l’historique d’audit seront définitivement effacées.',
-      canDelete,
-      roleName: data.currentEmployee?.roleName,
-      onConfirm: async () => {
-        await apiFetch('/api/settings/employee-logs/purge', {
-          method: 'POST',
-          body: JSON.stringify({ olderThanDays }),
-        });
-        onToast('Purge des logs exécutée.');
-        await onRefresh();
-      },
-    });
   };
 
   // AI SETTINGS
@@ -3960,36 +3945,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Chaque création, modification, activation ou suppression est tracée automatiquement avec l’auteur et la date.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handlePurgeLogs(90, 'Logs de plus de 90 jours')}
-                  className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 text-xs font-medium text-slate-700 rounded cursor-pointer"
-                >
-                  Purger &gt; 90 j
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handlePurgeLogs(30, 'Logs de plus de 30 jours')}
-                  className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 text-xs font-medium text-slate-700 rounded cursor-pointer"
-                >
-                  Purger &gt; 30 j
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handlePurgeLogs(7, 'Logs de plus de 7 jours')}
-                  className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 text-xs font-medium text-slate-700 rounded cursor-pointer"
-                >
-                  Purger &gt; 7 j
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handlePurgeLogs(0, 'Intégralité des logs employés')}
-                  className="px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-medium rounded cursor-pointer"
-                >
-                  Tout purger
-                </button>
-              </div>
+              <LogPeriodPurgeBar
+                section="employee_logs"
+                sectionLabel="Journal d’activité Employés"
+                onPurged={onRefresh}
+                onToast={onToast}
+                canDelete={canDelete}
+                requestDelete={requestDelete}
+              />
             </div>
 
             <div className="flex flex-wrap items-center gap-4 pt-3 border-t border-slate-200 text-xs">
@@ -4063,6 +4026,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
+      {/* 11A-BIS. GESTION CENTRALISEE DES LOGS (NATIF & MODULES) */}
+      {tab === 'logs_management' && (
+        <LogsManagementSettingsTab
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canDelete={canDelete}
+        />
+      )}
+
       {/* 11B. EMAILS SMTP & PASSERELLES DE PAIEMENT / WEBHOOKS (ACCÈS DIRECT) */}
       {tab === 'email_payments' && (
         <div className="space-y-6 max-w-5xl">
@@ -4075,6 +4047,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <EmailSmtpSettingsPanel
             defaultEmail={company.email || ''}
             onToast={onToast}
+            canDelete={canDelete}
+            requestDelete={requestDelete}
           />
         </div>
       )}

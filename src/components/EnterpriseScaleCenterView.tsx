@@ -27,6 +27,7 @@ import {
 import { apiFetch } from '../lib/api.ts';
 import type { BootstrapData } from '../types/erp.ts';
 import { formatEur } from '../types/erp.ts';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 
 interface EnterpriseScaleCenterViewProps {
   data: BootstrapData;
@@ -1130,7 +1131,14 @@ export const EnterpriseScaleCenterView: React.FC<EnterpriseScaleCenterViewProps>
                 Chaque événement reçu est verrouillé par clé unique en base PostgreSQL pour empêcher toute double commande ou double facturation.
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <LogPeriodPurgeBar
+                section="webhook_idempotency_events"
+                sectionLabel="Journal Idempotence Webhooks"
+                onPurged={loadCurrentTab}
+                onToast={onToast}
+                compact
+              />
               <input
                 type="text"
                 value={idempTestKey}

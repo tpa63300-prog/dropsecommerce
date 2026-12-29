@@ -93,6 +93,7 @@ const SETTINGS_DIRECTORY: Array<{ tab: SettingsTab; title: string; keywords: str
   { tab: 'shop_urls' as SettingsTab, title: 'URLs, Domaines & Trafic (SEO / SSL)', keywords: 'url domaine ssl https robots canonical admin' },
   { tab: 'employees', title: 'Employés & Droits RBAC', keywords: 'employe droit role permission admin' },
   { tab: 'logs', title: 'Logs Employés', keywords: 'log journal historique action' },
+  { tab: 'logs_management', title: 'Gestion des Logs (Purge globale & périodes)', keywords: 'log logs gestion suppression vider periode audit cron module' },
   { tab: 'ai', title: 'Paramétrage IA (Gemini)', keywords: 'ia gemini prompt modele' },
   { tab: 'marketplace_stock', title: 'Stock Marketplaces', keywords: 'stock marketplace amazon cdiscount' },
   { tab: 'ean13', title: 'Codes EAN-13 & GS1', keywords: 'ean13 code barre gs1' },

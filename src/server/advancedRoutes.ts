@@ -1290,7 +1290,18 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
   router.post('/accounting/documents', async (req: AuthRequest, res) => {
     if (!enforcePermission(req, res, 'settings', 'write')) return;
     const s = z.object({
-      docCategory: z.enum(['facture_achat', 'facture_vente', 'releve_bancaire', 'note_frais', 'avoir', 'declaration_tva', 'kbis_statut', 'autre']).default('facture_achat'),
+      docCategory: z.enum([
+        'facture_achat',
+        'bon_commande_fournisseur',
+        'bon_livraison',
+        'facture_vente',
+        'releve_bancaire',
+        'note_frais',
+        'avoir',
+        'declaration_tva',
+        'kbis_statut',
+        'autre',
+      ]).default('facture_achat'),
       title: z.string().min(1).max(180),
       fileName: z.string().min(1).max(180),
       mimeType: z.enum(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']).default('application/pdf'),

@@ -39,6 +39,7 @@ import {
 import { AiAssistantView } from './AiAssistantView.tsx';
 import { StorefrontMenusFiltersConfigPanel } from './StorefrontMenusFiltersConfig.tsx';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 
 interface ModuleWorkspacePanelProps {
   module: ErpModule;
@@ -446,12 +447,28 @@ export const ModuleWorkspacePanel: React.FC<ModuleWorkspacePanelProps> = ({
         )}
 
         {subtab === 'logs' ? (
-          <div className="divide-y divide-slate-100 text-xs max-h-[420px] overflow-y-auto">
-            {moduleLogs.length === 0 ? (
-              <div className="p-8 text-center text-slate-500">
-                Aucun événement enregistré pour ce module pour le moment. Utilisez les actions ci-dessus pour lancer un test.
-              </div>
-            ) : (
+          <div>
+            <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                Journaux du module « {displayTitle || mod.name} » ({moduleLogs.length})
+              </span>
+              <LogPeriodPurgeBar
+                section="module_logs"
+                sectionLabel={`Logs module ${displayTitle || mod.name}`}
+                moduleCode={mod.code}
+                onPurged={onRefresh}
+                onToast={onToast}
+                canDelete={canDelete ?? true}
+                requestDelete={requestDelete}
+                compact
+              />
+            </div>
+            <div className="divide-y divide-slate-100 text-xs max-h-[420px] overflow-y-auto">
+              {moduleLogs.length === 0 ? (
+                <div className="p-8 text-center text-slate-500">
+                  Aucun événement enregistré pour ce module pour le moment. Utilisez les actions ci-dessus pour lancer un test.
+                </div>
+              ) : (
               moduleLogs.map((log) => (
                 <div key={log.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -475,6 +492,7 @@ export const ModuleWorkspacePanel: React.FC<ModuleWorkspacePanelProps> = ({
                 </div>
               ))
             )}
+            </div>
           </div>
         ) : subtab === 'settings' && mod.code === 'marketplace_cron_center' ? (
           <div className="p-5">

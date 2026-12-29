@@ -23,6 +23,7 @@ import {
 import { findCurrency, formatMoney } from '../lib/currency.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { EbpCorporateAndAiTab } from './EbpCorporateAndAiTab.tsx';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 import {
   Landmark,
   FileSpreadsheet,
@@ -98,6 +99,8 @@ interface Props {
 
 const DOC_CATEGORY_LABELS: Record<string, string> = {
   facture_achat: 'Facture d’achat / fournisseur',
+  bon_commande_fournisseur: 'Bon de commande fournisseur',
+  bon_livraison: 'Bon de livraison fournisseur',
   facture_vente: 'Facture de vente',
   releve_bancaire: 'Relevé bancaire',
   note_frais: 'Note de frais',
@@ -219,6 +222,7 @@ export function EbpAccountingView({
 
   // Preview PDF modal
   const [previewDoc, setPreviewDoc] = useState<{ title: string; fileName: string; dataUrl: string } | null>(null);
+  const [docSourceFilter, setDocSourceFilter] = useState<'all' | 'restock'>('all');
 
   // Scan / Upload document state
   const [docForm, setDocForm] = useState({
@@ -1062,6 +1066,31 @@ export function EbpAccountingView({
           )}
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
+            <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-semibold text-slate-700">
+                Pièces comptables archivées ({(overview?.documents || []).filter((d) => docSourceFilter === 'all' || Boolean(d.restockOrderId || d.restockOrderNumber)).length})
+              </div>
+              <div className="inline-flex rounded border border-slate-300 overflow-hidden text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setDocSourceFilter('all')}
+                  className={`px-2.5 py-1 font-semibold cursor-pointer ${
+                    docSourceFilter === 'all' ? 'bg-[#1D4ED8] text-white' : 'bg-white text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Toutes les pièces
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocSourceFilter('restock')}
+                  className={`px-2.5 py-1 font-semibold cursor-pointer ${
+                    docSourceFilter === 'restock' ? 'bg-[#1D4ED8] text-white' : 'bg-white text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Achats fournisseurs ({(overview?.documents || []).filter((d) => Boolean(d.restockOrderId || d.restockOrderNumber)).length})
+                </button>
+              </div>
+            </div>
             <table className="w-full text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
@@ -1076,11 +1105,20 @@ export function EbpAccountingView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {(overview?.documents || []).map((d) => (
+                {(overview?.documents || [])
+                  .filter((d) => docSourceFilter === 'all' || Boolean(d.restockOrderId || d.restockOrderNumber))
+                  .map((d) => (
                   <tr key={d.id} className="hover:bg-slate-50">
                     <td className="px-3 py-2 font-mono text-slate-600">{d.documentDate || '—'}</td>
                     <td className="px-3 py-2">
-                      <div className="font-semibold text-slate-900">{d.title}</div>
+                      <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
+                        <span>{d.title}</span>
+                        {d.restockOrderNumber && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-mono font-bold">
+                            Achat fourn. {d.restockOrderNumber}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-500">
                         {d.supplierOrParty} {d.documentRef ? `· Réf ${d.documentRef}` : ''} {d.aiScanned ? `· IA ${d.aiConfidence}%` : ''}
                       </div>
@@ -2069,9 +2107,20 @@ export function EbpAccountingView({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 font-bold text-slate-700 flex items-center gap-1.5">
-              <History className="w-3.5 h-3.5" />
-              Historique des imports & exports comptables ({overview?.exportLogs.length || 0})
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 font-bold text-slate-700 flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5" />
+                Historique des imports & exports comptables ({overview?.exportLogs.length || 0})
+              </span>
+              <LogPeriodPurgeBar
+                section="accounting_export_logs"
+                sectionLabel="Historique Comptabilité EBP"
+                onPurged={loadOverview}
+                onToast={onToast}
+                canDelete={canDelete}
+                requestDelete={requestDelete}
+                compact
+              />
             </div>
             <table className="w-full">
               <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-600">

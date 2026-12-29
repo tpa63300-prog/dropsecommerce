@@ -208,6 +208,50 @@ function pushSecurityEvent(ev: Omit<SecurityEventRecord, 'id' | 'timestamp'>) {
   }
 }
 
+export function getSecurityEventsSummary(): { count: number; oldestAt: string | null; newestAt: string | null } {
+  const count = securityEventsBuffer.length;
+  if (count === 0) return { count: 0, oldestAt: null, newestAt: null };
+  return {
+    count,
+    newestAt: securityEventsBuffer[0]?.timestamp || null,
+    oldestAt: securityEventsBuffer[count - 1]?.timestamp || null,
+  };
+}
+
+export function clearSecurityEventsBuffer(opts: {
+  mode: 'all' | 'older_than_days' | 'date_range';
+  olderThanDays?: number;
+  startMs?: number;
+  endMs?: number;
+}): number {
+  const before = securityEventsBuffer.length;
+  if (opts.mode === 'all') {
+    securityEventsBuffer.length = 0;
+    return before;
+  }
+  const cutoffMs =
+    opts.mode === 'older_than_days'
+      ? Date.now() - Math.max(0, Number(opts.olderThanDays || 0)) * 86400_000
+      : null;
+
+  const kept = securityEventsBuffer.filter((ev) => {
+    const t = new Date(ev.timestamp).getTime();
+    if (!Number.isFinite(t)) return false;
+    if (opts.mode === 'older_than_days' && cutoffMs !== null) {
+      return t >= cutoffMs;
+    }
+    if (opts.mode === 'date_range') {
+      const afterStart = opts.startMs !== undefined ? t >= opts.startMs : true;
+      const beforeEnd = opts.endMs !== undefined ? t <= opts.endMs : true;
+      return !(afterStart && beforeEnd);
+    }
+    return true;
+  });
+  securityEventsBuffer.length = 0;
+  securityEventsBuffer.push(...kept);
+  return before - kept.length;
+}
+
 export function securityShieldWafMiddleware(req: Request, res: Response, next: NextFunction) {
   const ip =
     String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1')

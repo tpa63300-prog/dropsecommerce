@@ -17,6 +17,7 @@ import {
   Play,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api.ts';
+import { LogPeriodPurgeBar } from '../LogPeriodPurgeBar.tsx';
 
 interface ModulePanelProps {
   canWrite: boolean;
@@ -583,9 +584,18 @@ export const SiteSecurityShieldPanel: React.FC<ModulePanelProps> = ({ canWrite, 
 
       {/* Journal des tentatives d'attaque */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs font-bold text-slate-800">
+        <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-800">
           <span>Journal temps réel des tentatives d’intrusion / piratage bloquées</span>
-          <span className="font-mono text-[11px] text-slate-500">Horodatage · IP · Route · Preuve</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[11px] font-normal text-slate-500">Horodatage · IP · Route · Preuve</span>
+            <LogPeriodPurgeBar
+              section="security_events"
+              sectionLabel="Événements Sécurité WAF"
+              onPurged={load}
+              onToast={onToast}
+              compact
+            />
+          </div>
         </div>
         {(data?.events || []).length === 0 ? (
           <div className="p-6 text-center text-xs text-emerald-700 flex items-center justify-center gap-2">

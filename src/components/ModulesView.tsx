@@ -14,6 +14,7 @@ import {
   MyPosPaymentPanel,
   SiteSecurityShieldPanel,
 } from './modules/CommerceSecurityModulesPanels.tsx';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 import {
   Blocks,
   Settings,
@@ -1056,8 +1057,15 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
 
       {/* Journal des modules */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900">Journal d’activité des modules & passerelles</h3>
+          <LogPeriodPurgeBar
+            section="module_logs"
+            sectionLabel="Journaux des modules"
+            onPurged={onRefresh}
+            onToast={onToast}
+            compact
+          />
         </div>
         <div className="divide-y divide-slate-100 text-xs max-h-64 overflow-y-auto">
           {data.moduleLogs.length === 0 ? (

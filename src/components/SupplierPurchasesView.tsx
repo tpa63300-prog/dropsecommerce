@@ -19,10 +19,15 @@ import {
   Boxes,
   Save,
   PackageCheck,
+  FileText,
+  Upload,
+  Sparkles,
+  BookOpen,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import type { BootstrapData } from '../types/erp';
+import type { BootstrapData, SupplierRestockDocumentMeta } from '../types/erp';
 import { downloadSupplierRestockPdf, type RestockPdfOrder } from '../lib/supplierRestockPdf';
+import { convertFileToPdfDataUrl } from '../lib/pdfGenerator';
 import type { DeleteRequest } from './ConfirmDeleteModal';
 
 interface RestockOrderItem {
@@ -56,6 +61,8 @@ interface RestockOrder extends RestockPdfOrder {
   supplierId: number | null;
   supplierCode: string;
   itemsCount?: number;
+  documentsCount?: number;
+  documents?: SupplierRestockDocumentMeta[];
   totalQtyOrdered?: number;
   totalQtyReceived?: number;
   totalQtyApplied?: number;
@@ -64,6 +71,39 @@ interface RestockOrder extends RestockPdfOrder {
   statusHistory?: Array<{ status: string; date: string; note: string; by: string }>;
   items: RestockOrderItem[];
 }
+
+interface StagedRestockDoc {
+  localId: string;
+  docType: string;
+  title: string;
+  fileName: string;
+  originalFileName: string;
+  fileDataUrl: string;
+  fileSizeBytes: number;
+  convertedFromOriginal: boolean;
+  documentRef: string;
+  documentDate: string;
+  amountHt: number;
+  vatRate: number;
+  amountVat: number;
+  amountTtc: number;
+  notes: string;
+  sendToAccounting: boolean;
+}
+
+const RESTOCK_DOC_TYPE_OPTIONS = [
+  { value: 'bon_commande_fournisseur', label: 'Bon de commande fournisseur' },
+  { value: 'facture_fournisseur', label: 'Facture du fournisseur' },
+  { value: 'bon_livraison', label: 'Bon de livraison / BL' },
+  { value: 'avoir_fournisseur', label: 'Avoir fournisseur' },
+  { value: 'bordereau_transport', label: 'Bordereau / Facture transporteur' },
+  { value: 'certificat_douane', label: 'Document douanier / Import / RIO' },
+  { value: 'autre', label: 'Autre document fournisseur' },
+] as const;
+
+const RESTOCK_DOC_TYPE_LABELS: Record<string, string> = Object.fromEntries(
+  RESTOCK_DOC_TYPE_OPTIONS.map((o) => [o.value, o.label])
+);
 
 interface LookupProductResult {
   key: string;
@@ -219,6 +259,13 @@ export const SupplierPurchasesView: React.FC<Props> = ({
   });
   const [detailOrder, setDetailOrder] = useState<RestockOrder | null>(null);
   const [exportingPdfId, setExportingPdfId] = useState<number | null>(null);
+  const [stagedDocs, setStagedDocs] = useState<StagedRestockDoc[]>([]);
+  const [editingOrderDocs, setEditingOrderDocs] = useState<SupplierRestockDocumentMeta[]>([]);
+  const [pdfPreviewModal, setPdfPreviewModal] = useState<{
+    title: string;
+    fileName: string;
+    dataUrl: string;
+  } | null>(null);
 
   // Réception & Scanner
   const [receptionOrderId, setReceptionOrderId] = useState<number | null>(null);
@@ -347,6 +394,8 @@ export const SupplierPurchasesView: React.FC<Props> = ({
     setFormNotes('');
     setFormItems([]);
     setProductQuery('');
+    setStagedDocs([]);
+    setEditingOrderDocs([]);
   };
 
   const openEditOrder = async (orderId: number) => {
@@ -375,6 +424,8 @@ export const SupplierPurchasesView: React.FC<Props> = ({
           inputUnitPrice: o.priceMode === 'ttc' ? it.unitPriceTtc : it.unitPriceHt,
         }))
       );
+      setEditingOrderDocs(o.documents || []);
+      setStagedDocs([]);
       setSubTab('create');
     } catch (err: any) {
       onToast(err?.message || 'Impossible d’ouvrir cette commande.', 'error');
@@ -522,9 +573,16 @@ export const SupplierPurchasesView: React.FC<Props> = ({
       } else {
         await apiFetch('/api/supplier-restock/orders', {
           method: 'POST',
-          body: JSON.stringify(payload),
+          body: JSON.stringify({
+            ...payload,
+            documents: stagedDocs.map(({ localId: _omit, ...docPayload }) => docPayload),
+          }),
         });
-        onToast('Commande fournisseur enregistrée. Les arrivages sont visibles dans le Catalogue et TikTok Live.');
+        onToast(
+          stagedDocs.length > 0
+            ? `Commande fournisseur enregistrée avec ${stagedDocs.length} document(s) PDF (synchronisés vers Comptabilité EB).`
+            : 'Commande fournisseur enregistrée. Les arrivages sont visibles dans le Catalogue et TikTok Live.'
+        );
       }
       resetCreateForm();
       setSubTab('list');
@@ -709,6 +767,82 @@ export const SupplierPurchasesView: React.FC<Props> = ({
     (s, it) => s + Math.max(0, Number(it.quantityReceived || 0) - Number(it.quantityAppliedToStock || 0)),
     0
   );
+
+  const syncUpdatedOrderState = (updatedOrder: RestockOrder) => {
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === updatedOrder.id
+          ? {
+              ...o,
+              documentsCount: updatedOrder.documents?.length ?? updatedOrder.documentsCount ?? 0,
+              documents: updatedOrder.documents,
+            }
+          : o
+      )
+    );
+    if (editingOrderId === updatedOrder.id) {
+      setEditingOrderDocs(updatedOrder.documents || []);
+    }
+    if (detailOrder?.id === updatedOrder.id) {
+      setDetailOrder(updatedOrder);
+    }
+    if (receptionOrder?.id === updatedOrder.id) {
+      setReceptionOrder(updatedOrder);
+    }
+  };
+
+  const openDocumentPreview = async (
+    orderId: number | null,
+    doc: Pick<SupplierRestockDocumentMeta, 'id' | 'title' | 'fileName' | 'fileDataUrl'>
+  ) => {
+    try {
+      let dataUrl = doc.fileDataUrl || '';
+      if (!dataUrl && orderId && doc.id) {
+        const res = await apiFetch<{ document: SupplierRestockDocumentMeta }>(
+          `/api/supplier-restock/orders/${orderId}/documents/${doc.id}`
+        );
+        dataUrl = res.document?.fileDataUrl || '';
+      }
+      if (!dataUrl) {
+        onToast('Aperçu PDF indisponible pour ce document.', 'error');
+        return;
+      }
+      setPdfPreviewModal({
+        title: doc.title,
+        fileName: doc.fileName,
+        dataUrl,
+      });
+    } catch (err: any) {
+      onToast(err?.message || 'Impossible de charger l’aperçu PDF.', 'error');
+    }
+  };
+
+  const triggerDocumentDownload = async (
+    orderId: number | null,
+    doc: Pick<SupplierRestockDocumentMeta, 'id' | 'fileName' | 'fileDataUrl'>
+  ) => {
+    try {
+      let dataUrl = doc.fileDataUrl || '';
+      if (!dataUrl && orderId && doc.id) {
+        const res = await apiFetch<{ document: SupplierRestockDocumentMeta }>(
+          `/api/supplier-restock/orders/${orderId}/documents/${doc.id}`
+        );
+        dataUrl = res.document?.fileDataUrl || '';
+      }
+      if (!dataUrl) {
+        onToast('Contenu PDF introuvable.', 'error');
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = doc.fileName || 'document-fournisseur.pdf';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur téléchargement document.', 'error');
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -921,6 +1055,19 @@ export const SupplierPurchasesView: React.FC<Props> = ({
                             {o.totalQtyReceived || 0} / {o.totalQtyOrdered || 0} u.
                           </div>
                           <div className="text-[10px] text-slate-500">{o.itemsCount || 0} réf.</div>
+                          <button
+                            type="button"
+                            onClick={() => openDetailModal(o.id)}
+                            className={`mt-1 px-1.5 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer border ${
+                              (o.documentsCount || 0) > 0
+                                ? 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                                : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                            }`}
+                            title="Voir ou joindre les documents PDF fournisseur (Facture, Bon de commande, BL...)"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span>{o.documentsCount || 0} doc{(o.documentsCount || 0) > 1 ? 's' : ''}</span>
+                          </button>
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono">
                           <div className="font-bold text-slate-900">{o.totalTtc.toFixed(2)} € TTC</div>
@@ -1572,6 +1719,25 @@ export const SupplierPurchasesView: React.FC<Props> = ({
               </button>
             </div>
           </div>
+
+          {/* Pièces jointes fournisseur (Bon de commande, Facture, BL...) avec conversion PDF auto & Sync EB */}
+          <RestockDocumentsSection
+            orderId={editingOrderId}
+            orderNumber={editingOrderId ? `Commande #${editingOrderId}` : 'Nouvelle commande'}
+            defaultRef={supplierOrderRef}
+            defaultDate={orderedAt}
+            defaultVatRate={defaultVatRate}
+            stagedDocs={stagedDocs}
+            setStagedDocs={setStagedDocs}
+            liveDocs={editingOrderDocs}
+            canWrite={canWrite}
+            canDelete={canDelete}
+            requestDelete={requestDelete}
+            onToast={onToast}
+            onOrderUpdated={syncUpdatedOrderState}
+            onPreviewDoc={openDocumentPreview}
+            onDownloadDoc={triggerDocumentDownload}
+          />
         </form>
       )}
 
@@ -1907,6 +2073,23 @@ export const SupplierPurchasesView: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Documents fournisseur de cette réception */}
+              <RestockDocumentsSection
+                orderId={receptionOrder.id}
+                orderNumber={receptionOrder.orderNumber}
+                defaultRef={receptionOrder.supplierOrderRef || receptionOrder.orderNumber}
+                defaultDate={orderedAt}
+                defaultVatRate={receptionOrder.vatRate ?? 20}
+                liveDocs={receptionOrder.documents || []}
+                canWrite={canWrite}
+                canDelete={canDelete}
+                requestDelete={requestDelete}
+                onToast={onToast}
+                onOrderUpdated={syncUpdatedOrderState}
+                onPreviewDoc={openDocumentPreview}
+                onDownloadDoc={triggerDocumentDownload}
+              />
             </div>
           )}
         </div>
@@ -2156,7 +2339,548 @@ export const SupplierPurchasesView: React.FC<Props> = ({
                 </div>
               </div>
             </div>
+
+            {/* Documents joints & synchronisation Comptabilité EBP (EB) */}
+            <RestockDocumentsSection
+              orderId={detailOrder.id}
+              orderNumber={detailOrder.orderNumber}
+              defaultRef={detailOrder.supplierOrderRef || detailOrder.orderNumber}
+              defaultDate={toDateInput(detailOrder.orderedAt || detailOrder.createdAt)}
+              defaultVatRate={detailOrder.vatRate ?? 20}
+              liveDocs={detailOrder.documents || []}
+              canWrite={canWrite}
+              canDelete={canDelete}
+              requestDelete={requestDelete}
+              onToast={onToast}
+              onOrderUpdated={syncUpdatedOrderState}
+              onPreviewDoc={openDocumentPreview}
+              onDownloadDoc={triggerDocumentDownload}
+            />
           </div>
+        </div>
+      )}
+
+      {/* ========================= MODALE APERÇU PDF ========================= */}
+      {pdfPreviewModal && (
+        <div className="fixed inset-0 z-[60] bg-slate-900/75 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl h-[86vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="text-sm font-bold truncate flex items-center gap-2">
+                <FileText className="w-4 h-4 text-blue-400 shrink-0" />
+                <span className="truncate">{pdfPreviewModal.title}</span>
+                <span className="text-xs font-mono text-slate-300">({pdfPreviewModal.fileName})</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={pdfPreviewModal.dataUrl}
+                  download={pdfPreviewModal.fileName}
+                  className="px-3 py-1 bg-blue-600 hover:bg-blue-700 rounded text-xs font-semibold inline-flex items-center gap-1"
+                >
+                  <FileDown className="w-3.5 h-3.5" /> Télécharger PDF
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPdfPreviewModal(null)}
+                  className="p-1 hover:bg-white/10 rounded cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <iframe src={pdfPreviewModal.dataUrl} title={pdfPreviewModal.title} className="flex-1 w-full bg-slate-100" />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface RestockDocumentsSectionProps {
+  orderId: number | null;
+  orderNumber: string;
+  defaultRef?: string;
+  defaultDate?: string;
+  defaultVatRate?: number;
+  stagedDocs?: StagedRestockDoc[];
+  setStagedDocs?: React.Dispatch<React.SetStateAction<StagedRestockDoc[]>>;
+  liveDocs: SupplierRestockDocumentMeta[];
+  canWrite: boolean;
+  canDelete: boolean;
+  requestDelete: (req: DeleteRequest) => void;
+  onToast: (msg: string, type?: 'success' | 'error') => void;
+  onOrderUpdated: (order: RestockOrder) => void;
+  onPreviewDoc: (
+    orderId: number | null,
+    doc: Pick<SupplierRestockDocumentMeta, 'id' | 'title' | 'fileName' | 'fileDataUrl'>
+  ) => void;
+  onDownloadDoc: (
+    orderId: number | null,
+    doc: Pick<SupplierRestockDocumentMeta, 'id' | 'fileName' | 'fileDataUrl'>
+  ) => void;
+}
+
+const RestockDocumentsSection: React.FC<RestockDocumentsSectionProps> = ({
+  orderId,
+  orderNumber,
+  defaultRef = '',
+  defaultDate = '',
+  defaultVatRate = 20,
+  stagedDocs = [],
+  setStagedDocs,
+  liveDocs,
+  canWrite,
+  canDelete,
+  requestDelete,
+  onToast,
+  onOrderUpdated,
+  onPreviewDoc,
+  onDownloadDoc,
+}) => {
+  const [docType, setDocType] = useState<string>('facture_fournisseur');
+  const [title, setTitle] = useState('');
+  const [documentRef, setDocumentRef] = useState('');
+  const [documentDate, setDocumentDate] = useState(defaultDate || new Date().toISOString().slice(0, 10));
+  const [amountHt, setAmountHt] = useState<string>('');
+  const [vatRate, setVatRate] = useState<number>(defaultVatRate || 20);
+  const [amountTtc, setAmountTtc] = useState<string>('');
+  const [notes, setNotes] = useState('');
+  const [sendToAccounting, setSendToAccounting] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [syncingId, setSyncingId] = useState<number | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+
+  const handleFilesSelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    if (!canWrite) {
+      onToast('Droits insuffisants pour joindre un document.', 'error');
+      return;
+    }
+
+    setUploading(true);
+    let addedCount = 0;
+    let convertedCount = 0;
+
+    try {
+      const files = Array.from(fileList);
+      for (const file of files) {
+        const effectiveTitle =
+          title.trim() ||
+          `${RESTOCK_DOC_TYPE_LABELS[docType] || 'Document'} — ${file.name.replace(/\.[^.]+$/, '')}`;
+        const converted = await convertFileToPdfDataUrl(file, effectiveTitle);
+        if (converted.convertedFromOriginal) convertedCount += 1;
+
+        const htNum = Number(amountHt) || 0;
+        const ttcNum = Number(amountTtc) || 0;
+        const vatPct = Math.max(0, Number(vatRate) || 0);
+        const calcHt = htNum > 0 ? round2(htNum) : ttcNum > 0 ? round2(ttcNum / (1 + vatPct / 100)) : 0;
+        const calcTtc = ttcNum > 0 ? round2(ttcNum) : htNum > 0 ? round2(htNum * (1 + vatPct / 100)) : 0;
+        const calcVat = round2(calcTtc - calcHt);
+
+        const docPayload = {
+          docType,
+          title: files.length > 1 && title.trim() ? `${title.trim()} (${file.name})` : effectiveTitle,
+          fileName: converted.pdfFileName,
+          originalFileName: converted.originalFileName,
+          fileDataUrl: converted.dataUrl,
+          fileSizeBytes: converted.sizeBytes,
+          convertedFromOriginal: converted.convertedFromOriginal,
+          documentRef: (documentRef || defaultRef || '').trim(),
+          documentDate: documentDate || new Date().toISOString().slice(0, 10),
+          amountHt: calcHt,
+          vatRate: vatPct,
+          amountVat: calcVat,
+          amountTtc: calcTtc,
+          notes: notes.trim(),
+          sendToAccounting,
+        };
+
+        if (orderId) {
+          const res = await apiFetch<{ order: RestockOrder }>(`/api/supplier-restock/orders/${orderId}/documents`, {
+            method: 'POST',
+            body: JSON.stringify(docPayload),
+          });
+          if (res.order) onOrderUpdated(res.order);
+        } else if (setStagedDocs) {
+          setStagedDocs((prev) => [
+            ...prev,
+            {
+              localId: `staged-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              ...docPayload,
+            },
+          ]);
+        }
+        addedCount += 1;
+      }
+
+      if (addedCount > 0) {
+        onToast(
+          convertedCount > 0
+            ? `${addedCount} document(s) joint(s) (${convertedCount} converti(s) automatiquement en PDF)${sendToAccounting ? ' et prêt(s) pour Comptabilité EB.' : '.'}`
+            : `${addedCount} document(s) PDF joint(s)${sendToAccounting ? ' et synchronisé(s) avec Comptabilité EB.' : '.'}`
+        );
+        setTitle('');
+        setDocumentRef('');
+        setAmountHt('');
+        setAmountTtc('');
+        setNotes('');
+      }
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur lors de la conversion ou de l’envoi du document.', 'error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSyncToAccounting = async (docId: number) => {
+    if (!orderId) return;
+    setSyncingId(docId);
+    try {
+      const res = await apiFetch<{ order: RestockOrder; alreadySynced?: boolean; accountingDocumentId?: number }>(
+        `/api/supplier-restock/orders/${orderId}/documents/${docId}/sync-accounting`,
+        { method: 'POST' }
+      );
+      if (res.order) onOrderUpdated(res.order);
+      onToast(
+        res.alreadySynced
+          ? 'Ce document est déjà présent dans Comptabilité EBP (EB).'
+          : `Document envoyé vers Comptabilité EBP (EB #${res.accountingDocumentId}).`
+      );
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur synchronisation comptabilité.', 'error');
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
+  const docsCount = orderId ? liveDocs.length : stagedDocs.length;
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+        <div>
+          <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+            <FileText className="w-4 h-4 text-blue-700" />
+            <span>Documents Fournisseur & Pièces Comptables ({docsCount})</span>
+          </h4>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Joignez vos bons de commande, factures fournisseurs, BL ou avoirs. Tout fichier non-PDF (photo, CSV, TXT, HTML…) est automatiquement converti en PDF et transmis au menu Comptabilité EBP (EB).
+          </p>
+        </div>
+        <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-semibold inline-flex items-center gap-1">
+          <Sparkles className="w-3 h-3" /> Conversion PDF auto + Sync EB
+        </span>
+      </div>
+
+      {canWrite && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Type de document *</label>
+              <select
+                value={docType}
+                onChange={(e) => setDocType(e.target.value)}
+                className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white text-xs"
+              >
+                {RESTOCK_DOC_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Libellé (optionnel)</label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Ex: Facture fournisseur #2026"
+                className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Référence pièce</label>
+              <input
+                type="text"
+                value={documentRef}
+                onChange={(e) => setDocumentRef(e.target.value)}
+                placeholder={defaultRef || 'Ex: FA-8412'}
+                className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Date document</label>
+              <input
+                type="date"
+                value={documentDate}
+                onChange={(e) => setDocumentDate(e.target.value)}
+                className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 items-end">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Montant HT (€, opt.)</label>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={amountHt}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAmountHt(val);
+                  const n = Number(val);
+                  if (val !== '' && Number.isFinite(n)) {
+                    setAmountTtc(String(round2(n * (1 + vatRate / 100))));
+                  }
+                }}
+                placeholder="Auto si facture"
+                className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">TVA %</label>
+              <input
+                type="number"
+                step="0.1"
+                min={0}
+                value={vatRate}
+                onChange={(e) => setVatRate(Number(e.target.value) || 0)}
+                className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Montant TTC (€, opt.)</label>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={amountTtc}
+                onChange={(e) => setAmountTtc(e.target.value)}
+                placeholder="Auto si facture"
+                className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white font-mono text-xs"
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="block font-semibold text-slate-700 mb-1">Notes comptables / suivi</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Commentaire optionnel..."
+                className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sendToAccounting}
+                onChange={(e) => setSendToAccounting(e.target.checked)}
+                className="w-3.5 h-3.5 accent-blue-700"
+              />
+              <span>Envoyer automatiquement vers la Comptabilité EBP (menu EB)</span>
+            </label>
+
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragActive(false);
+                void handleFilesSelected(e.dataTransfer.files);
+              }}
+              className={`px-3.5 py-2 rounded-lg border border-dashed text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+                dragActive
+                  ? 'border-blue-600 bg-blue-100 text-blue-900'
+                  : 'border-blue-400 bg-white text-blue-800 hover:bg-blue-50'
+              }`}
+            >
+              <Upload className={`w-4 h-4 ${uploading ? 'animate-bounce' : ''}`} />
+              <span>
+                {uploading
+                  ? 'Conversion en PDF & envoi...'
+                  : 'Télécharger un ou plusieurs fichiers (PDF, photo, CSV, TXT... → PDF auto)'}
+              </span>
+              <input
+                type="file"
+                multiple
+                disabled={uploading}
+                accept=".pdf,image/*,.csv,.txt,.json,.xml,.html,.htm,.doc,.docx,.xls,.xlsx,.rtf"
+                className="hidden"
+                onChange={(e) => {
+                  void handleFilesSelected(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Liste des documents joints */}
+      {docsCount === 0 ? (
+        <div className="border border-dashed border-slate-200 rounded-lg p-4 text-center text-xs text-slate-400">
+          Aucun document joint pour le moment sur {orderNumber}.
+        </div>
+      ) : orderId ? (
+        <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+          {liveDocs.map((doc) => (
+            <div key={doc.id} className="p-2.5 bg-white hover:bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10.5px] font-bold">
+                    {RESTOCK_DOC_TYPE_LABELS[doc.docType] || doc.docType}
+                  </span>
+                  <span className="font-bold text-slate-900 truncate">{doc.title}</span>
+                  {doc.convertedFromOriginal && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                      Converti en PDF
+                    </span>
+                  )}
+                  {doc.accountingDocumentId ? (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-semibold inline-flex items-center gap-1">
+                      <BookOpen className="w-3 h-3" /> Comptabilité EB #{doc.accountingDocumentId}
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
+                      Non envoyé en compta
+                    </span>
+                  )}
+                </div>
+                <div className="text-[10.5px] text-slate-500 font-mono flex flex-wrap gap-2">
+                  <span>{doc.fileName}</span>
+                  {doc.originalFileName && doc.convertedFromOriginal && (
+                    <span>(source : {doc.originalFileName})</span>
+                  )}
+                  {doc.documentRef && <span>Réf: {doc.documentRef}</span>}
+                  {doc.documentDate && <span>Date: {doc.documentDate}</span>}
+                  {(doc.amountTtc > 0 || doc.amountHt > 0) && (
+                    <span className="text-slate-700 font-semibold">
+                      {doc.amountHt.toFixed(2)} € HT / {doc.amountTtc.toFixed(2)} € TTC
+                    </span>
+                  )}
+                  <span>{Math.max(1, Math.round((doc.fileSizeBytes || 0) / 1024))} Ko</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onPreviewDoc(orderId, doc)}
+                  className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Eye className="w-3 h-3" /> Aperçu PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDownloadDoc(orderId, doc)}
+                  className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileDown className="w-3 h-3" /> PDF
+                </button>
+                {canWrite && !doc.accountingDocumentId && (
+                  <button
+                    type="button"
+                    disabled={syncingId === doc.id}
+                    onClick={() => handleSyncToAccounting(doc.id)}
+                    className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <BookOpen className="w-3 h-3" />
+                    {syncingId === doc.id ? 'Envoi...' : 'Envoyer vers EB'}
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      requestDelete({
+                        title: 'Supprimer ce document fournisseur',
+                        itemName: doc.title,
+                        description: doc.accountingDocumentId
+                          ? 'Le PDF sera retiré de la commande fournisseur (et de la comptabilité EB s’il n’est pas encore comptabilisé).'
+                          : 'Ce document PDF sera supprimé de la commande fournisseur.',
+                        canDelete,
+                        onConfirm: async () => {
+                          const res = await apiFetch<{ order: RestockOrder }>(
+                            `/api/supplier-restock/orders/${orderId}/documents/${doc.id}?deleteAccounting=true`,
+                            { method: 'DELETE' }
+                          );
+                          if (res.order) onOrderUpdated(res.order);
+                          onToast('Document supprimé.');
+                        },
+                      })
+                    }
+                    className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                    title="Supprimer ce document"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+          {stagedDocs.map((doc) => (
+            <div key={doc.localId} className="p-2.5 bg-white flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10.5px] font-bold">
+                    {RESTOCK_DOC_TYPE_LABELS[doc.docType] || doc.docType}
+                  </span>
+                  <span className="font-bold text-slate-900 truncate">{doc.title}</span>
+                  {doc.convertedFromOriginal && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                      Converti en PDF
+                    </span>
+                  )}
+                  <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 text-[10px] font-semibold">
+                    {doc.sendToAccounting ? 'Sera envoyé vers Comptabilité EB' : 'Rattaché à la commande uniquement'}
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-slate-500 font-mono flex flex-wrap gap-2">
+                  <span>{doc.fileName}</span>
+                  {doc.originalFileName && doc.convertedFromOriginal && <span>(source : {doc.originalFileName})</span>}
+                  <span>{Math.max(1, Math.round((doc.fileSizeBytes || 0) / 1024))} Ko</span>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPreviewDoc(null, {
+                      id: 0,
+                      title: doc.title,
+                      fileName: doc.fileName,
+                      fileDataUrl: doc.fileDataUrl,
+                    })
+                  }
+                  className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Eye className="w-3 h-3" /> Aperçu PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setStagedDocs &&
+                    setStagedDocs((prev) => prev.filter((item) => item.localId !== doc.localId))
+                  }
+                  className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                  title="Retirer ce document"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

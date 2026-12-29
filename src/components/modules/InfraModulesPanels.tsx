@@ -31,6 +31,7 @@ import {
   PackageCheck,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api.ts';
+import { LogPeriodPurgeBar } from '../LogPeriodPurgeBar.tsx';
 
 interface ModulePanelProps {
   canWrite: boolean;
@@ -1923,11 +1924,19 @@ export const GithubUpdaterPanel: React.FC<ModulePanelProps> = ({ canWrite, onRef
 
       {(status?.updateLogs || []).length > 0 && (
         <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
-          <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800 flex items-center justify-between gap-2">
+          <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800 flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5" />
               <span>Journal des déploiements & Retours arrière (Rollback réservé Super Admin)</span>
             </span>
+            <LogPeriodPurgeBar
+              section="system_update_logs"
+              sectionLabel="Journal Mises à jour Logiciel"
+              onPurged={load}
+              onToast={onToast}
+              canDelete={canControl}
+              compact
+            />
           </div>
           <div className="divide-y divide-slate-100 text-xs">
             {status.updateLogs.map((l: any) => (

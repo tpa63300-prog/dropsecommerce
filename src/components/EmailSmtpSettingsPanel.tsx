@@ -15,6 +15,8 @@ import {
   Lock,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 
 type EmailProviderType = 'none' | 'smtp' | 'brevo' | 'resend' | 'mailgun';
 
@@ -74,7 +76,9 @@ const CATEGORY_LABELS: Record<string, string> = {
 export const EmailSmtpSettingsPanel: React.FC<{
   defaultEmail?: string;
   onToast: (msg: string, type?: 'success' | 'error') => void;
-}> = ({ defaultEmail = '', onToast }) => {
+  canDelete?: boolean;
+  requestDelete?: (req: DeleteRequest) => void;
+}> = ({ defaultEmail = '', onToast, canDelete = true, requestDelete }) => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -492,19 +496,30 @@ export const EmailSmtpSettingsPanel: React.FC<{
 
           {/* Historique des derniers envois */}
           <div className="pt-2">
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-slate-500" />
                 <span>Journal des derniers emails transactionnels ({logs.length})</span>
               </h4>
-              <button
-                type="button"
-                onClick={() => void loadData()}
-                className="text-[11px] text-slate-500 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-                Actualiser
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <LogPeriodPurgeBar
+                  section="email_logs"
+                  sectionLabel="Journal d’envoi des Emails"
+                  onPurged={loadData}
+                  onToast={onToast}
+                  canDelete={canDelete}
+                  requestDelete={requestDelete}
+                  compact
+                />
+                <button
+                  type="button"
+                  onClick={() => void loadData()}
+                  className="text-[11px] text-slate-500 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Actualiser
+                </button>
+              </div>
             </div>
             {logs.length === 0 ? (
               <div className="text-xs text-slate-400 italic p-3 bg-slate-50 rounded border border-slate-100">

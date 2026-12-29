@@ -107,6 +107,7 @@ export const SETTINGS_PILLARS: SettingsPillarDef[] = [
       'admin_visual',
       'employees',
       'logs',
+      'logs_management',
       'ai',
       'scale_ops',
       'software_updates',
@@ -504,7 +505,22 @@ export const SETTINGS_SUBTAB_META: Record<SettingsTab, SettingsSubTabMeta> = {
     scope: 'admin',
     impactSummary:
       'Audit Back-Office uniquement : traçabilité des actions effectuées par les administrateurs et employés.',
-    relatedLinks: [{ label: 'Employés & Droits', targetTab: 'employees' }],
+    relatedLinks: [
+      { label: 'Employés & Droits', targetTab: 'employees' },
+      { label: 'Gestion des Logs (Purge globale)', targetTab: 'logs_management' },
+    ],
+  },
+  logs_management: {
+    id: 'logs_management',
+    pillarId: 'back_office_admin',
+    defaultLabel: 'Gestion des Logs',
+    scope: 'system',
+    impactSummary:
+      'Vue centralisée de tous les journaux (natifs logiciel et modules) avec sélection de période et suppression ciblée ou globale.',
+    relatedLinks: [
+      { label: 'Journal d’activité Employés', targetTab: 'logs' },
+      { label: 'Supervision & CRON', targetTab: 'scale_ops' },
+    ],
   },
   ai: {
     id: 'ai',

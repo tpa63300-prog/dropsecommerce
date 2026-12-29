@@ -990,3 +990,195 @@ export function downloadOfficialOrderDocumentPdf(params: OfficialOrderDocumentPd
   return fileName;
 }
 
+export interface ConvertedPdfFileResult {
+  dataUrl: string;
+  pdfFileName: string;
+  originalFileName: string;
+  sizeBytes: number;
+  convertedFromOriginal: boolean;
+}
+
+function readBrowserFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Impossible de lire le fichier.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function rasterizeImageDataUrlForPdf(dataUrl: string): Promise<string> {
+  const dims = await loadImageDimensions(dataUrl);
+  const maxDim = 2200;
+  const scale = Math.min(1, maxDim / Math.max(dims.w || 1, dims.h || 1));
+  const w = Math.max(1, Math.round((dims.w || 800) * scale));
+  const h = Math.max(1, Math.round((dims.h || 1100) * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Chargement image impossible.'));
+    img.src = dataUrl;
+  });
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL('image/jpeg', 0.9);
+}
+
+/**
+ * Convertit automatiquement n'importe quel fichier téléchargé (image, CSV, texte, HTML,
+ * JSON, XML ou autre document) en un véritable fichier PDF A4 (data:application/pdf;base64,...).
+ * Si le fichier est déjà un PDF valide, il est conservé tel quel sans altération.
+ */
+export async function convertFileToPdfDataUrl(
+  file: File,
+  titleHint?: string
+): Promise<ConvertedPdfFileResult> {
+  const origName = file.name || 'document';
+  const baseName = origName.replace(/\.[^.]+$/, '') || 'document';
+  const pdfFileName = `${baseName}.pdf`;
+  const lowerName = origName.toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+
+  // 1. Déjà au format PDF
+  if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) {
+    const rawDataUrl = await readBrowserFileAsDataUrl(file);
+    const normalized = rawDataUrl.startsWith('data:application/pdf')
+      ? rawDataUrl
+      : rawDataUrl.replace(/^data:[^;]*;base64,/, 'data:application/pdf;base64,');
+    const b64 = normalized.split(',')[1] || '';
+    return {
+      dataUrl: normalized,
+      pdfFileName,
+      originalFileName: origName,
+      sizeBytes: Math.round((b64.length * 3) / 4),
+      convertedFromOriginal: false,
+    };
+  }
+
+  // 2. Fichier Image (PNG, JPEG, WebP, GIF, BMP, SVG, AVIF, TIFF...)
+  const isImage =
+    mime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|svg|avif|tiff?|ico)$/i.test(lowerName);
+  if (isImage) {
+    const rawImgUrl = await readBrowserFileAsDataUrl(file);
+    let safeImgUrl = rawImgUrl;
+    try {
+      safeImgUrl = await rasterizeImageDataUrlForPdf(rawImgUrl);
+    } catch {
+      safeImgUrl = rawImgUrl;
+    }
+    const res = await imagesToPdfDataUrl([safeImgUrl], titleHint || baseName);
+    return {
+      dataUrl: res.dataUrl,
+      pdfFileName,
+      originalFileName: origName,
+      sizeBytes: res.sizeBytes,
+      convertedFromOriginal: true,
+    };
+  }
+
+  // 3. Fichiers texte / tabulaires / HTML / JSON / XML / CSV -> PDF multipages propre
+  const isTextLike =
+    mime.startsWith('text/') ||
+    [
+      'application/json',
+      'application/xml',
+      'application/csv',
+      'application/vnd.ms-excel',
+    ].includes(mime) ||
+    /\.(txt|csv|tsv|json|xml|html?|md|log|ini|yml|yaml|rtf|eml)$/i.test(lowerName);
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pw = doc.internal.pageSize.getWidth();
+  const ph = doc.internal.pageSize.getHeight();
+  const m = 14;
+  const cw = pw - m * 2;
+
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, pw, 22, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(12);
+  doc.text((titleHint || baseName).slice(0, 80), m, 10.5);
+  doc.setFontSize(8);
+  doc.text(
+    `Fichier d'origine : ${origName}  ·  Converti automatiquement en PDF le ${new Date().toLocaleString('fr-FR')}`,
+    m,
+    17.5
+  );
+
+  let y = 30;
+  doc.setTextColor(30, 41, 59);
+  doc.setFontSize(8.5);
+
+  if (isTextLike) {
+    let rawText = '';
+    try {
+      rawText = await file.text();
+    } catch {
+      rawText = '';
+    }
+    if (lowerName.endsWith('.html') || lowerName.endsWith('.htm') || mime === 'text/html') {
+      rawText = rawText
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    }
+    const cleanText = rawText
+      .replace(/\r\n/g, '\n')
+      .replace(/[^\x20-\x7E\xA0-\xFF\n\t€]/g, ' ')
+      .slice(0, 80000);
+
+    const paragraphs = cleanText ? cleanText.split('\n') : ['(Document vide)'];
+    for (const para of paragraphs) {
+      const wrapped = doc.splitTextToSize(para || ' ', cw);
+      for (const line of wrapped) {
+        if (y > ph - 16) {
+          doc.addPage();
+          y = 16;
+        }
+        doc.text(line, m, y);
+        y += 4.5;
+      }
+    }
+  } else {
+    doc.setFontSize(10);
+    doc.text('Pièce justificative archivée au format PDF', m, y);
+    y += 8;
+    doc.setFontSize(9);
+    doc.text(`Nom du fichier original : ${origName}`, m, y);
+    y += 6;
+    doc.text(`Type MIME d'origine : ${mime || 'binaire / inconnu'}`, m, y);
+    y += 6;
+    doc.text(`Taille : ${Math.max(1, Math.round(file.size / 1024))} Ko`, m, y);
+    y += 6;
+    doc.text(`Date d'archivage : ${new Date().toLocaleString('fr-FR')}`, m, y);
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFontSize(7.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`${origName.slice(0, 50)} · Page ${p} / ${totalPages}`, m, ph - 7);
+  }
+
+  const outDataUrl = doc.output('datauristring');
+  const b64 = outDataUrl.split(',')[1] || '';
+  return {
+    dataUrl: outDataUrl,
+    pdfFileName,
+    originalFileName: origName,
+    sizeBytes: Math.round((b64.length * 3) / 4),
+    convertedFromOriginal: true,
+  };
+}
+

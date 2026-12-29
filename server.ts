@@ -101,6 +101,7 @@ import {
 } from './src/server/ai.ts';
 import { createSupplierOrdersAdminRouter } from './src/server/supplierOrdersRoutes.ts';
 import { createSupplierRestockAdminRouter } from './src/server/supplierRestockRoutes.ts';
+import { createLogManagementAdminRouter } from './src/server/logManagementRoutes.ts';
 import {
   createCommerceExpansionAdminRouter,
   createPublicReviewsRouter,
@@ -4996,6 +4997,7 @@ async function startServer() {
   api.use(createEnterpriseScaleAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createMpnAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createTikTokLiveAdminRouter(enforcePermission, logEmployeeAction));
+  api.use(createLogManagementAdminRouter(enforcePermission, logEmployeeAction));
   registerEmailSettingsRoutes(api, enforcePermission, logEmployeeAction);
   registerPaymentWebhookRoutes(app, api, enforcePermission);
   registerAdminModulesRoutes(app, api);

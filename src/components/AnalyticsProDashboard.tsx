@@ -7,6 +7,7 @@ import {
 } from '../types/erp.ts';
 import { getMarketplaceVisualMeta } from '../lib/marketplaceMeta.ts';
 import { apiFetch } from '../lib/api.ts';
+import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 import {
   BarChart3,
   TrendingUp,
@@ -1299,6 +1300,14 @@ export const AnalyticsProDashboard: React.FC<AnalyticsProDashboardProps> = ({
                         )}
                       </tbody>
                     </table>
+                  </div>
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
+                    <LogPeriodPurgeBar
+                      section="ai_usage_logs"
+                      sectionLabel="Journaux Tokens IA"
+                      onPurged={loadStats}
+                      compact
+                    />
                   </div>
                 </div>
               )}
