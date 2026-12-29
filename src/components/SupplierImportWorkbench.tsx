@@ -235,6 +235,9 @@ export function SupplierImportWorkbench({
       (data.productConditions || []).find((c) => c.isDefault)?.id ??
       null
   );
+  const [tiktokChannel, setTiktokChannel] = useState<'both' | 'shop_only' | 'live_auction_only' | 'disabled'>(
+    p.tiktokChannel || 'both'
+  );
   const [generateEan13, setGenerateEan13] = useState<boolean>(
     p.generateEan13 ?? initialImportOptions?.generateEan13 ?? true
   );
@@ -1155,6 +1158,7 @@ export function SupplierImportWorkbench({
           brandId,
           warrantyId,
           conditionId,
+          tiktokChannel,
           supplierDocs: finalSupplierDocs,
           taxRuleId,
           marginRuleId,
@@ -1605,6 +1609,19 @@ export function SupplierImportWorkbench({
                           {c.name}
                         </option>
                       ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-rose-700 mb-1">Canal TikTok</label>
+                    <select
+                      value={tiktokChannel}
+                      onChange={(e) => setTiktokChannel(e.target.value as any)}
+                      className="w-full px-2.5 py-1.5 text-xs border border-rose-300 rounded bg-rose-50/40 font-semibold"
+                    >
+                      <option value="both">Boutique + Enchères Live</option>
+                      <option value="live_auction_only">Enchères Live uniquement</option>
+                      <option value="shop_only">Boutique TikTok uniquement</option>
+                      <option value="disabled">Désactivé TikTok</option>
                     </select>
                   </div>
                   <div>

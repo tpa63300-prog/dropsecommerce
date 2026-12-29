@@ -133,6 +133,10 @@ import {
   resolveAutoEanForProduct,
 } from './src/server/growthModulesRoutes.ts';
 import {
+  createTikTokLiveAdminRouter,
+  createTikTokWebhookRouter,
+} from './src/server/tiktokLiveRoutes.ts';
+import {
   buildOrderStatusUpdateEmail,
   registerEmailSettingsRoutes,
   sanitizeWorkspaceEmailForClient,
@@ -1134,6 +1138,14 @@ async function startServer() {
       sourceSupplier: z.string().optional(),
       createdAt: z.string().optional(),
     })).optional(),
+    tiktokChannel: z.enum(['both', 'shop_only', 'live_auction_only', 'disabled']).optional(),
+    tiktokAuctionMeta: z.object({
+      startPriceTtc: z.number().min(0).nullable().optional(),
+      reservePriceTtc: z.number().min(0).nullable().optional(),
+      bidStepEur: z.number().min(0).nullable().optional(),
+      referenceLinks: z.array(z.object({ label: z.string().max(120), url: z.string().max(500) })).optional(),
+      liveNotes: z.string().max(500).optional(),
+    }).optional(),
     sourceModule: z.string().default('manual'),
     externalProductId: z.string().default(''),
     isActive: z.boolean().default(true),
@@ -1531,6 +1543,8 @@ async function startServer() {
           warrantyId: d.warrantyId ?? null,
           conditionId: d.conditionId ?? null,
           supplierDocs: d.supplierDocs || [],
+          tiktokChannel: d.tiktokChannel || 'both',
+          tiktokAuctionMeta: d.tiktokAuctionMeta || {},
           sourceModule: d.sourceModule,
           externalProductId: d.externalProductId,
           isActive: effectiveActive,
@@ -1648,6 +1662,8 @@ async function startServer() {
           ...(d.warrantyId !== undefined ? { warrantyId: d.warrantyId } : {}),
           ...(d.conditionId !== undefined ? { conditionId: d.conditionId } : {}),
           ...(d.supplierDocs !== undefined ? { supplierDocs: d.supplierDocs } : {}),
+          ...(d.tiktokChannel !== undefined ? { tiktokChannel: d.tiktokChannel } : {}),
+          ...(d.tiktokAuctionMeta !== undefined ? { tiktokAuctionMeta: d.tiktokAuctionMeta } : {}),
           isActive: effectiveActive,
           updatedAt: new Date(),
         })
@@ -4892,6 +4908,7 @@ async function startServer() {
   api.use(createNativeCommerceAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createEnterpriseScaleAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createMpnAdminRouter(enforcePermission, logEmployeeAction));
+  api.use(createTikTokLiveAdminRouter(enforcePermission, logEmployeeAction));
   registerEmailSettingsRoutes(api, enforcePermission, logEmployeeAction);
   registerPaymentWebhookRoutes(app, api, enforcePermission);
   registerAdminModulesRoutes(app, api);
@@ -4903,6 +4920,7 @@ async function startServer() {
   app.use('/api/storefront', createPublicAnalyticsRouter());
   app.use('/api/storefront', createPublicReviewsRouter());
   app.use('/api/feeds', createPublicGoogleFeedsRouter());
+  app.use('/api/webhooks/tiktok', createTikTokWebhookRouter());
   app.use('/api', api);
 
   // Vite dev middleware or static dist

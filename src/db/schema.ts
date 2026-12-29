@@ -231,6 +231,16 @@ export interface MarketplaceStockConfig {
   autoRestoreOnCancelOrRefund: boolean;
 }
 
+export type ProductTikTokChannel = 'both' | 'shop_only' | 'live_auction_only' | 'disabled';
+
+export interface ProductTikTokAuctionMeta {
+  startPriceTtc?: number | null;
+  reservePriceTtc?: number | null;
+  bidStepEur?: number | null;
+  referenceLinks?: Array<{ label: string; url: string }>;
+  liveNotes?: string;
+}
+
 export interface OrderPrivateAttachment {
   id: string;
   kind: 'file' | 'link';
@@ -681,6 +691,8 @@ export const products = pgTable('products', {
   warrantyId: integer('warranty_id').references(() => productWarranties.id, { onDelete: 'set null' }),
   conditionId: integer('condition_id').references(() => productConditions.id, { onDelete: 'set null' }),
   supplierDocs: jsonb('supplier_docs').$type<ProductSupplierDoc[]>().notNull().default([]),
+  tiktokChannel: text('tiktok_channel').$type<ProductTikTokChannel>().notNull().default('both'),
+  tiktokAuctionMeta: jsonb('tiktok_auction_meta').$type<ProductTikTokAuctionMeta>().notNull().default({}),
   sourceModule: text('source_module').notNull().default('manual'),
   externalProductId: text('external_product_id').notNull().default(''),
   isActive: boolean('is_active').notNull().default(true),
@@ -2052,6 +2064,71 @@ export const mediaCdnAssets = pgTable('media_cdn_assets', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (t) => [
   index('idx_media_cdn_product_status').on(t.productId, t.status),
+]);
+
+// =========================================================================
+// TIKTOK LIVE AUCTIONS & SHOP SYNC
+// =========================================================================
+export const tiktokLiveSessions = pgTable('tiktok_live_sessions', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  tiktokLiveId: text('tiktok_live_id').notNull().default(''),
+  status: text('status').notNull().default('active'), // active | ended
+  startedAt: timestamp('started_at').defaultNow().notNull(),
+  endedAt: timestamp('ended_at'),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const tiktokLiveAuctions = pgTable('tiktok_live_auctions', {
+  id: serial('id').primaryKey(),
+  lotNumber: text('lot_number').notNull(),
+  sessionId: integer('session_id').references(() => tiktokLiveSessions.id, { onDelete: 'set null' }),
+  productId: integer('product_id').references(() => products.id, { onDelete: 'set null' }),
+  variantId: integer('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+  productSku: text('product_sku').notNull().default(''),
+  productEan: text('product_ean').notNull().default(''),
+  productTitle: text('product_title').notNull(),
+  productImageUrl: text('product_image_url').notNull().default(''),
+  recommendedPriceTtc: doublePrecision('recommended_price_ttc').notNull().default(0),
+  saleType: text('sale_type').notNull().default('live_auction'), // live_auction | live_flash | fixed_live | tiktok_shop
+  status: text('status').notNull().default('draft'), // draft | live | awaiting_payment | paid | expired_unpaid | failed_payment | cancelled | relisted
+  startingPriceTtc: doublePrecision('starting_price_ttc').notNull().default(1),
+  bidStepEur: doublePrecision('bid_step_eur').notNull().default(2),
+  reservePriceTtc: doublePrecision('reserve_price_ttc').notNull().default(0),
+  winningPriceTtc: doublePrecision('winning_price_ttc').notNull().default(0),
+  quantity: integer('quantity').notNull().default(1),
+  auctionDurationSec: integer('auction_duration_sec').notNull().default(30),
+  paymentTimeoutSec: integer('payment_timeout_sec').notNull().default(300),
+  startedAt: timestamp('started_at'),
+  endedAt: timestamp('ended_at'),
+  paymentDeadlineAt: timestamp('payment_deadline_at'),
+  paidAt: timestamp('paid_at'),
+  cancelledAt: timestamp('cancelled_at'),
+  cancelReason: text('cancel_reason').notNull().default(''),
+  buyerTiktokHandle: text('buyer_tiktok_handle').notNull().default(''),
+  buyerFullName: text('buyer_full_name').notNull().default(''),
+  buyerEmail: text('buyer_email').notNull().default(''),
+  buyerPhone: text('buyer_phone').notNull().default(''),
+  buyerAddress: text('buyer_address').notNull().default(''),
+  buyerPostalCode: text('buyer_postal_code').notNull().default(''),
+  buyerCity: text('buyer_city').notNull().default(''),
+  buyerCountry: text('buyer_country').notNull().default('FR'),
+  customerId: integer('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  orderNumber: text('order_number').notNull().default(''),
+  stockReserved: boolean('stock_reserved').notNull().default(false),
+  stockDeducted: boolean('stock_deducted').notNull().default(false),
+  tiktokAuctionRef: text('tiktok_auction_ref').notNull().default(''),
+  tiktokOrderRef: text('tiktok_order_ref').notNull().default(''),
+  paymentStatus: text('payment_status').notNull().default('pending'), // pending | paid | failed | expired | cancelled | refunded
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_tiktok_auctions_status').on(t.status, t.createdAt),
+  index('idx_tiktok_auctions_product').on(t.productId),
+  index('idx_tiktok_auctions_session').on(t.sessionId),
 ]);
 
 // Relations

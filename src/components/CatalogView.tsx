@@ -4020,6 +4020,23 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
   const [supplierLinks, setSupplierLinks] = useState<ProductSupplierLink[]>(product?.supplierLinks || []);
   const [warehouses, setWarehouses] = useState<SupplierWarehouseStock[]>(product?.supplierWarehouseStocks || []);
   const [marketplaceStocks, setMarketplaceStocks] = useState<MarketplaceStockEntry[]>(product?.marketplaceStocks || []);
+  const [tiktokChannel, setTiktokChannel] = useState<'both' | 'shop_only' | 'live_auction_only' | 'disabled'>(
+    product?.tiktokChannel || 'both'
+  );
+  const [tiktokStartPrice, setTiktokStartPrice] = useState<string>(
+    product?.tiktokAuctionMeta?.startPriceTtc ? String(product.tiktokAuctionMeta.startPriceTtc) : ''
+  );
+  const [tiktokReservePrice, setTiktokReservePrice] = useState<string>(
+    product?.tiktokAuctionMeta?.reservePriceTtc ? String(product.tiktokAuctionMeta.reservePriceTtc) : ''
+  );
+  const [tiktokBidStep, setTiktokBidStep] = useState<string>(
+    product?.tiktokAuctionMeta?.bidStepEur ? String(product.tiktokAuctionMeta.bidStepEur) : ''
+  );
+  const [tiktokRefLinksText, setTiktokRefLinksText] = useState<string>(
+    (product?.tiktokAuctionMeta?.referenceLinks || [])
+      .map((l) => `${l.label} | ${l.url}`)
+      .join('\n')
+  );
   const [editingVariantMkpIdx, setEditingVariantMkpIdx] = useState<number | null>(null);
 
   const rootCats = data.categories.filter((c) => !c.parentId);
@@ -4354,6 +4371,24 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
         hasVariants: variants.length > 0,
         supplierWarehouseStocks: warehouses,
         marketplaceStocks,
+        tiktokChannel,
+        tiktokAuctionMeta: {
+          startPriceTtc: tiktokStartPrice.trim() ? Number(tiktokStartPrice) : null,
+          reservePriceTtc: tiktokReservePrice.trim() ? Number(tiktokReservePrice) : null,
+          bidStepEur: tiktokBidStep.trim() ? Number(tiktokBidStep) : null,
+          referenceLinks: tiktokRefLinksText
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => {
+              const parts = line.split('|');
+              if (parts.length >= 2) {
+                return { label: parts[0].trim() || 'Lien marché', url: parts.slice(1).join('|').trim() };
+              }
+              return { label: 'Référence marché', url: line };
+            })
+            .filter((l) => /^https?:\/\//i.test(l.url)),
+        },
         images: images.filter((img) => Boolean((img.url || '').trim())),
         videos,
         packItems: form.isPack ? packItems : [],
@@ -6947,6 +6982,79 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   })}
                 </div>
               )}
+            </div>
+
+            {/* Canal TikTok Shop & Enchères Live */}
+            <div className="space-y-3 pb-5 border-b border-slate-200 text-xs">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">TikTok Shop &amp; Enchères Live (Canal &amp; Liens marché)</h3>
+                <p className="text-xs text-slate-500">
+                  Choisissez si ce produit est vendu sur la Boutique TikTok, en Enchères Live uniquement, sur les deux, ou exclu de TikTok.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-rose-50/50 border border-rose-200 rounded-lg p-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Canal de vente TikTok</label>
+                  <select
+                    value={tiktokChannel}
+                    onChange={(e) => setTiktokChannel(e.target.value as any)}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-md bg-white font-semibold"
+                  >
+                    <option value="both">Boutique + Enchères Live</option>
+                    <option value="live_auction_only">Enchères Live uniquement</option>
+                    <option value="shop_only">Boutique TikTok uniquement</option>
+                    <option value="disabled">Désactivé sur TikTok</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Prix départ enchère TTC (€)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={tiktokStartPrice}
+                    onChange={(e) => setTiktokStartPrice(e.target.value)}
+                    placeholder="Auto (ex: 1 €)"
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-md bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Prix de réserve TTC (€)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={tiktokReservePrice}
+                    onChange={(e) => setTiktokReservePrice(e.target.value)}
+                    placeholder="Optionnel"
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-md bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Palier d’enchère (€)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={tiktokBidStep}
+                    onChange={(e) => setTiktokBidStep(e.target.value)}
+                    placeholder="Auto (ex: 2 €)"
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-md bg-white font-mono"
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Liens sites où le produit est vendu sur le marché (1 par ligne : <span className="font-mono">Nom | https://...</span>)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={tiktokRefLinksText}
+                    onChange={(e) => setTiktokRefLinksText(e.target.value)}
+                    placeholder={'Sephora | https://www.sephora.fr/...\nNocibé | https://www.nocibe.fr/...'}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-md bg-white font-mono text-[11px]"
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Entrepôts pays fournisseur avec drapeaux */}

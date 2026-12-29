@@ -876,6 +876,14 @@ export interface Product {
   warrantyId?: number | null;
   conditionId?: number | null;
   supplierDocs?: ProductSupplierDoc[];
+  tiktokChannel?: 'both' | 'shop_only' | 'live_auction_only' | 'disabled';
+  tiktokAuctionMeta?: {
+    startPriceTtc?: number | null;
+    reservePriceTtc?: number | null;
+    bidStepEur?: number | null;
+    referenceLinks?: Array<{ label: string; url: string }>;
+    liveNotes?: string;
+  };
   sourceModule: string;
   externalProductId: string;
   isActive: boolean;
@@ -1968,6 +1976,7 @@ export const MARKETPLACE_LABELS: Record<string, string> = {
   temu: 'Temu Seller (EU)',
   aliexpress: 'AliExpress Seller (EU)',
   tiktok_shop: 'TikTok Shop',
+  tiktok_live_auction: 'TikTok Live Enchères',
   facebook_instagram: 'Facebook / Instagram',
 };
 

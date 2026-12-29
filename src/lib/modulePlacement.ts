@@ -266,10 +266,10 @@ export function getRecommendedPlacement(mod: ErpModule): RecommendedPlacement {
   if (cat === 'seo') {
     return {
       isNaturallyBackground: false,
-      reason: 'Référencement naturel & IA : idéal en onglet dans le menu unifié « IA / SEO ».',
-      suggestedTabMenuId: 'ai',
+      reason: 'Module SEO & Contenu : affiché automatiquement en onglet dans « Marketplaces & Google » dès qu’il est activé.',
+      suggestedTabMenuId: 'marketplaces_google',
       suggestedGroup: 'Vendre',
-      suggestedAnchorMenuId: 'ai',
+      suggestedAnchorMenuId: 'marketplaces_google',
     };
   }
 
@@ -364,8 +364,10 @@ export function readModulePlacement(mod: ErpModule, uiCfg?: AdminUiConfig | null
   const rawParentKey = typeof raw?.tabParentKey === 'string' ? raw.tabParentKey.trim() : '';
   const tabParentKey = rawParentKey && menuTabs.some((t) => t.key === rawParentKey) ? rawParentKey : '';
 
+  const defaultMode: ModuleDisplayMode = catIsSeo(mod) ? 'tab' : 'background';
+
   return {
-    mode: isValidMode(raw?.mode) ? raw!.mode : 'background',
+    mode: isValidMode(raw?.mode) ? raw!.mode : defaultMode,
     tabMenuId,
     tabParentKey,
     tabLabel: typeof raw?.tabLabel === 'string' && raw.tabLabel.trim() ? raw.tabLabel.trim() : mod.name,
@@ -374,6 +376,10 @@ export function readModulePlacement(mod: ErpModule, uiCfg?: AdminUiConfig | null
     sidebarAnchorMenuId,
     sidebarLabel: typeof raw?.sidebarLabel === 'string' && raw.sidebarLabel.trim() ? raw.sidebarLabel.trim() : mod.name,
   };
+}
+
+function catIsSeo(mod: ErpModule): boolean {
+  return mod.category === 'seo';
 }
 
 export function writePlacementToConfig(

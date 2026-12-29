@@ -1,0 +1,1352 @@
+import { Router } from 'express';
+import crypto from 'crypto';
+import { eq, desc, inArray } from 'drizzle-orm';
+import { z } from 'zod';
+import { db } from '../db/index.ts';
+import {
+  brands,
+  categories,
+  customers,
+  modules,
+  moduleLogs,
+  orderHistory,
+  orderItems,
+  orders,
+  orderStatuses,
+  productConditions,
+  productImages,
+  products,
+  productVariants,
+  productWarranties,
+  suppliers,
+  taxRules,
+  tiktokLiveAuctions,
+  tiktokLiveSessions,
+  type ProductTikTokAuctionMeta,
+  type ProductTikTokChannel,
+} from '../db/schema.ts';
+import { allocateUnifiedOrderNumber } from './documentHelpers.ts';
+
+type EnforceFn = (req: any, res: any, section: string, action: 'read' | 'write' | 'delete') => boolean;
+type LogFn = (req: any, action: string, entity: string, detail: string) => Promise<void>;
+
+export interface TikTokLiveConfig {
+  liveAuctionEnabled: boolean;
+  auctionType: 'classic' | 'flash_1eur' | 'fixed_live' | 'sudden_death';
+  defaultAuctionDurationSec: number;
+  delayBetweenAuctionsSec: number;
+  paymentTimeoutSec: number;
+  antiSnipeSeconds: number;
+  defaultStartPriceMode: 'fixed_1eur' | 'percent_ttc' | 'manual';
+  defaultStartPricePct: number;
+  defaultBidStepEur: number;
+  reserveStockOnWin: boolean;
+  autoExpireUnpaid: boolean;
+  autoRelistOnExpire: boolean;
+  restoreStockOnCancel: boolean;
+  importOnlyPaidOrders: boolean;
+  autoSyncStock: boolean;
+  radioEnabled: boolean;
+  radioDefaultVolume: number;
+  radioStationId: string;
+  radioCustomUrl: string;
+  webhookSecret: string;
+}
+
+const DEFAULT_TIKTOK_LIVE_CONFIG: TikTokLiveConfig = {
+  liveAuctionEnabled: true,
+  auctionType: 'classic',
+  defaultAuctionDurationSec: 30,
+  delayBetweenAuctionsSec: 15,
+  paymentTimeoutSec: 300,
+  antiSnipeSeconds: 5,
+  defaultStartPriceMode: 'fixed_1eur',
+  defaultStartPricePct: 35,
+  defaultBidStepEur: 2,
+  reserveStockOnWin: false,
+  autoExpireUnpaid: true,
+  autoRelistOnExpire: false,
+  restoreStockOnCancel: true,
+  importOnlyPaidOrders: true,
+  autoSyncStock: true,
+  radioEnabled: true,
+  radioDefaultVolume: 35,
+  radioStationId: 'fip',
+  radioCustomUrl: '',
+  webhookSecret: '',
+};
+
+const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+
+function readTikTokLiveConfig(raw: unknown): TikTokLiveConfig {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
+  return {
+    liveAuctionEnabled: src.liveAuctionEnabled !== false,
+    auctionType:
+      src.auctionType === 'flash_1eur' ||
+      src.auctionType === 'fixed_live' ||
+      src.auctionType === 'sudden_death'
+        ? src.auctionType
+        : 'classic',
+    defaultAuctionDurationSec: Math.max(5, Math.min(3600, Number(src.defaultAuctionDurationSec) || 30)),
+    delayBetweenAuctionsSec: Math.max(0, Math.min(600, Number(src.delayBetweenAuctionsSec) || 15)),
+    paymentTimeoutSec: Math.max(15, Math.min(86400, Number(src.paymentTimeoutSec) || 300)),
+    antiSnipeSeconds: Math.max(0, Math.min(60, Number(src.antiSnipeSeconds ?? 5))),
+    defaultStartPriceMode:
+      src.defaultStartPriceMode === 'percent_ttc' || src.defaultStartPriceMode === 'manual'
+        ? src.defaultStartPriceMode
+        : 'fixed_1eur',
+    defaultStartPricePct: Math.max(1, Math.min(100, Number(src.defaultStartPricePct) || 35)),
+    defaultBidStepEur: Math.max(0.5, Math.min(500, Number(src.defaultBidStepEur) || 2)),
+    reserveStockOnWin: Boolean(src.reserveStockOnWin),
+    autoExpireUnpaid: src.autoExpireUnpaid !== false,
+    autoRelistOnExpire: Boolean(src.autoRelistOnExpire),
+    restoreStockOnCancel: src.restoreStockOnCancel !== false,
+    importOnlyPaidOrders: src.importOnlyPaidOrders !== false,
+    autoSyncStock: src.autoSyncStock !== false,
+    radioEnabled: src.radioEnabled !== false,
+    radioDefaultVolume: Math.max(0, Math.min(100, Number(src.radioDefaultVolume ?? 35))),
+    radioStationId: typeof src.radioStationId === 'string' && src.radioStationId ? src.radioStationId : 'fip',
+    radioCustomUrl: typeof src.radioCustomUrl === 'string' ? src.radioCustomUrl : '',
+    webhookSecret: typeof src.webhookSecret === 'string' ? src.webhookSecret : '',
+  };
+}
+
+async function getTikTokModuleAndConfig() {
+  const [mod] = await db.select().from(modules).where(eq(modules.code, 'tiktok_shop')).limit(1);
+  return { mod: mod || null, cfg: readTikTokLiveConfig(mod?.config) };
+}
+
+function buildLotNumber(seqHint?: number): string {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const rnd = seqHint ? String(seqHint).padStart(3, '0') : String(Math.floor(Math.random() * 900) + 100);
+  return `LOT-${hh}${mm}${ss}-${rnd}`;
+}
+
+function splitFullName(fullName: string, handle: string): { firstName: string; lastName: string } {
+  const clean = (fullName || '').trim();
+  if (clean) {
+    const parts = clean.split(/\s+/);
+    if (parts.length === 1) return { firstName: parts[0], lastName: handle ? `@${handle.replace(/^@/, '')}` : 'TikTok' };
+    return { firstName: parts[0], lastName: parts.slice(1).join(' ') };
+  }
+  const h = (handle || 'client-tiktok').replace(/^@/, '').trim();
+  return { firstName: 'Client', lastName: `@${h}` };
+}
+
+function buildMarketReferenceLinks(product: {
+  name: string;
+  ean13: string;
+  sku: string;
+  tiktokAuctionMeta?: ProductTikTokAuctionMeta | null;
+}) {
+  const qName = encodeURIComponent(product.name.trim());
+  const qEan = encodeURIComponent((product.ean13 || product.name).trim());
+  const customLinks = Array.isArray(product.tiktokAuctionMeta?.referenceLinks)
+    ? product.tiktokAuctionMeta!.referenceLinks.filter((l) => l && /^https?:\/\//i.test(String(l.url || '')))
+    : [];
+
+  const autoLinks = [
+    { label: 'Google Shopping (Prix marché)', url: `https://www.google.fr/search?tbm=shop&q=${qEan}` },
+    { label: 'Sephora FR', url: `https://www.sephora.fr/recherche?q=${qName}` },
+    { label: 'Nocibé FR', url: `https://www.nocibe.fr/fr/search?text=${qName}` },
+    { label: 'Notino FR', url: `https://www.notino.fr/search.asp?exps=${qName}` },
+    { label: 'Amazon FR', url: `https://www.amazon.fr/s?k=${qEan}` },
+    { label: 'Fragrantica (Notes olfactives)', url: `https://www.fragrantica.fr/recherche/?query=${qName}` },
+  ];
+
+  return [...customLinks.map((l) => ({ ...l, isCustom: true })), ...autoLinks.map((l) => ({ ...l, isCustom: false }))];
+}
+
+async function expireOverdueAuctions(cfg: TikTokLiveConfig): Promise<number> {
+  if (!cfg.autoExpireUnpaid) return 0;
+  const now = new Date();
+  const pending = await db
+    .select()
+    .from(tiktokLiveAuctions)
+    .where(eq(tiktokLiveAuctions.status, 'awaiting_payment'));
+
+  let expiredCount = 0;
+  for (const row of pending) {
+    if (!row.paymentDeadlineAt) continue;
+    if (new Date(row.paymentDeadlineAt).getTime() <= now.getTime()) {
+      await db
+        .update(tiktokLiveAuctions)
+        .set({
+          status: 'expired_unpaid',
+          paymentStatus: 'expired',
+          stockReserved: false,
+          cancelReason: row.cancelReason || 'Délai de paiement TikTok dépassé (auto-expiration sans réservation stock)',
+          updatedAt: now,
+        })
+        .where(eq(tiktokLiveAuctions.id, row.id));
+      expiredCount += 1;
+
+      if (cfg.autoRelistOnExpire && row.productId) {
+        await db.insert(tiktokLiveAuctions).values({
+          lotNumber: buildLotNumber(),
+          sessionId: row.sessionId,
+          productId: row.productId,
+          variantId: row.variantId,
+          productSku: row.productSku,
+          productEan: row.productEan,
+          productTitle: row.productTitle,
+          productImageUrl: row.productImageUrl,
+          recommendedPriceTtc: row.recommendedPriceTtc,
+          saleType: row.saleType,
+          status: 'draft',
+          startingPriceTtc: row.startingPriceTtc,
+          bidStepEur: row.bidStepEur,
+          reservePriceTtc: row.reservePriceTtc,
+          winningPriceTtc: 0,
+          quantity: row.quantity,
+          auctionDurationSec: row.auctionDurationSec,
+          paymentTimeoutSec: row.paymentTimeoutSec,
+          stockReserved: false,
+          stockDeducted: false,
+          paymentStatus: 'pending',
+          notes: `Remis automatiquement en file après expiration du lot ${row.lotNumber}`,
+        });
+      }
+    }
+  }
+  return expiredCount;
+}
+
+async function deductProductStockForAuction(
+  productId: number | null,
+  variantId: number | null,
+  qty: number
+): Promise<'internal' | 'virtual'> {
+  if (!productId || qty <= 0) return 'internal';
+  if (variantId) {
+    const [v] = await db.select().from(productVariants).where(eq(productVariants.id, variantId)).limit(1);
+    if (v) {
+      if (v.internalStock >= qty) {
+        await db
+          .update(productVariants)
+          .set({ internalStock: Math.max(0, v.internalStock - qty) })
+          .where(eq(productVariants.id, v.id));
+        return 'internal';
+      }
+      await db
+        .update(productVariants)
+        .set({ virtualStock: Math.max(0, v.virtualStock - qty) })
+        .where(eq(productVariants.id, v.id));
+      return 'virtual';
+    }
+  }
+  const [p] = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+  if (!p) return 'internal';
+  if (p.internalStock >= qty) {
+    await db
+      .update(products)
+      .set({ internalStock: Math.max(0, p.internalStock - qty), updatedAt: new Date() })
+      .where(eq(products.id, p.id));
+    return 'internal';
+  }
+  await db
+    .update(products)
+    .set({ virtualStock: Math.max(0, p.virtualStock - qty), updatedAt: new Date() })
+    .where(eq(products.id, p.id));
+  return 'virtual';
+}
+
+async function restoreProductStockForAuction(productId: number | null, variantId: number | null, qty: number) {
+  if (!productId || qty <= 0) return;
+  if (variantId) {
+    const [v] = await db.select().from(productVariants).where(eq(productVariants.id, variantId)).limit(1);
+    if (v) {
+      await db
+        .update(productVariants)
+        .set({ internalStock: (v.internalStock || 0) + qty })
+        .where(eq(productVariants.id, v.id));
+      return;
+    }
+  }
+  const [p] = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+  if (!p) return;
+  await db
+    .update(products)
+    .set({ internalStock: (p.internalStock || 0) + qty, updatedAt: new Date() })
+    .where(eq(products.id, p.id));
+}
+
+async function finalizeAuctionPaymentAndCreateOrder(
+  auctionId: number,
+  override?: {
+    buyerTiktokHandle?: string;
+    buyerFullName?: string;
+    buyerEmail?: string;
+    buyerPhone?: string;
+    buyerAddress?: string;
+    buyerPostalCode?: string;
+    buyerCity?: string;
+    buyerCountry?: string;
+    winningPriceTtc?: number;
+    tiktokOrderRef?: string;
+    paymentTransactionId?: string;
+  }
+) {
+  const [lot] = await db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, auctionId)).limit(1);
+  if (!lot) throw new Error('Lot d’enchère introuvable.');
+  if (lot.status === 'paid' && lot.orderId) {
+    return { auction: lot, alreadyPaid: true };
+  }
+
+  const now = new Date();
+  const handle = (override?.buyerTiktokHandle || lot.buyerTiktokHandle || '').trim();
+  const fullName = (override?.buyerFullName || lot.buyerFullName || '').trim();
+  const cleanHandle = handle.replace(/^@/, '') || `lot${lot.id}`;
+  const email =
+    (override?.buyerEmail || lot.buyerEmail || '').trim().toLowerCase() ||
+    `${cleanHandle.toLowerCase().replace(/[^a-z0-9._-]/g, '')}@client-tiktok.local`;
+  const phone = (override?.buyerPhone || lot.buyerPhone || '').trim();
+  const address = (override?.buyerAddress || lot.buyerAddress || '').trim() || 'Adresse fournie via TikTok Shop';
+  const postalCode = (override?.buyerPostalCode || lot.buyerPostalCode || '').trim() || '00000';
+  const city = (override?.buyerCity || lot.buyerCity || '').trim() || 'Non renseignée';
+  const country = (override?.buyerCountry || lot.buyerCountry || 'FR').trim().toUpperCase().slice(0, 2) || 'FR';
+  const unitPriceTtc = round2(
+    Math.max(0.01, override?.winningPriceTtc ?? (lot.winningPriceTtc > 0 ? lot.winningPriceTtc : lot.startingPriceTtc))
+  );
+  const qty = Math.max(1, Number(lot.quantity) || 1);
+  const totalTtc = round2(unitPriceTtc * qty);
+  const marketSource = lot.saleType === 'tiktok_shop' ? 'tiktok_shop' : 'tiktok_live_auction';
+  const extOrderRef = (override?.tiktokOrderRef || lot.tiktokOrderRef || lot.tiktokAuctionRef || lot.lotNumber).trim();
+
+  // 1. Trouver ou créer le client final
+  const { firstName, lastName } = splitFullName(fullName, handle);
+  let customerRow: (typeof customers.$inferSelect) | null = null;
+  if (handle) {
+    const [byHandle] = await db
+      .select()
+      .from(customers)
+      .where(eq(customers.marketplaceCustomerId, handle))
+      .limit(1);
+    if (byHandle) customerRow = byHandle;
+  }
+  if (!customerRow) {
+    const [byEmail] = await db.select().from(customers).where(eq(customers.email, email)).limit(1);
+    if (byEmail) customerRow = byEmail;
+  }
+  if (!customerRow) {
+    const [createdCust] = await db
+      .insert(customers)
+      .values({
+        firstName,
+        lastName,
+        email,
+        phone,
+        marketplaceSource: marketSource,
+        marketplaceCustomerId: handle || extOrderRef,
+        address,
+        postalCode,
+        city,
+        countryIso: country,
+        notes: `Client importé depuis ${marketSource === 'tiktok_shop' ? 'TikTok Shop' : 'TikTok Live Enchères'} (${lot.lotNumber})`,
+      })
+      .returning();
+    customerRow = createdCust;
+  }
+
+  // 2. Récupérer produit & TVA
+  const prod = lot.productId
+    ? (await db.select().from(products).where(eq(products.id, lot.productId)).limit(1))[0] || null
+    : null;
+  let taxRate = 20;
+  if (prod?.taxRuleId) {
+    const [tr] = await db.select().from(taxRules).where(eq(taxRules.id, prod.taxRuleId)).limit(1);
+    if (tr) taxRate = Math.max(0, Number(tr.rate) || 0);
+  }
+  const factor = 1 + taxRate / 100;
+  const unitPriceHt = round2(unitPriceTtc / factor);
+  const subtotalHt = round2(totalTtc / factor);
+  const taxTotal = round2(totalTtc - subtotalHt);
+  const unitCostHt = prod ? round2(Number(prod.purchasePriceHt) || 0) : 0;
+  const costTotalHt = round2(unitCostHt * qty);
+  const estimatedMarginHt = round2(subtotalHt - costTotalHt);
+
+  // 3. Statut "Paiement accepté"
+  const statuses = await db.select().from(orderStatuses);
+  const paidStatus =
+    statuses.find((s) => /paiement accept/i.test(s.name)) ||
+    statuses.find((s) => /pay[ée]/i.test(s.name)) ||
+    statuses[0] ||
+    null;
+
+  // 4. Créer la commande ERP avec numérotation unifiée (ex. CDE-2026-0005, sans "WEB")
+  const orderReference = await allocateUnifiedOrderNumber();
+  const orderAddr = {
+    firstName: customerRow.firstName,
+    lastName: customerRow.lastName,
+    company: customerRow.company || '',
+    address1: address,
+    postalCode,
+    city,
+    countryIso: country,
+    phone: phone || customerRow.phone || '',
+  };
+
+  const [createdOrder] = await db
+    .insert(orders)
+    .values({
+      reference: orderReference,
+      customerId: customerRow.id,
+      marketplaceSource: marketSource,
+      marketplaceOrderId: extOrderRef,
+      statusId: paidStatus?.id ?? null,
+      currency: 'EUR',
+      subtotalHt,
+      shippingHt: 0,
+      taxTotal,
+      totalTtc,
+      costTotalHt,
+      estimatedMarginHt,
+      paymentMethodCode: 'tiktok_pay',
+      paymentMethodName: lot.saleType === 'tiktok_shop' ? 'Paiement TikTok Shop' : 'Paiement TikTok Live Enchères',
+      paymentStatus: 'paye',
+      paymentTransactionId: override?.paymentTransactionId || extOrderRef,
+      shippingAddress: orderAddr,
+      billingAddress: orderAddr,
+      internalNote: `Commande importée automatiquement suite au paiement confirmé sur TikTok (${lot.lotNumber}${handle ? ` · @${handle.replace(/^@/, '')}` : ''}).`,
+    })
+    .returning();
+
+  // 5. Déduire le stock réel UNIQUEMENT une fois payé
+  let stockSource: 'internal' | 'virtual' = 'internal';
+  if (!lot.stockDeducted && lot.productId) {
+    stockSource = await deductProductStockForAuction(lot.productId, lot.variantId, qty);
+  }
+
+  await db.insert(orderItems).values({
+    orderId: createdOrder.id,
+    productId: lot.productId ?? null,
+    variantId: lot.variantId ?? null,
+    supplierId: prod?.defaultSupplierId ?? null,
+    sku: lot.productSku || prod?.sku || `TT-${lot.id}`,
+    productName: lot.productTitle,
+    quantity: qty,
+    unitPriceHt,
+    unitPriceTtc,
+    unitCostHt,
+    taxRate,
+    stockSource,
+    marketplaceStockCode: 'tiktok_shop',
+  });
+
+  await db.insert(orderHistory).values({
+    orderId: createdOrder.id,
+    statusId: paidStatus?.id ?? null,
+    statusName: paidStatus?.name || 'Paiement accepté',
+    comment: `Paiement TikTok confirmé (${lot.lotNumber} · ${totalTtc.toFixed(2)} € TTC). Stock déduit (${stockSource}).`,
+    createdBy: 'Module TikTok Live',
+  });
+
+  const [updatedAuction] = await db
+    .update(tiktokLiveAuctions)
+    .set({
+      status: 'paid',
+      paymentStatus: 'paid',
+      winningPriceTtc: unitPriceTtc,
+      buyerTiktokHandle: handle,
+      buyerFullName: fullName || `${customerRow.firstName} ${customerRow.lastName}`.trim(),
+      buyerEmail: email,
+      buyerPhone: phone,
+      buyerAddress: address,
+      buyerPostalCode: postalCode,
+      buyerCity: city,
+      buyerCountry: country,
+      tiktokOrderRef: extOrderRef,
+      customerId: customerRow.id,
+      orderId: createdOrder.id,
+      orderNumber: createdOrder.reference,
+      paidAt: now,
+      stockReserved: false,
+      stockDeducted: true,
+      updatedAt: now,
+    })
+    .where(eq(tiktokLiveAuctions.id, lot.id))
+    .returning();
+
+  await db.insert(moduleLogs).values({
+    moduleCode: 'tiktok_shop',
+    level: 'success',
+    action: 'auction_paid_order_imported',
+    message: `Lot ${lot.lotNumber} payé (${totalTtc.toFixed(2)} €) → Commande ${createdOrder.reference} créée pour ${customerRow.firstName} ${customerRow.lastName}.`,
+  });
+
+  return { auction: updatedAuction, order: createdOrder, customer: customerRow, alreadyPaid: false };
+}
+
+export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmployeeAction: LogFn) {
+  const router = Router();
+
+  router.get('/tiktok/overview', async (_req, res) => {
+    try {
+      const { mod, cfg } = await getTikTokModuleAndConfig();
+      const autoExpiredCount = await expireOverdueAuctions(cfg);
+
+      const sessions = await db.select().from(tiktokLiveSessions).orderBy(desc(tiktokLiveSessions.id)).limit(20);
+      const activeSession = sessions.find((s) => s.status === 'active') || null;
+      const allAuctions = await db
+        .select()
+        .from(tiktokLiveAuctions)
+        .orderBy(desc(tiktokLiveAuctions.createdAt))
+        .limit(150);
+
+      const liveAuction = allAuctions.find((a) => a.status === 'live') || null;
+      const draftQueue = allAuctions.filter((a) => a.status === 'draft').reverse();
+      const finishedStatuses = new Set(['awaiting_payment', 'paid', 'expired_unpaid', 'failed_payment', 'cancelled', 'relisted']);
+      const last15Finished = allAuctions.filter((a) => finishedStatuses.has(a.status)).slice(0, 15);
+
+      const allProds = await db.select().from(products);
+      const channelCounts = {
+        both: allProds.filter((p) => (p.tiktokChannel || 'both') === 'both').length,
+        shop_only: allProds.filter((p) => p.tiktokChannel === 'shop_only').length,
+        live_auction_only: allProds.filter((p) => p.tiktokChannel === 'live_auction_only').length,
+        disabled: allProds.filter((p) => p.tiktokChannel === 'disabled').length,
+      };
+
+      const paidRows = allAuctions.filter((a) => a.status === 'paid');
+      const totalRevenueTtc = round2(paidRows.reduce((acc, a) => acc + Number(a.winningPriceTtc || 0) * Math.max(1, a.quantity || 1), 0));
+      const decidedCount = allAuctions.filter((a) =>
+        ['paid', 'expired_unpaid', 'failed_payment', 'cancelled'].includes(a.status)
+      ).length;
+
+      res.json({
+        moduleEnabled: Boolean(mod?.isEnabled),
+        config: cfg,
+        autoExpiredCount,
+        activeSession,
+        sessions,
+        liveAuction,
+        draftQueue,
+        last15Finished,
+        auctions: allAuctions,
+        channelCounts,
+        kpis: {
+          totalRevenueTtc,
+          paidCount: paidRows.length,
+          awaitingPaymentCount: allAuctions.filter((a) => a.status === 'awaiting_payment').length,
+          expiredCount: allAuctions.filter((a) => a.status === 'expired_unpaid').length,
+          failedCount: allAuctions.filter((a) => a.status === 'failed_payment').length,
+          cancelledCount: allAuctions.filter((a) => a.status === 'cancelled').length,
+          avgWinningTtc: paidRows.length > 0 ? round2(totalRevenueTtc / paidRows.length) : 0,
+          paymentConversionPct: decidedCount > 0 ? round2((paidRows.length / decidedCount) * 100) : 0,
+        },
+      });
+    } catch (err: any) {
+      console.error('[TikTok overview]', err);
+      res.status(500).json({ error: err?.message || 'Erreur chargement cockpit TikTok Live.' });
+    }
+  });
+
+  router.post('/tiktok/settings', async (req, res) => {
+    if (!enforcePermission(req, res, 'modules', 'write')) return;
+    const schema = z.object({
+      liveAuctionEnabled: z.boolean().optional(),
+      auctionType: z.enum(['classic', 'flash_1eur', 'fixed_live', 'sudden_death']).optional(),
+      defaultAuctionDurationSec: z.number().int().min(5).max(3600).optional(),
+      delayBetweenAuctionsSec: z.number().int().min(0).max(600).optional(),
+      paymentTimeoutSec: z.number().int().min(15).max(86400).optional(),
+      antiSnipeSeconds: z.number().int().min(0).max(60).optional(),
+      defaultStartPriceMode: z.enum(['fixed_1eur', 'percent_ttc', 'manual']).optional(),
+      defaultStartPricePct: z.number().min(1).max(100).optional(),
+      defaultBidStepEur: z.number().min(0.5).max(500).optional(),
+      reserveStockOnWin: z.boolean().optional(),
+      autoExpireUnpaid: z.boolean().optional(),
+      autoRelistOnExpire: z.boolean().optional(),
+      restoreStockOnCancel: z.boolean().optional(),
+      importOnlyPaidOrders: z.boolean().optional(),
+      autoSyncStock: z.boolean().optional(),
+      radioEnabled: z.boolean().optional(),
+      radioDefaultVolume: z.number().int().min(0).max(100).optional(),
+      radioStationId: z.string().max(60).optional(),
+      radioCustomUrl: z.string().max(500).optional(),
+      webhookSecret: z.string().max(200).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Réglages TikTok Live invalides.' });
+
+    try {
+      const [mod] = await db.select().from(modules).where(eq(modules.code, 'tiktok_shop')).limit(1);
+      if (!mod) return res.status(404).json({ error: 'Module tiktok_shop introuvable.' });
+
+      const currentCfg = (mod.config && typeof mod.config === 'object' ? { ...(mod.config as Record<string, any>) } : {}) as Record<string, any>;
+      const nextCfg = { ...currentCfg, ...parsed.data };
+      await db
+        .update(modules)
+        .set({ config: nextCfg, updatedAt: new Date() })
+        .where(eq(modules.id, mod.id));
+
+      await logEmployeeAction(req, 'update', 'tiktok_live_settings', 'Réglages TikTok Shop & Enchères Live enregistrés.');
+      res.json({ ok: true, config: readTikTokLiveConfig(nextCfg) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur sauvegarde réglages TikTok.' });
+    }
+  });
+
+  // Scanner code-barres (EAN-13, SKU, MPN ou variante)
+  router.get('/tiktok/scan/:code', async (req, res) => {
+    try {
+      const rawCode = decodeURIComponent(String(req.params.code || '')).trim();
+      if (!rawCode) return res.status(400).json({ error: 'Code-barres ou SKU requis.' });
+      const norm = rawCode.toLowerCase();
+
+      const allProds = await db.select().from(products);
+      const allVars = await db.select().from(productVariants);
+
+      let matchedProd =
+        allProds.find((p) => (p.ean13 || '').trim().toLowerCase() === norm) ||
+        allProds.find((p) => (p.sku || '').trim().toLowerCase() === norm) ||
+        allProds.find((p) => (p.manufacturerCode || '').trim().toLowerCase() === norm) ||
+        null;
+      let matchedVar: (typeof productVariants.$inferSelect) | null = null;
+
+      if (!matchedProd) {
+        matchedVar =
+          allVars.find((v) => (v.ean13 || '').trim().toLowerCase() === norm) ||
+          allVars.find((v) => (v.sku || '').trim().toLowerCase() === norm) ||
+          allVars.find((v) => (v.manufacturerCode || '').trim().toLowerCase() === norm) ||
+          null;
+        if (matchedVar) {
+          matchedProd = allProds.find((p) => p.id === matchedVar!.productId) || null;
+        }
+      }
+
+      if (!matchedProd) {
+        matchedProd =
+          allProds.find(
+            (p) =>
+              p.name.toLowerCase().includes(norm) ||
+              (p.ean13 || '').toLowerCase().includes(norm) ||
+              (p.sku || '').toLowerCase().includes(norm)
+          ) || null;
+      }
+
+      if (!matchedProd) {
+        return res.status(404).json({ error: `Aucun produit trouvé pour le code « ${rawCode} ».` });
+      }
+
+      const [imgs, prodAuctions, brandRows, catRows, subCatRows, supRows, warRows, condRows] = await Promise.all([
+        db.select().from(productImages).where(eq(productImages.productId, matchedProd.id)),
+        db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.productId, matchedProd.id)),
+        matchedProd.brandId ? db.select().from(brands).where(eq(brands.id, matchedProd.brandId)).limit(1) : Promise.resolve([]),
+        matchedProd.categoryId ? db.select().from(categories).where(eq(categories.id, matchedProd.categoryId)).limit(1) : Promise.resolve([]),
+        matchedProd.subCategoryId ? db.select().from(categories).where(eq(categories.id, matchedProd.subCategoryId)).limit(1) : Promise.resolve([]),
+        matchedProd.defaultSupplierId ? db.select().from(suppliers).where(eq(suppliers.id, matchedProd.defaultSupplierId)).limit(1) : Promise.resolve([]),
+        matchedProd.warrantyId ? db.select().from(productWarranties).where(eq(productWarranties.id, matchedProd.warrantyId)).limit(1) : Promise.resolve([]),
+        matchedProd.conditionId ? db.select().from(productConditions).where(eq(productConditions.id, matchedProd.conditionId)).limit(1) : Promise.resolve([]),
+      ]);
+
+      const cover = imgs.find((i) => i.isCover) || imgs[0] || null;
+      const internalStock = matchedVar ? matchedVar.internalStock : matchedProd.internalStock;
+      const virtualStock = matchedVar ? matchedVar.virtualStock : matchedProd.virtualStock;
+      const bufferStock = matchedVar ? matchedVar.bufferStock : matchedProd.bufferStock;
+      const sellableVirtual = Math.max(0, virtualStock - bufferStock);
+      const totalAvailableStock = internalStock + sellableVirtual;
+
+      const activeUnpaidLots = prodAuctions.filter((a) => a.status === 'live' || a.status === 'awaiting_payment');
+      const soldPaidLots = prodAuctions.filter((a) => a.status === 'paid');
+      const tiktokStockEntry = (matchedVar?.marketplaceStocks || matchedProd.marketplaceStocks || []).find(
+        (m) => m.marketplaceCode?.toLowerCase().includes('tiktok')
+      );
+
+      const { cfg } = await getTikTokModuleAndConfig();
+      const meta = (matchedProd.tiktokAuctionMeta || {}) as ProductTikTokAuctionMeta;
+      const suggestedStartPrice =
+        meta.startPriceTtc && meta.startPriceTtc > 0
+          ? round2(meta.startPriceTtc)
+          : cfg.defaultStartPriceMode === 'percent_ttc'
+          ? round2(Math.max(1, matchedProd.salePriceTtc * (cfg.defaultStartPricePct / 100)))
+          : cfg.defaultStartPriceMode === 'manual'
+          ? round2(Math.max(1, matchedProd.salePriceTtc * 0.5))
+          : 1;
+
+      res.json({
+        product: {
+          id: matchedProd.id,
+          variantId: matchedVar?.id ?? null,
+          variantLabel: matchedVar?.label ?? '',
+          sku: matchedVar?.sku || matchedProd.sku,
+          ean13: matchedVar?.ean13 || matchedProd.ean13,
+          mpn: matchedVar?.manufacturerCode || matchedProd.manufacturerCode,
+          name: matchedProd.name,
+          shortDescription: matchedProd.shortDescription,
+          description: matchedProd.description,
+          coverImageUrl: cover?.url || '',
+          images: imgs.map((i) => i.url),
+          brandName: brandRows[0]?.name || '',
+          categoryName: catRows[0]?.name || '',
+          subCategoryName: subCatRows[0]?.name || '',
+          supplierName: supRows[0]?.name || '',
+          warrantyName: warRows[0]?.name || '',
+          conditionName: condRows[0]?.name || '',
+          purchasePriceHt: round2(matchedVar ? matchedVar.purchasePriceHt : matchedProd.purchasePriceHt),
+          recommendedPriceTtc: round2(matchedVar ? matchedVar.salePriceTtc : matchedProd.salePriceTtc),
+          salePriceHt: round2(matchedVar ? matchedVar.salePriceHt : matchedProd.salePriceHt),
+          internalStock,
+          virtualStock,
+          bufferStock,
+          tiktokStock: tiktokStockEntry?.quantity ?? 0,
+          totalAvailableStock,
+          unpaidActiveAuctionCount: activeUnpaidLots.length,
+          paidAuctionsCount: soldPaidLots.length,
+          isActive: matchedProd.isActive && !matchedProd.isDraft,
+          tiktokChannel: (matchedProd.tiktokChannel || 'both') as ProductTikTokChannel,
+          tiktokAuctionMeta: meta,
+          suggestedStartPrice,
+          suggestedBidStep: meta.bidStepEur && meta.bidStepEur > 0 ? meta.bidStepEur : cfg.defaultBidStepEur,
+          marketLinks: buildMarketReferenceLinks(matchedProd),
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur scan code-barres.' });
+    }
+  });
+
+  // Sessions Live
+  router.post('/tiktok/sessions', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const schema = z.object({
+      action: z.enum(['start', 'end']),
+      title: z.string().max(160).optional(),
+      tiktokLiveId: z.string().max(120).optional(),
+      sessionId: z.number().int().positive().optional(),
+      notes: z.string().max(500).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Données session invalides.' });
+
+    try {
+      if (parsed.data.action === 'end') {
+        const targetId = parsed.data.sessionId;
+        if (targetId) {
+          await db
+            .update(tiktokLiveSessions)
+            .set({ status: 'ended', endedAt: new Date(), notes: parsed.data.notes || '' })
+            .where(eq(tiktokLiveSessions.id, targetId));
+        } else {
+          await db
+            .update(tiktokLiveSessions)
+            .set({ status: 'ended', endedAt: new Date() })
+            .where(eq(tiktokLiveSessions.status, 'active'));
+        }
+        res.json({ ok: true, status: 'ended' });
+        return;
+      }
+
+      // Clôturer toute session active avant d'en démarrer une nouvelle
+      await db
+        .update(tiktokLiveSessions)
+        .set({ status: 'ended', endedAt: new Date() })
+        .where(eq(tiktokLiveSessions.status, 'active'));
+
+      const [session] = await db
+        .insert(tiktokLiveSessions)
+        .values({
+          title: parsed.data.title?.trim() || `Live TikTok ${new Date().toLocaleDateString('fr-FR')}`,
+          tiktokLiveId: parsed.data.tiktokLiveId?.trim() || '',
+          status: 'active',
+          notes: parsed.data.notes?.trim() || '',
+        })
+        .returning();
+      res.json({ ok: true, session });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur session Live.' });
+    }
+  });
+
+  // Créer un lot (en file d'attente ou immédiatement en direct)
+  router.post('/tiktok/auctions', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const schema = z.object({
+      productId: z.number().int().positive(),
+      variantId: z.number().int().positive().nullable().optional(),
+      saleType: z.enum(['live_auction', 'live_flash', 'fixed_live', 'tiktok_shop']).optional(),
+      startingPriceTtc: z.number().min(0.01).optional(),
+      bidStepEur: z.number().min(0.5).optional(),
+      reservePriceTtc: z.number().min(0).optional(),
+      quantity: z.number().int().min(1).max(999).default(1),
+      auctionDurationSec: z.number().int().min(5).max(3600).optional(),
+      paymentTimeoutSec: z.number().int().min(15).max(86400).optional(),
+      launchImmediately: z.boolean().default(true),
+      notes: z.string().max(400).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Paramètres de lot invalides.' });
+
+    try {
+      const { cfg } = await getTikTokModuleAndConfig();
+      if (!cfg.liveAuctionEnabled && parsed.data.saleType !== 'tiktok_shop') {
+        return res.status(400).json({
+          error: 'Les enchères en Live sont désactivées dans les réglages du module TikTok Shop. Activez-les pour lancer un lot.',
+        });
+      }
+
+      const [prod] = await db.select().from(products).where(eq(products.id, parsed.data.productId)).limit(1);
+      if (!prod) return res.status(404).json({ error: 'Produit introuvable.' });
+
+      if (prod.tiktokChannel === 'shop_only' && parsed.data.saleType !== 'tiktok_shop') {
+        return res.status(400).json({
+          error: 'Ce produit est configuré « Boutique TikTok uniquement ». Modifiez son canal TikTok pour le mettre aux enchères Live.',
+        });
+      }
+
+      const imgs = await db.select().from(productImages).where(eq(productImages.productId, prod.id));
+      const cover = imgs.find((i) => i.isCover) || imgs[0] || null;
+      const [activeSess] = await db
+        .select()
+        .from(tiktokLiveSessions)
+        .where(eq(tiktokLiveSessions.status, 'active'))
+        .orderBy(desc(tiktokLiveSessions.id))
+        .limit(1);
+
+      const now = new Date();
+      const duration = parsed.data.auctionDurationSec ?? cfg.defaultAuctionDurationSec;
+      const timeout = parsed.data.paymentTimeoutSec ?? cfg.paymentTimeoutSec;
+      const startPrice =
+        parsed.data.startingPriceTtc ??
+        (prod.tiktokAuctionMeta?.startPriceTtc || (cfg.defaultStartPriceMode === 'percent_ttc' ? round2(Math.max(1, prod.salePriceTtc * (cfg.defaultStartPricePct / 100))) : 1));
+
+      if (parsed.data.launchImmediately) {
+        // Clôture visuelle de tout ancien lot resté "live"
+        await db
+          .update(tiktokLiveAuctions)
+          .set({ status: 'draft', updatedAt: now })
+          .where(eq(tiktokLiveAuctions.status, 'live'));
+      }
+
+      const [created] = await db
+        .insert(tiktokLiveAuctions)
+        .values({
+          lotNumber: buildLotNumber(),
+          sessionId: activeSess?.id ?? null,
+          productId: prod.id,
+          variantId: parsed.data.variantId ?? null,
+          productSku: prod.sku,
+          productEan: prod.ean13,
+          productTitle: prod.name,
+          productImageUrl: cover?.url || '',
+          recommendedPriceTtc: round2(prod.salePriceTtc),
+          saleType: parsed.data.saleType || (cfg.auctionType === 'flash_1eur' ? 'live_flash' : cfg.auctionType === 'fixed_live' ? 'fixed_live' : 'live_auction'),
+          status: parsed.data.launchImmediately ? 'live' : 'draft',
+          startingPriceTtc: round2(startPrice),
+          bidStepEur: round2(parsed.data.bidStepEur ?? prod.tiktokAuctionMeta?.bidStepEur ?? cfg.defaultBidStepEur),
+          reservePriceTtc: round2(parsed.data.reservePriceTtc ?? prod.tiktokAuctionMeta?.reservePriceTtc ?? 0),
+          winningPriceTtc: 0,
+          quantity: parsed.data.quantity,
+          auctionDurationSec: duration,
+          paymentTimeoutSec: timeout,
+          startedAt: parsed.data.launchImmediately ? now : null,
+          endedAt: parsed.data.launchImmediately ? new Date(now.getTime() + duration * 1000) : null,
+          stockReserved: false, // JAMAIS réservé avant paiement effectif
+          stockDeducted: false,
+          paymentStatus: 'pending',
+          notes: parsed.data.notes?.trim() || '',
+        })
+        .returning();
+
+      res.json({ ok: true, auction: created });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur création lot TikTok Live.' });
+    }
+  });
+
+  // Lancer un lot brouillon en direct
+  router.post('/tiktok/auctions/:id/start', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      const [lot] = await db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, id)).limit(1);
+      if (!lot) return res.status(404).json({ error: 'Lot introuvable.' });
+      const now = new Date();
+      await db.update(tiktokLiveAuctions).set({ status: 'draft', updatedAt: now }).where(eq(tiktokLiveAuctions.status, 'live'));
+      const [updated] = await db
+        .update(tiktokLiveAuctions)
+        .set({
+          status: 'live',
+          startedAt: now,
+          endedAt: new Date(now.getTime() + (lot.auctionDurationSec || 30) * 1000),
+          stockReserved: false,
+          updatedAt: now,
+        })
+        .where(eq(tiktokLiveAuctions.id, id))
+        .returning();
+      res.json({ ok: true, auction: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur lancement lot.' });
+    }
+  });
+
+  // Adjuger un lot → passe en attente paiement avec chrono SANS réserver le stock
+  router.post('/tiktok/auctions/:id/adjudicate', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID invalide.' });
+    const schema = z.object({
+      winningPriceTtc: z.number().min(0.01),
+      buyerTiktokHandle: z.string().min(1).max(120),
+      buyerFullName: z.string().max(160).optional(),
+      buyerEmail: z.string().max(160).optional(),
+      buyerPhone: z.string().max(60).optional(),
+      buyerAddress: z.string().max(250).optional(),
+      buyerPostalCode: z.string().max(20).optional(),
+      buyerCity: z.string().max(100).optional(),
+      buyerCountry: z.string().max(10).optional(),
+      tiktokOrderRef: z.string().max(120).optional(),
+      paymentTimeoutSec: z.number().int().min(15).max(86400).optional(),
+      alreadyPaid: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Informations adjudicataire invalides.' });
+
+    try {
+      const { cfg } = await getTikTokModuleAndConfig();
+      const [lot] = await db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, id)).limit(1);
+      if (!lot) return res.status(404).json({ error: 'Lot introuvable.' });
+
+      const timeoutSec = parsed.data.paymentTimeoutSec ?? lot.paymentTimeoutSec ?? cfg.paymentTimeoutSec;
+      const now = new Date();
+      const deadline = new Date(now.getTime() + timeoutSec * 1000);
+
+      await db
+        .update(tiktokLiveAuctions)
+        .set({
+          status: 'awaiting_payment',
+          paymentStatus: 'pending',
+          winningPriceTtc: round2(parsed.data.winningPriceTtc),
+          buyerTiktokHandle: parsed.data.buyerTiktokHandle.trim(),
+          buyerFullName: parsed.data.buyerFullName?.trim() || '',
+          buyerEmail: parsed.data.buyerEmail?.trim() || '',
+          buyerPhone: parsed.data.buyerPhone?.trim() || '',
+          buyerAddress: parsed.data.buyerAddress?.trim() || '',
+          buyerPostalCode: parsed.data.buyerPostalCode?.trim() || '',
+          buyerCity: parsed.data.buyerCity?.trim() || '',
+          buyerCountry: (parsed.data.buyerCountry || 'FR').trim().toUpperCase(),
+          tiktokOrderRef: parsed.data.tiktokOrderRef?.trim() || '',
+          endedAt: now,
+          paymentTimeoutSec: timeoutSec,
+          paymentDeadlineAt: deadline,
+          stockReserved: cfg.reserveStockOnWin, // FALSE par défaut !
+          updatedAt: now,
+        })
+        .where(eq(tiktokLiveAuctions.id, id));
+
+      if (parsed.data.alreadyPaid) {
+        const result = await finalizeAuctionPaymentAndCreateOrder(id, parsed.data);
+        res.json({ ok: true, ...result });
+        return;
+      }
+
+      const [updated] = await db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, id)).limit(1);
+      await logEmployeeAction(
+        req,
+        'adjudicate',
+        'tiktok_live_auction',
+        `Lot ${lot.lotNumber} adjugé à ${parsed.data.buyerTiktokHandle} (${round2(parsed.data.winningPriceTtc)} €) — en attente paiement ${timeoutSec}s (stock NON réservé).`
+      );
+      res.json({ ok: true, auction: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur adjudication enchère.' });
+    }
+  });
+
+  // Valider le paiement → import client + création commande + déduction stock
+  router.post('/tiktok/auctions/:id/mark-paid', async (req, res) => {
+    if (!enforcePermission(req, res, 'orders', 'write')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      const result = await finalizeAuctionPaymentAndCreateOrder(id, req.body || {});
+      await logEmployeeAction(
+        req,
+        'mark_paid',
+        'tiktok_live_auction',
+        `Paiement TikTok confirmé pour lot #${id} → Commande ${(result as any).order?.reference || result.auction.orderNumber}.`
+      );
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur validation paiement.' });
+    }
+  });
+
+  // Marquer un paiement échoué
+  router.post('/tiktok/auctions/:id/mark-failed', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID invalide.' });
+    const reason = String(req.body?.reason || 'Paiement refusé / échoué sur TikTok').slice(0, 300);
+    try {
+      const [updated] = await db
+        .update(tiktokLiveAuctions)
+        .set({
+          status: 'failed_payment',
+          paymentStatus: 'failed',
+          stockReserved: false,
+          cancelReason: reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(tiktokLiveAuctions.id, id))
+        .returning();
+      if (!updated) return res.status(404).json({ error: 'Lot introuvable.' });
+      res.json({ ok: true, auction: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur mise à jour paiement échoué.' });
+    }
+  });
+
+  // Annuler une enchère même remportée (demande client en live)
+  router.post('/tiktok/auctions/:id/cancel', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID invalide.' });
+    const reason = String(req.body?.reason || 'Annulation demandée en live par le client').slice(0, 300);
+    try {
+      const { cfg } = await getTikTokModuleAndConfig();
+      const [lot] = await db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, id)).limit(1);
+      if (!lot) return res.status(404).json({ error: 'Lot introuvable.' });
+
+      if (lot.stockDeducted && cfg.restoreStockOnCancel) {
+        await restoreProductStockForAuction(lot.productId, lot.variantId, lot.quantity || 1);
+      }
+
+      const [updated] = await db
+        .update(tiktokLiveAuctions)
+        .set({
+          status: 'cancelled',
+          paymentStatus: lot.stockDeducted ? 'refunded' : 'cancelled',
+          stockReserved: false,
+          stockDeducted: lot.stockDeducted && !cfg.restoreStockOnCancel ? true : false,
+          cancelledAt: new Date(),
+          cancelReason: reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(tiktokLiveAuctions.id, id))
+        .returning();
+
+      await logEmployeeAction(req, 'cancel', 'tiktok_live_auction', `Lot ${lot.lotNumber} annulé (${reason}).`);
+      res.json({ ok: true, auction: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur annulation enchère.' });
+    }
+  });
+
+  // Remettre en vente en 1 clic
+  router.post('/tiktok/auctions/:id/relist', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID invalide.' });
+    const launchImmediately = Boolean(req.body?.launchImmediately);
+    try {
+      const [lot] = await db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, id)).limit(1);
+      if (!lot) return res.status(404).json({ error: 'Lot introuvable.' });
+
+      const now = new Date();
+      if (launchImmediately) {
+        await db.update(tiktokLiveAuctions).set({ status: 'draft', updatedAt: now }).where(eq(tiktokLiveAuctions.status, 'live'));
+      }
+
+      const [relisted] = await db
+        .insert(tiktokLiveAuctions)
+        .values({
+          lotNumber: buildLotNumber(),
+          sessionId: lot.sessionId,
+          productId: lot.productId,
+          variantId: lot.variantId,
+          productSku: lot.productSku,
+          productEan: lot.productEan,
+          productTitle: lot.productTitle,
+          productImageUrl: lot.productImageUrl,
+          recommendedPriceTtc: lot.recommendedPriceTtc,
+          saleType: lot.saleType,
+          status: launchImmediately ? 'live' : 'draft',
+          startingPriceTtc: lot.startingPriceTtc,
+          bidStepEur: lot.bidStepEur,
+          reservePriceTtc: lot.reservePriceTtc,
+          winningPriceTtc: 0,
+          quantity: lot.quantity,
+          auctionDurationSec: lot.auctionDurationSec,
+          paymentTimeoutSec: lot.paymentTimeoutSec,
+          startedAt: launchImmediately ? now : null,
+          endedAt: launchImmediately ? new Date(now.getTime() + (lot.auctionDurationSec || 30) * 1000) : null,
+          stockReserved: false,
+          stockDeducted: false,
+          paymentStatus: 'pending',
+          notes: `Remise en vente du lot ${lot.lotNumber}`,
+        })
+        .returning();
+
+      await db
+        .update(tiktokLiveAuctions)
+        .set({ status: 'relisted', updatedAt: now })
+        .where(eq(tiktokLiveAuctions.id, lot.id));
+
+      res.json({ ok: true, auction: relisted });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur remise en vente.' });
+    }
+  });
+
+  router.delete('/tiktok/auctions/:id', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID invalide.' });
+    await db.delete(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, id));
+    res.json({ ok: true });
+  });
+
+  router.post('/tiktok/expire-sweep', async (_req, res) => {
+    const { cfg } = await getTikTokModuleAndConfig();
+    const expiredCount = await expireOverdueAuctions(cfg);
+    res.json({ ok: true, expiredCount });
+  });
+
+  // Affectation en masse du canal TikTok sur les produits (par fournisseur, catégorie, marque, statut ou IDs)
+  router.post('/tiktok/products/bulk-channel', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const schema = z.object({
+      tiktokChannel: z.enum(['both', 'shop_only', 'live_auction_only', 'disabled']),
+      productIds: z.array(z.number().int().positive()).optional(),
+      filters: z
+        .object({
+          supplierId: z.number().int().positive().nullable().optional(),
+          categoryId: z.number().int().positive().nullable().optional(),
+          brandId: z.number().int().positive().nullable().optional(),
+          search: z.string().max(120).optional(),
+        })
+        .optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Paramètres invalides.' });
+
+    try {
+      let targetIds: number[] = [];
+      if (parsed.data.productIds && parsed.data.productIds.length > 0) {
+        targetIds = parsed.data.productIds;
+      } else {
+        const allProds = await db.select().from(products);
+        const f = parsed.data.filters || {};
+        const q = (f.search || '').trim().toLowerCase();
+        targetIds = allProds
+          .filter((p) => {
+            if (f.supplierId && p.defaultSupplierId !== f.supplierId) return false;
+            if (f.categoryId && p.categoryId !== f.categoryId) return false;
+            if (f.brandId && p.brandId !== f.brandId) return false;
+            if (q && !`${p.name} ${p.sku} ${p.ean13}`.toLowerCase().includes(q)) return false;
+            return true;
+          })
+          .map((p) => p.id);
+      }
+
+      if (targetIds.length === 0) return res.json({ ok: true, updatedCount: 0 });
+      await db
+        .update(products)
+        .set({ tiktokChannel: parsed.data.tiktokChannel, updatedAt: new Date() })
+        .where(inArray(products.id, targetIds));
+
+      await logEmployeeAction(
+        req,
+        'bulk_tiktok_channel',
+        'product',
+        `Canal TikTok « ${parsed.data.tiktokChannel} » appliqué à ${targetIds.length} produit(s).`
+      );
+      res.json({ ok: true, updatedCount: targetIds.length });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur mise à jour canal TikTok.' });
+    }
+  });
+
+  // Mise à jour unitaire canal + prix départ / liens marché
+  router.put('/tiktok/products/:id/meta', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID produit invalide.' });
+    const schema = z.object({
+      tiktokChannel: z.enum(['both', 'shop_only', 'live_auction_only', 'disabled']),
+      tiktokAuctionMeta: z
+        .object({
+          startPriceTtc: z.number().min(0).nullable().optional(),
+          reservePriceTtc: z.number().min(0).nullable().optional(),
+          bidStepEur: z.number().min(0).nullable().optional(),
+          referenceLinks: z
+            .array(z.object({ label: z.string().max(120), url: z.string().max(500) }))
+            .optional(),
+          liveNotes: z.string().max(500).optional(),
+        })
+        .optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Données TikTok produit invalides.' });
+
+    const [updated] = await db
+      .update(products)
+      .set({
+        tiktokChannel: parsed.data.tiktokChannel,
+        ...(parsed.data.tiktokAuctionMeta ? { tiktokAuctionMeta: parsed.data.tiktokAuctionMeta } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(products.id, id))
+      .returning();
+    if (!updated) return res.status(404).json({ error: 'Produit introuvable.' });
+    res.json({ ok: true, product: updated });
+  });
+
+  // Import manuel / API d'une commande Boutique TikTok ou Enchère TikTok
+  router.post('/tiktok/orders/import', async (req, res) => {
+    if (!enforcePermission(req, res, 'orders', 'write')) return;
+    const schema = z.object({
+      saleType: z.enum(['tiktok_shop', 'live_auction']).default('tiktok_shop'),
+      skuOrEan: z.string().min(1),
+      quantity: z.number().int().min(1).default(1),
+      unitPriceTtc: z.number().min(0.01),
+      buyerTiktokHandle: z.string().min(1),
+      buyerFullName: z.string().optional(),
+      buyerEmail: z.string().optional(),
+      buyerPhone: z.string().optional(),
+      buyerAddress: z.string().optional(),
+      buyerPostalCode: z.string().optional(),
+      buyerCity: z.string().optional(),
+      buyerCountry: z.string().optional(),
+      tiktokOrderRef: z.string().optional(),
+      isPaid: z.boolean().default(true),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Données commande TikTok invalides.' });
+
+    try {
+      const { cfg } = await getTikTokModuleAndConfig();
+      const norm = parsed.data.skuOrEan.trim().toLowerCase();
+      const allProds = await db.select().from(products);
+      const prod =
+        allProds.find((p) => p.sku.toLowerCase() === norm || p.ean13.toLowerCase() === norm) || null;
+      const now = new Date();
+      const imgs = prod ? await db.select().from(productImages).where(eq(productImages.productId, prod.id)) : [];
+      const cover = imgs.find((i) => i.isCover) || imgs[0] || null;
+
+      const [lot] = await db
+        .insert(tiktokLiveAuctions)
+        .values({
+          lotNumber: parsed.data.saleType === 'tiktok_shop' ? `TTS-${Date.now().toString().slice(-6)}` : buildLotNumber(),
+          productId: prod?.id ?? null,
+          productSku: prod?.sku || parsed.data.skuOrEan.trim(),
+          productEan: prod?.ean13 || '',
+          productTitle: prod?.name || `Article TikTok ${parsed.data.skuOrEan.trim()}`,
+          productImageUrl: cover?.url || '',
+          recommendedPriceTtc: prod ? round2(prod.salePriceTtc) : round2(parsed.data.unitPriceTtc),
+          saleType: parsed.data.saleType,
+          status: 'awaiting_payment',
+          startingPriceTtc: round2(parsed.data.unitPriceTtc),
+          winningPriceTtc: round2(parsed.data.unitPriceTtc),
+          quantity: parsed.data.quantity,
+          paymentTimeoutSec: cfg.paymentTimeoutSec,
+          paymentDeadlineAt: new Date(now.getTime() + cfg.paymentTimeoutSec * 1000),
+          buyerTiktokHandle: parsed.data.buyerTiktokHandle.trim(),
+          buyerFullName: parsed.data.buyerFullName?.trim() || '',
+          buyerEmail: parsed.data.buyerEmail?.trim() || '',
+          buyerPhone: parsed.data.buyerPhone?.trim() || '',
+          buyerAddress: parsed.data.buyerAddress?.trim() || '',
+          buyerPostalCode: parsed.data.buyerPostalCode?.trim() || '',
+          buyerCity: parsed.data.buyerCity?.trim() || '',
+          buyerCountry: (parsed.data.buyerCountry || 'FR').trim().toUpperCase(),
+          tiktokOrderRef: parsed.data.tiktokOrderRef?.trim() || '',
+          stockReserved: false,
+          stockDeducted: false,
+          paymentStatus: 'pending',
+        })
+        .returning();
+
+      if (parsed.data.isPaid) {
+        const result = await finalizeAuctionPaymentAndCreateOrder(lot.id, parsed.data);
+        res.json({ ok: true, importedToOrders: true, ...result });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        importedToOrders: false,
+        message: 'Vente enregistrée en attente de paiement (stock NON réservé).',
+        auction: lot,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur import commande TikTok.' });
+    }
+  });
+
+  return router;
+}
+
+// Webhook public temps réel TikTok Shop / TikTok Live (protégé par secret si configuré)
+export function createTikTokWebhookRouter() {
+  const router = Router();
+
+  router.post('/event', async (req, res) => {
+    try {
+      const { cfg } = await getTikTokModuleAndConfig();
+      if (cfg.webhookSecret) {
+        const provided = String(req.headers['x-tiktok-webhook-secret'] || req.body?.secret || '');
+        const a = Buffer.from(provided);
+        const b = Buffer.from(cfg.webhookSecret);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          return res.status(401).json({ error: 'Signature webhook TikTok invalide.' });
+        }
+      }
+
+      const eventType = String(req.body?.event || req.body?.type || '').toLowerCase();
+      const ref = String(req.body?.tiktokOrderRef || req.body?.order_id || req.body?.lotNumber || '').trim();
+      const auctionId = req.body?.auctionId ? Number(req.body.auctionId) : null;
+
+      let targetLot: (typeof tiktokLiveAuctions.$inferSelect) | null = null;
+      if (auctionId && Number.isInteger(auctionId)) {
+        targetLot = (await db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, auctionId)).limit(1))[0] || null;
+      } else if (ref) {
+        const all = await db.select().from(tiktokLiveAuctions).orderBy(desc(tiktokLiveAuctions.id)).limit(100);
+        targetLot = all.find((a) => a.lotNumber === ref || a.tiktokOrderRef === ref || a.tiktokAuctionRef === ref) || null;
+      }
+
+      if ((eventType === 'order_paid' || eventType === 'payment_succeeded') && targetLot) {
+        const result = await finalizeAuctionPaymentAndCreateOrder(targetLot.id, req.body);
+        res.json({ ok: true, handled: eventType, ...result });
+        return;
+      }
+
+      if ((eventType === 'payment_failed' || eventType === 'order_failed') && targetLot) {
+        await db
+          .update(tiktokLiveAuctions)
+          .set({ status: 'failed_payment', paymentStatus: 'failed', stockReserved: false, updatedAt: new Date() })
+          .where(eq(tiktokLiveAuctions.id, targetLot.id));
+        res.json({ ok: true, handled: eventType });
+        return;
+      }
+
+      if ((eventType === 'order_cancelled' || eventType === 'auction_cancelled') && targetLot) {
+        if (targetLot.stockDeducted && cfg.restoreStockOnCancel) {
+          await restoreProductStockForAuction(targetLot.productId, targetLot.variantId, targetLot.quantity || 1);
+        }
+        await db
+          .update(tiktokLiveAuctions)
+          .set({ status: 'cancelled', paymentStatus: 'cancelled', stockReserved: false, cancelledAt: new Date(), updatedAt: new Date() })
+          .where(eq(tiktokLiveAuctions.id, targetLot.id));
+        res.json({ ok: true, handled: eventType });
+        return;
+      }
+
+      await db.insert(moduleLogs).values({
+        moduleCode: 'tiktok_shop',
+        level: 'info',
+        action: `webhook_${eventType || 'event'}`,
+        message: `Événement webhook TikTok reçu (${eventType || 'unknown'}${ref ? ` · ${ref}` : ''}).`,
+      });
+      res.json({ ok: true, received: true, event: eventType || 'unknown' });
+    } catch (err: any) {
+      console.error('[TikTok webhook]', err);
+      res.status(500).json({ error: err?.message || 'Erreur traitement webhook TikTok.' });
+    }
+  });
+
+  return router;
+}

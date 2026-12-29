@@ -2095,6 +2095,12 @@ export function createPlatformExpansionAdminRouter(
             warrantyId: item.warrantyId ? Number(item.warrantyId) : null,
             conditionId: item.conditionId ? Number(item.conditionId) : null,
             supplierDocs: docsList,
+            tiktokChannel:
+              item.tiktokChannel === 'shop_only' ||
+              item.tiktokChannel === 'live_auction_only' ||
+              item.tiktokChannel === 'disabled'
+                ? item.tiktokChannel
+                : 'both',
             hasVariants: validVariants.length > 0,
             isDraft,
             isActive: !isDraft,

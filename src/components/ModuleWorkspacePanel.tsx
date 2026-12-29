@@ -30,6 +30,7 @@ import { MarketplaceCronCenterView } from './MarketplaceCronCenterView.tsx';
 import { ListColumnsConfigPanel } from './ListColumnsConfigModal.tsx';
 import { DropshippingSupplierHubPanel } from './DropshippingSupplierHubPanel.tsx';
 import { MarketplaceGoogleHubPanel } from './MarketplaceGoogleHubPanel.tsx';
+import { TikTokLiveCenterPanel } from './TikTokLiveCenterPanel.tsx';
 import { GoogleAdsCenterView } from './GoogleAdsCenterView.tsx';
 import {
   MyPosPaymentPanel,
@@ -105,7 +106,7 @@ function getCompanionShortcut(mod: ErpModule): { label: string; target: AdminMen
     return { label: 'Ouvrir la Comptabilité EBP', target: 'accounting' };
   }
   if (mod.category === 'seo') {
-    return { label: 'Ouvrir IA / SEO', target: 'ai' };
+    return { label: 'Ouvrir Marketplaces & Google', target: 'marketplaces_google' };
   }
   if (mod.category === 'video_ai') {
     return { label: 'Ouvrir le Catalogue', target: 'catalog' };
@@ -555,6 +556,27 @@ export const ModuleWorkspacePanel: React.FC<ModuleWorkspacePanelProps> = ({
                 <div className="text-sm font-bold text-amber-950">Module Centre Google ADS désactivé</div>
                 <p className="text-xs text-amber-800 max-w-lg mx-auto">
                   Activez ce module avec le bouton « Activer » en haut à droite pour accéder au cockpit complet Centre Google ADS (campagnes, Merchant Center, audit produits, Webmaster).
+                </p>
+              </div>
+            )}
+          </div>
+        ) : subtab === 'settings' && mod.code === 'tiktok_shop' ? (
+          <div className="p-3.5">
+            {mod.isEnabled ? (
+              <TikTokLiveCenterPanel
+                module={mod}
+                data={data}
+                onRefresh={onRefresh}
+                onToast={onToast}
+                canWrite={canWrite}
+                onNavigateMenu={onNavigateMenu}
+              />
+            ) : (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-6 text-center space-y-2">
+                <AlertTriangle className="w-6 h-6 text-amber-600 mx-auto" />
+                <div className="text-sm font-bold text-amber-950">Module TikTok Shop &amp; Enchères Live désactivé</div>
+                <p className="text-xs text-amber-800 max-w-lg mx-auto">
+                  Activez ce module avec le bouton « Activer » en haut à droite pour ouvrir le Cockpit Live Enchères, le scanner code-barres, le lecteur radio live et la synchro Boutique TikTok.
                 </p>
               </div>
             )}
