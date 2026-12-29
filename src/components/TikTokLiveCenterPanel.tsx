@@ -24,6 +24,7 @@ import {
   Store,
   Timer,
   Trash2,
+  Users,
   XCircle,
   AlertTriangle,
 } from 'lucide-react';
@@ -34,6 +35,12 @@ import { SafeRichHtmlDisplay } from './RichHtmlEditor.tsx';
 import { MarketplaceGoogleHubPanel } from './MarketplaceGoogleHubPanel.tsx';
 import { TikTokRadioConsole } from './TikTokRadioConsole.tsx';
 import { TikTokLiveStreamPanel, type LiveChatMessageItem } from './TikTokLiveStreamPanel.tsx';
+import { TikTokLogo } from './TikTokLogo.tsx';
+import {
+  TikTokLiveStatsPanel,
+  type TikTokFinancialStats,
+  type TikTokSessionStatRow,
+} from './TikTokLiveStatsPanel.tsx';
 
 interface TikTokLiveConfig {
   liveAuctionEnabled: boolean;
@@ -142,6 +149,15 @@ interface ScannedProductPayload {
   marketLinks: Array<{ label: string; url: string; isCustom: boolean }>;
 }
 
+interface ConnectedEmployee {
+  key: string;
+  id: number | null;
+  name: string;
+  email: string;
+  joinedAt: string;
+  lastSeenAt: string;
+}
+
 interface OverviewPayload {
   moduleEnabled: boolean;
   config: TikTokLiveConfig;
@@ -151,7 +167,11 @@ interface OverviewPayload {
   liveAuction: TikTokAuctionRow | null;
   draftQueue: TikTokAuctionRow[];
   last15Finished: TikTokAuctionRow[];
+  sessionAuctions?: TikTokAuctionRow[];
   auctions: TikTokAuctionRow[];
+  connectedEmployees?: ConnectedEmployee[];
+  globalStats?: TikTokFinancialStats;
+  sessionStats?: TikTokSessionStatRow[];
   channelCounts: { both: number; shop_only: number; live_auction_only: number; disabled: number };
   kpis: {
     totalRevenueTtc: number;
@@ -172,9 +192,38 @@ interface Props {
   onToast: (msg: string, type?: 'success' | 'error') => void;
   canWrite: boolean;
   onNavigateMenu?: (menuId: string) => void;
+  initialFullscreen?: boolean;
+  onExitGlobalFullscreen?: () => void;
+  initialSubTab?: SubTab;
 }
 
 type SubTab = 'live_cockpit' | 'shop_channels' | 'settings_api' | 'history_stats';
+
+const CANCEL_REASON_PRESETS = [
+  'Demande client en live',
+  'Erreur d’enchère / montant',
+  'Rupture de stock constatée',
+  'Client injoignable',
+];
+
+function formatElapsed(startIso: string | null | undefined, nowMs: number): string {
+  if (!startIso) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - new Date(startIso).getTime()) / 1000));
+  const hh = Math.floor(diffSec / 3600);
+  const mm = Math.floor((diffSec % 3600) / 60);
+  if (hh > 0) return `${hh}h${String(mm).padStart(2, '0')}m`;
+  return `${mm} min`;
+}
+
+function formatDurationMin(joinedAtIso: string, nowMs: number): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - new Date(joinedAtIso).getTime()) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 1) return '<1 min';
+  if (mins < 60) return `${mins} min`;
+  const hh = Math.floor(mins / 60);
+  const mm = mins % 60;
+  return `${hh}h${String(mm).padStart(2, '0')}`;
+}
 
 const CHANNEL_LABELS: Record<'both' | 'shop_only' | 'live_auction_only' | 'disabled', string> = {
   both: 'Boutique + Enchères Live',
@@ -222,8 +271,11 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
   onToast,
   canWrite,
   onNavigateMenu,
+  initialFullscreen = false,
+  onExitGlobalFullscreen,
+  initialSubTab = 'live_cockpit',
 }) => {
-  const [subTab, setSubTab] = useState<SubTab>('live_cockpit');
+  const [subTab, setSubTab] = useState<SubTab>(initialSubTab);
   const [overview, setOverview] = useState<OverviewPayload | null>(null);
   const [cfgDraft, setCfgDraft] = useState<TikTokLiveConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -266,14 +318,18 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
   const [sessionTitle, setSessionTitle] = useState('');
   const [sessionLiveId, setSessionLiveId] = useState('');
 
-  // Filtre des 15 dernières enchères
+  // Filtre & recherche des enchères (toutes celles du Live actif en plein écran)
   const [finishedFilter, setFinishedFilter] = useState<string>('all');
-  const [cancellingId, setCancellingId] = useState<number | null>(null);
+  const [auctionSearch, setAuctionSearch] = useState<string>('');
+  const [cancelModalLot, setCancelModalLot] = useState<TikTokAuctionRow | null>(null);
   const [cancelReason, setCancelReason] = useState('Demande client en live');
+  const [cancelRelistMode, setCancelRelistMode] = useState<'keep_stock' | 'relist_now' | 'relist_queue'>('keep_stock');
+  const [cancelBusy, setCancelBusy] = useState(false);
 
-  // Mode Plein Écran (Régie Live sans scroll)
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  // Mode Plein Écran (Régie Live sans scroll) + présence multi-employés
+  const [isFullscreen, setIsFullscreen] = useState(Boolean(initialFullscreen));
   const [showFsQuickSettings, setShowFsQuickSettings] = useState(false);
+  const [connectedEmployees, setConnectedEmployees] = useState<ConnectedEmployee[]>([]);
 
   // Flux Live TikTok & Messages clients
   const [chatMessages, setChatMessages] = useState<LiveChatMessageItem[]>([]);
@@ -330,6 +386,9 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
       if (!silent) setLoading(true);
       const res = await apiFetch<OverviewPayload>('/api/tiktok/overview');
       setOverview(res);
+      if (Array.isArray(res.connectedEmployees)) {
+        setConnectedEmployees(res.connectedEmployees);
+      }
       setCfgDraft((prev) => prev || res.config);
       if (res.autoExpiredCount > 0) {
         onToast(`${res.autoExpiredCount} enchère(s) expirée(s) non payée(s) — stock libre non réservé.`);
@@ -411,19 +470,63 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
     } catch {
       // ignore
     }
-  }, []);
+    onExitGlobalFullscreen?.();
+  }, [onExitGlobalFullscreen]);
+
+  // Présence temps réel multi-employés lorsque le panneau plein écran est ouvert
+  useEffect(() => {
+    if (!isFullscreen) return;
+    let active = true;
+    const sendPresence = (action: 'join' | 'heartbeat' | 'leave') => {
+      void apiFetch<{ connectedEmployees?: ConnectedEmployee[] }>('/api/tiktok/presence', {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      })
+        .then((res) => {
+          if (active && Array.isArray(res?.connectedEmployees)) {
+            setConnectedEmployees(res.connectedEmployees);
+          }
+        })
+        .catch(() => {});
+    };
+    sendPresence('join');
+    const hb = window.setInterval(() => sendPresence('heartbeat'), 10000);
+    const onUnload = () => {
+      try {
+        navigator.sendBeacon?.(
+          '/api/tiktok/presence',
+          new Blob([JSON.stringify({ action: 'leave' })], { type: 'application/json' })
+        );
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      active = false;
+      window.clearInterval(hb);
+      window.removeEventListener('beforeunload', onUnload);
+      void apiFetch('/api/tiktok/presence', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'leave' }),
+      }).catch(() => {});
+    };
+  }, [isFullscreen]);
 
   useEffect(() => {
     if (!isFullscreen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsFullscreen(false);
-        setShowFsQuickSettings(false);
+        if (cancelModalLot) {
+          setCancelModalLot(null);
+          return;
+        }
+        exitFullscreen();
       }
     };
     const onFsChange = () => {
       if (!document.fullscreenElement) {
-        // Garde le mode CSS uniquement si l'utilisateur n'a pas pressé Échap depuis le mode natif
+        // Garde le mode CSS plein écran actif tant que l'utilisateur n'a pas quitté explicitement
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -432,7 +535,7 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('fullscreenchange', onFsChange);
     };
-  }, [isFullscreen]);
+  }, [isFullscreen, cancelModalLot, exitFullscreen]);
 
   // Application volume radio + ducking voix
   useEffect(() => {
@@ -617,17 +720,39 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
     }
   };
 
-  const handleConfirmCancel = async (lotId: number) => {
+  const openCancelModal = (lot: TikTokAuctionRow) => {
+    setCancelModalLot(lot);
+    setCancelReason('Demande client en live');
+    setCancelRelistMode('keep_stock');
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!cancelModalLot) return;
+    setCancelBusy(true);
     try {
-      await apiFetch(`/api/tiktok/auctions/${lotId}/cancel`, {
+      const res = await apiFetch<{
+        ok: boolean;
+        cancelledOrderRef?: string;
+        relistedAuction?: TikTokAuctionRow | null;
+      }>(`/api/tiktok/auctions/${cancelModalLot.id}/cancel`, {
         method: 'POST',
-        body: JSON.stringify({ reason: cancelReason.trim() || 'Annulation demandée en live par le client' }),
+        body: JSON.stringify({
+          reason: cancelReason.trim() || 'Annulation demandée en live par le client',
+          relistMode: cancelRelistMode,
+        }),
       });
-      setCancellingId(null);
-      onToast('Enchère annulée — stock libre disponible pour remise en vente.');
+      const parts = ['Enchère annulée'];
+      if (res.cancelledOrderRef) parts.push(`commande ${res.cancelledOrderRef} annulée (note privée ajoutée)`);
+      if (cancelRelistMode === 'relist_now') parts.push('produit remis en enchère EN DIRECT');
+      else if (cancelRelistMode === 'relist_queue') parts.push('produit ajouté à la file d’attente');
+      else parts.push('produit conservé en stock');
+      setCancelModalLot(null);
+      onToast(`${parts.join(' · ')}.`);
       await Promise.all([loadOverview(true), onRefresh()]);
     } catch (e: any) {
       onToast(e?.message || 'Erreur annulation.', 'error');
+    } finally {
+      setCancelBusy(false);
     }
   };
 
@@ -804,6 +929,19 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
     return list.filter((a) => a.status === finishedFilter);
   }, [overview?.last15Finished, finishedFilter]);
 
+  const filteredSessionAuctions = useMemo(() => {
+    const source = overview?.sessionAuctions && overview.sessionAuctions.length >= 0
+      ? overview.sessionAuctions
+      : (overview?.last15Finished || []);
+    const q = auctionSearch.trim().toLowerCase();
+    return source.filter((a) => {
+      if (finishedFilter !== 'all' && a.status !== finishedFilter) return false;
+      if (!q) return true;
+      const hay = `${a.buyerTiktokHandle} ${a.buyerFullName} ${a.productTitle} ${a.productSku} ${a.lotNumber} ${a.orderNumber}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [overview?.sessionAuctions, overview?.last15Finished, finishedFilter, auctionSearch]);
+
   const filteredChannelProducts = useMemo(() => {
     const q = chanSearch.trim().toLowerCase();
     return data.products.filter((p) => {
@@ -944,6 +1082,8 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
       {/* Audio persistant pour la radio live (ne s'arrête pas quand on change de sous-onglet) */}
       <audio ref={audioRef} preload="none" className="hidden" />
 
+      {!initialFullscreen && (
+        <>
       {/* Sous-onglets dédiés au module TikTok */}
       <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 text-white px-3 py-2 rounded-xl border border-slate-800">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1586,24 +1726,12 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCancellingId(liveLot.id)}
+                        onClick={() => openCancelModal(liveLot)}
                         className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 text-white rounded-md font-semibold cursor-pointer"
                       >
                         Annuler
                       </button>
                     </div>
-                    {cancellingId === liveLot.id && (
-                      <div className="flex items-center gap-1.5 bg-black/40 p-1.5 rounded">
-                        <input
-                          value={cancelReason}
-                          onChange={(e) => setCancelReason(e.target.value)}
-                          placeholder="Motif annulation client…"
-                          className="flex-1 px-2 py-1 rounded text-[11px] bg-white text-slate-900"
-                        />
-                        <button type="button" onClick={() => void handleConfirmCancel(liveLot.id)} className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold cursor-pointer">Confirmer</button>
-                        <button type="button" onClick={() => setCancellingId(null)} className="px-1.5 py-1 bg-white/20 text-white rounded text-[10px] cursor-pointer">Non</button>
-                      </div>
-                    )}
                   </div>
                 </div>
               )}
@@ -1727,19 +1855,6 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                             </div>
                           )}
 
-                          {cancellingId === a.id && (
-                            <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded">
-                              <input
-                                value={cancelReason}
-                                onChange={(e) => setCancelReason(e.target.value)}
-                                placeholder="Motif annulation client…"
-                                className="flex-1 px-2 py-1 border border-slate-300 rounded text-[11px] bg-white"
-                              />
-                              <button type="button" onClick={() => void handleConfirmCancel(a.id)} className="px-2 py-1 bg-red-600 text-white rounded text-[10px] font-bold cursor-pointer">Confirmer</button>
-                              <button type="button" onClick={() => setCancellingId(null)} className="px-1.5 py-1 bg-white border border-slate-300 rounded text-[10px] cursor-pointer">Non</button>
-                            </div>
-                          )}
-
                           {/* Actions rapides */}
                           <div className="flex flex-wrap items-center gap-1 text-[10px]">
                             {!a.stockReserved && a.status === 'awaiting_payment' && (
@@ -1757,8 +1872,8 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                                 </button>
                               </>
                             )}
-                            {['awaiting_payment', 'paid'].includes(a.status) && canWrite && cancellingId !== a.id && (
-                              <button type="button" onClick={() => setCancellingId(a.id)} className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded font-semibold cursor-pointer inline-flex items-center gap-0.5">
+                            {['awaiting_payment', 'paid'].includes(a.status) && canWrite && (
+                              <button type="button" onClick={() => openCancelModal(a)} className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded font-semibold cursor-pointer inline-flex items-center gap-0.5">
                                 <XCircle className="w-3 h-3" /> Annuler (client)
                               </button>
                             )}
@@ -2063,21 +2178,30 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
       {/* SOUS-ONGLET 4 : HISTORIQUE & STATS */}
       {subTab === 'history_stats' && overview && (
         <div className="space-y-4">
-          <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5 text-center">
-            {[
-              { label: 'CA Live Encaissé', val: `${overview.kpis.totalRevenueTtc.toFixed(2)} €`, cls: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
-              { label: 'Enchères Payées', val: String(overview.kpis.paidCount), cls: 'bg-white border-slate-200 text-slate-900' },
-              { label: 'Conversion Paiement', val: `${overview.kpis.paymentConversionPct}%`, cls: 'bg-indigo-50 border-indigo-200 text-indigo-900' },
-              { label: 'Panier Moyen', val: `${overview.kpis.avgWinningTtc.toFixed(2)} €`, cls: 'bg-white border-slate-200 text-slate-900' },
-              { label: 'Expirées Non Payées', val: String(overview.kpis.expiredCount), cls: 'bg-orange-50 border-orange-200 text-orange-900' },
-              { label: 'Échouées / Annulées', val: String(overview.kpis.failedCount + overview.kpis.cancelledCount), cls: 'bg-red-50 border-red-200 text-red-900' },
-            ].map((k) => (
-              <div key={k.label} className={`border rounded-xl p-3 ${k.cls}`}>
-                <div className="text-[10px] uppercase font-semibold">{k.label}</div>
-                <div className="text-lg font-black font-mono mt-0.5">{k.val}</div>
-              </div>
-            ))}
-          </div>
+          {overview.globalStats && overview.sessionStats ? (
+            <TikTokLiveStatsPanel
+              globalStats={overview.globalStats}
+              sessionStats={overview.sessionStats}
+              activeSessionId={overview.activeSession?.id ?? null}
+              onOpenFullscreen={enterFullscreen}
+            />
+          ) : (
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5 text-center">
+              {[
+                { label: 'CA Live Encaissé', val: `${overview.kpis.totalRevenueTtc.toFixed(2)} €`, cls: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
+                { label: 'Enchères Payées', val: String(overview.kpis.paidCount), cls: 'bg-white border-slate-200 text-slate-900' },
+                { label: 'Conversion Paiement', val: `${overview.kpis.paymentConversionPct}%`, cls: 'bg-indigo-50 border-indigo-200 text-indigo-900' },
+                { label: 'Panier Moyen', val: `${overview.kpis.avgWinningTtc.toFixed(2)} €`, cls: 'bg-white border-slate-200 text-slate-900' },
+                { label: 'Expirées Non Payées', val: String(overview.kpis.expiredCount), cls: 'bg-orange-50 border-orange-200 text-orange-900' },
+                { label: 'Échouées / Annulées', val: String(overview.kpis.failedCount + overview.kpis.cancelledCount), cls: 'bg-red-50 border-red-200 text-red-900' },
+              ].map((k) => (
+                <div key={k.label} className={`border rounded-xl p-3 ${k.cls}`}>
+                  <div className="text-[10px] uppercase font-semibold">{k.label}</div>
+                  <div className="text-lg font-black font-mono mt-0.5">{k.val}</div>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
@@ -2127,23 +2251,35 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
           </div>
         </div>
       )}
+        </>
+      )}
 
       {/* ===================================================================== */}
       {/* FENÊTRE RÉGIE PLEIN ÉCRAN (SANS SCROLL GLOBAL — TOUT SUR 1 ÉCRAN)      */}
       {/* ===================================================================== */}
       {isFullscreen && (
         <div className="fixed inset-0 z-[90] h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 flex flex-col">
-          {/* BARRE SUPÉRIEURE COMPACTE (48px) */}
-          <header className="h-12 px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Gavel className="w-4 h-4 text-rose-500 shrink-0" />
+          {/* BARRE SUPÉRIEURE COMPACTE (52px) */}
+          <header className="min-h-12 py-1.5 px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-6 h-6 rounded bg-white text-black flex items-center justify-center shrink-0">
+                <TikTokLogo className="w-3.5 h-3.5" />
+              </div>
               <span className="text-xs font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-                Régie TikTok Live Enchères
+                Régie TikTok Live
               </span>
-              <span className="text-slate-600" aria-hidden="true">|</span>
-              <span className="text-[11px] font-medium text-slate-300 truncate max-w-[200px]">
-                {overview?.activeSession ? overview.activeSession.title : 'Session prête'}
-              </span>
+              <span className="text-slate-700" aria-hidden="true">|</span>
+              {overview?.activeSession ? (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-300 whitespace-nowrap shrink-0">
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                  <span className="truncate max-w-[160px]">{overview.activeSession.title}</span>
+                  <span className="font-mono tabular-nums text-white bg-rose-600/80 px-1.5 py-0.5 rounded text-[10px]">
+                    {formatElapsed(overview.activeSession.startedAt, nowMs)}
+                  </span>
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">Session prête</span>
+              )}
               <button
                 type="button"
                 onClick={handleSessionToggle}
@@ -2158,23 +2294,35 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
               </button>
             </div>
 
-            {/* Indicateurs clés temps réel (sans pilules encombrantes) */}
-            <div className="hidden lg:flex items-center gap-4 text-[11px] font-mono tabular-nums text-slate-300 shrink-0">
-              <span>
-                CA : <strong className="text-emerald-400">{(overview?.kpis.totalRevenueTtc || 0).toFixed(2)} €</strong>
-              </span>
-              <span className="text-slate-700">·</span>
-              <span>
-                Payées : <strong className="text-white">{overview?.kpis.paidCount || 0}</strong>
-              </span>
-              <span className="text-slate-700">·</span>
-              <span>
-                Attente : <strong className="text-amber-400">{overview?.kpis.awaitingPaymentCount || 0}</strong>
-              </span>
-              <span className="text-slate-700">·</span>
-              <span className={cfgDraft?.reserveStockOnWin ? 'text-amber-300' : 'text-emerald-400'}>
-                {cfgDraft?.reserveStockOnWin ? 'Stock réservé' : 'Stock NON réservé'}
-              </span>
+            {/* Indicateurs clés + présence employés en plein écran */}
+            <div className="hidden lg:flex items-center gap-3 text-[11px] min-w-0">
+              {connectedEmployees.length > 0 && (
+                <div
+                  className="flex items-center gap-1.5 text-sky-300 bg-sky-950/60 border border-sky-500/40 px-2 py-0.5 rounded min-w-0 max-w-[340px]"
+                  title={connectedEmployees.map((e) => `${e.name} (connecté depuis ${formatDurationMin(e.joinedAt, nowMs)})`).join(' · ')}
+                >
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate font-medium">
+                    Connectés :{' '}
+                    <strong className="text-white">
+                      {connectedEmployees.map((e) => `${e.name} (${formatDurationMin(e.joinedAt, nowMs)})`).join(', ')}
+                    </strong>
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center gap-2.5 font-mono tabular-nums text-slate-300 shrink-0 whitespace-nowrap">
+                <span>
+                  CA : <strong className="text-emerald-400">{(overview?.kpis.totalRevenueTtc || 0).toFixed(2)} €</strong>
+                </span>
+                <span className="text-slate-700">·</span>
+                <span>
+                  Payées : <strong className="text-white">{overview?.kpis.paidCount || 0}</strong>
+                </span>
+                <span className="text-slate-700">·</span>
+                <span>
+                  Attente : <strong className="text-amber-400">{overview?.kpis.awaitingPaymentCount || 0}</strong>
+                </span>
+              </div>
             </div>
 
             {/* Actions droite */}
@@ -2654,24 +2802,12 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCancellingId(liveLot.id)}
+                      onClick={() => openCancelModal(liveLot)}
                       className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
                     >
                       Annuler
                     </button>
                   </div>
-                  {cancellingId === liveLot.id && (
-                    <div className="flex items-center gap-1.5 bg-slate-950 p-1.5 rounded border border-slate-700">
-                      <input
-                        value={cancelReason}
-                        onChange={(e) => setCancelReason(e.target.value)}
-                        placeholder="Motif annulation…"
-                        className="flex-1 min-w-0 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] text-white"
-                      />
-                      <button type="button" onClick={() => void handleConfirmCancel(liveLot.id)} className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold cursor-pointer">Confirmer</button>
-                      <button type="button" onClick={() => setCancellingId(null)} className="px-1.5 py-1 bg-slate-800 text-slate-300 rounded text-[10px] cursor-pointer">Non</button>
-                    </div>
-                  )}
                 </div>
               ) : (
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2 shrink-0">
@@ -2697,16 +2833,44 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* 15 DERNIÈRES ENCHÈRES & ÉTAT DES PAIEMENTS */}
+              {/* TOUTES LES ENCHÈRES DU LIVE EN COURS + RECHERCHE */}
               <div className="flex-1 min-h-0 bg-slate-900 border border-amber-500/35 rounded-xl flex flex-col overflow-hidden">
                 <div className="px-3 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                    <Clock className="w-4 h-4 text-amber-400" />
-                    <span>15 Dernières Enchères &amp; Paiements</span>
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-white min-w-0">
+                    <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span className="truncate">
+                      {overview?.activeSession
+                        ? `Enchères du Live (${filteredSessionAuctions.length})`
+                        : `Toutes les enchères récentes (${filteredSessionAuctions.length})`}
+                    </span>
                   </div>
-                  <span className="text-[10px] font-mono tabular-nums text-amber-300 font-bold">
+                  <span className="text-[10px] font-mono tabular-nums text-amber-300 font-bold shrink-0">
                     Attente : {overview?.kpis.awaitingPaymentCount || 0}
                   </span>
+                </div>
+
+                {/* Barre de recherche rapide pour retrouver une enchère à annuler */}
+                <div className="px-2.5 py-1.5 border-b border-slate-800 bg-slate-950/40 shrink-0">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={auctionSearch}
+                      onChange={(e) => setAuctionSearch(e.target.value)}
+                      placeholder="Rechercher @pseudo, nom, produit, SKU ou lot…"
+                      className="w-full pl-7 pr-6 py-1 rounded bg-slate-900 border border-slate-700 focus:border-amber-400 text-[11px] text-white placeholder-slate-500 outline-none"
+                    />
+                    {auctionSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setAuctionSearch('')}
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer"
+                        title="Effacer la recherche"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Filtres statut */}
@@ -2734,14 +2898,14 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                   ))}
                 </div>
 
-                {/* Liste scrollable en interne uniquement */}
+                {/* Liste scrollable en interne uniquement (plus récentes en haut) */}
                 <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800">
-                  {filteredFinished.length === 0 ? (
+                  {filteredSessionAuctions.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500">
-                      Aucune enchère terminée pour ce filtre.
+                      Aucune enchère trouvée pour ce filtre ou cette recherche.
                     </div>
                   ) : (
-                    filteredFinished.map((a) => {
+                    filteredSessionAuctions.map((a) => {
                       const payCd = a.status === 'awaiting_payment' ? formatCountdown(a.paymentDeadlineAt, nowMs) : null;
                       const statusText =
                         a.status === 'paid'
@@ -2783,31 +2947,6 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                             </div>
                           )}
 
-                          {cancellingId === a.id && (
-                            <div className="flex items-center gap-1 bg-slate-950 p-1.5 rounded border border-slate-700">
-                              <input
-                                value={cancelReason}
-                                onChange={(e) => setCancelReason(e.target.value)}
-                                placeholder="Motif annulation…"
-                                className="flex-1 min-w-0 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] text-white"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => void handleConfirmCancel(a.id)}
-                                className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold cursor-pointer"
-                              >
-                                OK
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setCancellingId(null)}
-                                className="px-1.5 py-1 bg-slate-800 text-slate-300 rounded text-[10px] cursor-pointer"
-                              >
-                                Non
-                              </button>
-                            </div>
-                          )}
-
                           <div className="flex flex-wrap items-center gap-1 text-[10px]">
                             {a.status === 'awaiting_payment' && canWrite && (
                               <>
@@ -2828,10 +2967,10 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                                 </button>
                               </>
                             )}
-                            {['awaiting_payment', 'paid'].includes(a.status) && canWrite && cancellingId !== a.id && (
+                            {['awaiting_payment', 'paid'].includes(a.status) && canWrite && (
                               <button
                                 type="button"
-                                onClick={() => setCancellingId(a.id)}
+                                onClick={() => openCancelModal(a)}
                                 className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-semibold cursor-pointer inline-flex items-center gap-0.5"
                               >
                                 <XCircle className="w-3 h-3" />
@@ -2876,6 +3015,136 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                 onToast={onToast}
               />
             </section>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODALE COMPLÈTE D'ANNULATION D'ENCHÈRE (+ ANNULATION COMMANDE ERP)    */}
+      {/* ===================================================================== */}
+      {cancelModalLot && (
+        <div className="fixed inset-0 z-[110] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white text-slate-900 rounded-xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="px-5 py-3.5 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <XCircle className="w-5 h-5 text-rose-600 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">Annuler l’enchère {cancelModalLot.lotNumber}</h3>
+                  <p className="text-[11px] text-rose-800 truncate">
+                    {cancelModalLot.productTitle} · {cancelModalLot.buyerTiktokHandle || 'Sans client'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !cancelBusy && setCancelModalLot(null)}
+                className="text-slate-500 hover:text-slate-800 text-lg leading-none cursor-pointer px-1"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              {cancelModalLot.orderNumber && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="leading-snug">
+                    La commande ERP associée <strong>{cancelModalLot.orderNumber}</strong> sera automatiquement{' '}
+                    <strong>annulée</strong> avec une <strong>note privée interne</strong> indiquant le motif du client.
+                  </p>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-800">Motif communiqué par le client *</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {CANCEL_REASON_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setCancelReason(preset)}
+                      className={`px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                        cancelReason === preset
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={2}
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="Précisez la raison du client…"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:border-rose-500 outline-none"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-800">Que faire du produit après annulation ?</label>
+                <div className="space-y-1.5">
+                  {[
+                    {
+                      id: 'keep_stock' as const,
+                      title: 'Conserver en stock (ne pas remettre en vente)',
+                      desc: 'Le lot reste annulé et le stock reste disponible dans le catalogue.',
+                    },
+                    {
+                      id: 'relist_now' as const,
+                      title: 'Remettre immédiatement aux enchères EN DIRECT',
+                      desc: 'Crée un nouveau lot avec les mêmes paramètres et le lance tout de suite.',
+                    },
+                    {
+                      id: 'relist_queue' as const,
+                      title: 'Ajouter à la file d’attente des enchères',
+                      desc: 'Prépare un nouveau lot en brouillon à relancer quand vous le souhaitez.',
+                    },
+                  ].map((opt) => (
+                    <label
+                      key={opt.id}
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                        cancelRelistMode === opt.id
+                          ? 'bg-indigo-50 border-indigo-400'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="cancelRelistMode"
+                        checked={cancelRelistMode === opt.id}
+                        onChange={() => setCancelRelistMode(opt.id)}
+                        className="mt-0.5"
+                      />
+                      <div>
+                        <div className="font-bold text-slate-900">{opt.title}</div>
+                        <div className="text-[11px] text-slate-500">{opt.desc}</div>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={cancelBusy}
+                onClick={() => setCancelModalLot(null)}
+                className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Fermer
+              </button>
+              <button
+                type="button"
+                disabled={cancelBusy || !cancelReason.trim()}
+                onClick={() => void handleConfirmCancel()}
+                className="px-4 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                {cancelBusy ? 'Annulation…' : 'Confirmer l’annulation'}
+              </button>
+            </div>
           </div>
         </div>
       )}

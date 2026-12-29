@@ -73,6 +73,198 @@ const liveChatBuffer: TikTokLiveChatMessage[] = [];
 let liveViewerCount = 0;
 let lastChatWebhookAt: string | null = null;
 
+// Présence temps réel des employés connectés au panneau plein écran TikTok Live
+interface TikTokPresenceEntry {
+  key: string;
+  id: number | null;
+  name: string;
+  email: string;
+  joinedAt: string;
+  lastSeenAt: string;
+}
+const PRESENCE_TTL_MS = 45_000;
+const livePresenceMap = new Map<string, TikTokPresenceEntry>();
+
+function pruneAndListPresence(): TikTokPresenceEntry[] {
+  const cutoff = Date.now() - PRESENCE_TTL_MS;
+  for (const [k, v] of livePresenceMap.entries()) {
+    if (new Date(v.lastSeenAt).getTime() < cutoff) {
+      livePresenceMap.delete(k);
+    }
+  }
+  return Array.from(livePresenceMap.values()).sort(
+    (a, b) => new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime()
+  );
+}
+
+function resolveEmployeeIdentity(req: any): { key: string; id: number | null; name: string; email: string } {
+  const emp = req.employee;
+  const email = String(emp?.email || req.dbUser?.email || '').trim().toLowerCase();
+  const id = typeof emp?.id === 'number' ? emp.id : null;
+  const name = String(emp?.name || '').trim() || email || 'Administrateur';
+  const key = id !== null ? `emp_${id}` : `mail_${email || name.toLowerCase()}`;
+  return { key, id, name, email };
+}
+
+function computeAuctionFinancialStats(
+  rows: Array<typeof tiktokLiveAuctions.$inferSelect>,
+  ordersById: Map<number, typeof orders.$inferSelect>,
+  productsById: Map<number, typeof products.$inferSelect>
+) {
+  let totalRevenueTtc = 0;
+  let totalRevenueHt = 0;
+  let totalPurchaseCostHt = 0;
+  let totalShippingHt = 0;
+  let totalTax = 0;
+  let netMarginHt = 0;
+
+  let paidCount = 0;
+  let paidAmountTtc = 0;
+  let awaitingPaymentCount = 0;
+  let awaitingPaymentAmountTtc = 0;
+  let reservedUnpaidCount = 0;
+  let reservedUnpaidAmountTtc = 0;
+  let expiredCount = 0;
+  let expiredAmountTtc = 0;
+  let failedCount = 0;
+  let failedAmountTtc = 0;
+  let cancelledCount = 0;
+  let cancelledAmountTtc = 0;
+  let relistedCount = 0;
+
+  for (const a of rows) {
+    const qty = Math.max(1, Number(a.quantity) || 1);
+    const amountTtc = round2(Number(a.winningPriceTtc > 0 ? a.winningPriceTtc : a.startingPriceTtc) * qty);
+    const linkedOrder = a.orderId ? ordersById.get(a.orderId) : undefined;
+    const prod = a.productId ? productsById.get(a.productId) : undefined;
+
+    if (a.status === 'paid') {
+      paidCount += 1;
+      paidAmountTtc += amountTtc;
+      totalRevenueTtc += amountTtc;
+      if (linkedOrder) {
+        const revHt = Number(linkedOrder.subtotalHt) || amountTtc / 1.2;
+        const costHt = Number(linkedOrder.costTotalHt) || ((Number(prod?.purchasePriceHt) || 0) * qty);
+        const shipHt = Number(linkedOrder.shippingHt) || 0;
+        const tax = Number(linkedOrder.taxTotal) || (amountTtc - revHt);
+        totalRevenueHt += revHt;
+        totalPurchaseCostHt += costHt;
+        totalShippingHt += shipHt;
+        totalTax += tax;
+        netMarginHt += revHt - costHt - shipHt;
+      } else {
+        const revHt = amountTtc / 1.2;
+        const costHt = (Number(prod?.purchasePriceHt) || 0) * qty;
+        totalRevenueHt += revHt;
+        totalPurchaseCostHt += costHt;
+        totalTax += amountTtc - revHt;
+        netMarginHt += revHt - costHt;
+      }
+    } else if (a.status === 'awaiting_payment') {
+      awaitingPaymentCount += 1;
+      awaitingPaymentAmountTtc += amountTtc;
+      if (a.stockReserved) {
+        reservedUnpaidCount += 1;
+        reservedUnpaidAmountTtc += amountTtc;
+      }
+    } else if (a.status === 'expired_unpaid') {
+      expiredCount += 1;
+      expiredAmountTtc += amountTtc;
+    } else if (a.status === 'failed_payment') {
+      failedCount += 1;
+      failedAmountTtc += amountTtc;
+    } else if (a.status === 'cancelled') {
+      cancelledCount += 1;
+      cancelledAmountTtc += amountTtc;
+    } else if (a.status === 'relisted') {
+      relistedCount += 1;
+    }
+  }
+
+  const decidedCount = paidCount + expiredCount + failedCount + cancelledCount;
+  return {
+    totalLotsCount: rows.length,
+    totalRevenueTtc: round2(totalRevenueTtc),
+    totalRevenueHt: round2(totalRevenueHt),
+    totalPurchaseCostHt: round2(totalPurchaseCostHt),
+    totalShippingHt: round2(totalShippingHt),
+    totalTax: round2(totalTax),
+    netMarginHt: round2(netMarginHt),
+    netMarginRatePct: totalRevenueHt > 0 ? round2((netMarginHt / totalRevenueHt) * 100) : 0,
+    paidCount,
+    paidAmountTtc: round2(paidAmountTtc),
+    awaitingPaymentCount,
+    awaitingPaymentAmountTtc: round2(awaitingPaymentAmountTtc),
+    reservedUnpaidCount,
+    reservedUnpaidAmountTtc: round2(reservedUnpaidAmountTtc),
+    expiredCount,
+    expiredAmountTtc: round2(expiredAmountTtc),
+    failedCount,
+    failedAmountTtc: round2(failedAmountTtc),
+    cancelledCount,
+    cancelledAmountTtc: round2(cancelledAmountTtc),
+    relistedCount,
+    avgWinningTtc: paidCount > 0 ? round2(totalRevenueTtc / paidCount) : 0,
+    paymentConversionPct: decidedCount > 0 ? round2((paidCount / decidedCount) * 100) : 0,
+  };
+}
+
+async function buildTikTokSessionStatsPayload(
+  allAuctions: Array<typeof tiktokLiveAuctions.$inferSelect>,
+  sessions: Array<typeof tiktokLiveSessions.$inferSelect>,
+  allProds: Array<typeof products.$inferSelect>
+) {
+  const orderIds = Array.from(
+    new Set(allAuctions.map((a) => a.orderId).filter((id): id is number => typeof id === 'number' && id > 0))
+  );
+  const linkedOrders = orderIds.length > 0
+    ? await db.select().from(orders).where(inArray(orders.id, orderIds))
+    : [];
+  const ordersById = new Map<number, typeof orders.$inferSelect>();
+  for (const o of linkedOrders) ordersById.set(o.id, o);
+
+  const productsById = new Map<number, typeof products.$inferSelect>();
+  for (const p of allProds) productsById.set(p.id, p);
+
+  const globalStats = computeAuctionFinancialStats(allAuctions, ordersById, productsById);
+
+  const sessionStats: Array<{
+    sessionId: number | null;
+    title: string;
+    tiktokLiveId: string;
+    status: string;
+    startedAt: string;
+    endedAt: string | null;
+    stats: ReturnType<typeof computeAuctionFinancialStats>;
+  }> = sessions.map((s) => {
+    const sRows = allAuctions.filter((a) => a.sessionId === s.id);
+    return {
+      sessionId: s.id,
+      title: s.title,
+      tiktokLiveId: s.tiktokLiveId,
+      status: s.status,
+      startedAt: s.startedAt.toISOString(),
+      endedAt: s.endedAt ? s.endedAt.toISOString() : null,
+      stats: computeAuctionFinancialStats(sRows, ordersById, productsById),
+    };
+  });
+
+  const orphanRows = allAuctions.filter((a) => !a.sessionId);
+  if (orphanRows.length > 0) {
+    sessionStats.push({
+      sessionId: null,
+      title: 'Hors session Live (lots directs / Boutique)',
+      tiktokLiveId: '',
+      status: 'ended',
+      startedAt: orphanRows[orphanRows.length - 1].createdAt.toISOString(),
+      endedAt: orphanRows[0].createdAt.toISOString(),
+      stats: computeAuctionFinancialStats(orphanRows, ordersById, productsById),
+    });
+  }
+
+  return { globalStats, sessionStats };
+}
+
 function extractBidAmountFromText(text: string): number | null {
   const m = text.match(/(?:^|\s)(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)\b/i)
     || text.match(/(?:^|\s)(?:je\s+prends?|moi|ench[eè]re|bid)\s*(?:a|à)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/i);
@@ -559,25 +751,88 @@ async function finalizeAuctionPaymentAndCreateOrder(
 export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmployeeAction: LogFn) {
   const router = Router();
 
+  // Statut global ultra-léger pour la barre supérieure du back-office (Live en cours + employés connectés)
+  router.get('/tiktok/live-status', async (_req, res) => {
+    try {
+      const sessions = await db.select().from(tiktokLiveSessions).orderBy(desc(tiktokLiveSessions.id)).limit(5);
+      const activeSession = sessions.find((s) => s.status === 'active') || null;
+      const connectedEmployees = pruneAndListPresence();
+      res.json({
+        activeSession: activeSession
+          ? {
+              id: activeSession.id,
+              title: activeSession.title,
+              tiktokLiveId: activeSession.tiktokLiveId,
+              startedAt: activeSession.startedAt.toISOString(),
+            }
+          : null,
+        connectedEmployees,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur statut Live TikTok.' });
+    }
+  });
+
+  // Heartbeat présence multi-employés en mode plein écran TikTok Live
+  router.post('/tiktok/presence', async (req, res) => {
+    const action = String(req.body?.action || 'heartbeat');
+    const ident = resolveEmployeeIdentity(req);
+    const nowIso = new Date().toISOString();
+
+    if (action === 'leave') {
+      livePresenceMap.delete(ident.key);
+    } else {
+      const existing = livePresenceMap.get(ident.key);
+      livePresenceMap.set(ident.key, {
+        ...ident,
+        joinedAt: existing?.joinedAt || nowIso,
+        lastSeenAt: nowIso,
+      });
+    }
+    res.json({ ok: true, connectedEmployees: pruneAndListPresence() });
+  });
+
+  // Endpoint léger de stats complètes TikTok Live (utilisé par le Tableau de bord principal)
+  router.get('/tiktok/stats', async (_req, res) => {
+    try {
+      const [sessions, allAuctions, allProds] = await Promise.all([
+        db.select().from(tiktokLiveSessions).orderBy(desc(tiktokLiveSessions.id)).limit(40),
+        db.select().from(tiktokLiveAuctions).orderBy(desc(tiktokLiveAuctions.createdAt)).limit(500),
+        db.select().from(products),
+      ]);
+      const activeSession = sessions.find((s) => s.status === 'active') || null;
+      const { globalStats, sessionStats } = await buildTikTokSessionStatsPayload(allAuctions, sessions, allProds);
+      res.json({
+        activeSessionId: activeSession?.id ?? null,
+        globalStats,
+        sessionStats,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur stats TikTok Live.' });
+    }
+  });
+
   router.get('/tiktok/overview', async (_req, res) => {
     try {
       const { mod, cfg } = await getTikTokModuleAndConfig();
       const autoExpiredCount = await expireOverdueAuctions(cfg);
 
-      const sessions = await db.select().from(tiktokLiveSessions).orderBy(desc(tiktokLiveSessions.id)).limit(20);
+      const [sessions, allAuctions, allProds] = await Promise.all([
+        db.select().from(tiktokLiveSessions).orderBy(desc(tiktokLiveSessions.id)).limit(40),
+        db.select().from(tiktokLiveAuctions).orderBy(desc(tiktokLiveAuctions.createdAt)).limit(500),
+        db.select().from(products),
+      ]);
       const activeSession = sessions.find((s) => s.status === 'active') || null;
-      const allAuctions = await db
-        .select()
-        .from(tiktokLiveAuctions)
-        .orderBy(desc(tiktokLiveAuctions.createdAt))
-        .limit(150);
 
       const liveAuction = allAuctions.find((a) => a.status === 'live') || null;
       const draftQueue = allAuctions.filter((a) => a.status === 'draft').reverse();
       const finishedStatuses = new Set(['awaiting_payment', 'paid', 'expired_unpaid', 'failed_payment', 'cancelled', 'relisted']);
       const last15Finished = allAuctions.filter((a) => finishedStatuses.has(a.status)).slice(0, 15);
+      // Toutes les enchères de la session active (sinon toutes les récentes), les plus récentes toujours en haut
+      const sessionAuctions = activeSession
+        ? allAuctions.filter((a) => finishedStatuses.has(a.status) && a.sessionId === activeSession.id)
+        : allAuctions.filter((a) => finishedStatuses.has(a.status));
 
-      const allProds = await db.select().from(products);
       const channelCounts = {
         both: allProds.filter((p) => (p.tiktokChannel || 'both') === 'both').length,
         shop_only: allProds.filter((p) => p.tiktokChannel === 'shop_only').length,
@@ -585,11 +840,7 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
         disabled: allProds.filter((p) => p.tiktokChannel === 'disabled').length,
       };
 
-      const paidRows = allAuctions.filter((a) => a.status === 'paid');
-      const totalRevenueTtc = round2(paidRows.reduce((acc, a) => acc + Number(a.winningPriceTtc || 0) * Math.max(1, a.quantity || 1), 0));
-      const decidedCount = allAuctions.filter((a) =>
-        ['paid', 'expired_unpaid', 'failed_payment', 'cancelled'].includes(a.status)
-      ).length;
+      const { globalStats, sessionStats } = await buildTikTokSessionStatsPayload(allAuctions, sessions, allProds);
 
       res.json({
         moduleEnabled: Boolean(mod?.isEnabled),
@@ -600,17 +851,21 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
         liveAuction,
         draftQueue,
         last15Finished,
+        sessionAuctions,
         auctions: allAuctions,
         channelCounts,
+        connectedEmployees: pruneAndListPresence(),
+        globalStats,
+        sessionStats,
         kpis: {
-          totalRevenueTtc,
-          paidCount: paidRows.length,
-          awaitingPaymentCount: allAuctions.filter((a) => a.status === 'awaiting_payment').length,
-          expiredCount: allAuctions.filter((a) => a.status === 'expired_unpaid').length,
-          failedCount: allAuctions.filter((a) => a.status === 'failed_payment').length,
-          cancelledCount: allAuctions.filter((a) => a.status === 'cancelled').length,
-          avgWinningTtc: paidRows.length > 0 ? round2(totalRevenueTtc / paidRows.length) : 0,
-          paymentConversionPct: decidedCount > 0 ? round2((paidRows.length / decidedCount) * 100) : 0,
+          totalRevenueTtc: globalStats.totalRevenueTtc,
+          paidCount: globalStats.paidCount,
+          awaitingPaymentCount: globalStats.awaitingPaymentCount,
+          expiredCount: globalStats.expiredCount,
+          failedCount: globalStats.failedCount,
+          cancelledCount: globalStats.cancelledCount,
+          avgWinningTtc: globalStats.avgWinningTtc,
+          paymentConversionPct: globalStats.paymentConversionPct,
         },
       });
     } catch (err: any) {
@@ -1079,19 +1334,60 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
     }
   });
 
-  // Annuler une enchère même remportée (demande client en live)
+  // Annuler une enchère même remportée (demande client en live) + annuler la commande ERP associée avec note privée + choix remise en vente
   router.post('/tiktok/auctions/:id/cancel', async (req, res) => {
     if (!enforcePermission(req, res, 'catalog', 'write')) return;
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID invalide.' });
-    const reason = String(req.body?.reason || 'Annulation demandée en live par le client').slice(0, 300);
+    const reason = String(req.body?.reason || 'Annulation demandée en live par le client').trim().slice(0, 300);
+    const relistModeRaw = String(req.body?.relistMode || 'keep_stock');
+    const relistMode: 'keep_stock' | 'relist_now' | 'relist_queue' =
+      relistModeRaw === 'relist_now' || relistModeRaw === 'relist_queue' ? relistModeRaw : 'keep_stock';
     try {
       const { cfg } = await getTikTokModuleAndConfig();
       const [lot] = await db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.id, id)).limit(1);
       if (!lot) return res.status(404).json({ error: 'Lot introuvable.' });
 
+      const now = new Date();
+      const actor = (req as any).employee?.name || (req as any).employee?.email || 'Admin';
+
       if (lot.stockDeducted && cfg.restoreStockOnCancel) {
         await restoreProductStockForAuction(lot.productId, lot.variantId, lot.quantity || 1);
+      }
+
+      // Annulation automatique de la commande ERP associée (si importée) avec note privée du motif client
+      let cancelledOrderRef = '';
+      if (lot.orderId) {
+        const [linkedOrder] = await db.select().from(orders).where(eq(orders.id, lot.orderId)).limit(1);
+        if (linkedOrder) {
+          const allStatuses = await db.select().from(orderStatuses);
+          const cancelStatus =
+            allStatuses.find((s) => /annul/i.test(s.name) || /cancel/i.test(s.code || '')) || null;
+          const stamp = now.toLocaleString('fr-FR');
+          const privateLine = `[ANNULATION LIVE TIKTOK — ${stamp} par ${actor}] Motif client : ${reason}`;
+          const nextNote = linkedOrder.internalNote
+            ? `${linkedOrder.internalNote}\n${privateLine}`
+            : privateLine;
+
+          await db
+            .update(orders)
+            .set({
+              ...(cancelStatus ? { statusId: cancelStatus.id } : {}),
+              paymentStatus: lot.stockDeducted ? 'rembourse' : 'annule',
+              internalNote: nextNote,
+              updatedAt: now,
+            })
+            .where(eq(orders.id, linkedOrder.id));
+
+          await db.insert(orderHistory).values({
+            orderId: linkedOrder.id,
+            statusId: cancelStatus?.id ?? linkedOrder.statusId ?? null,
+            statusName: cancelStatus?.name || 'Annulée',
+            comment: `Annulée depuis la régie TikTok Live (${lot.lotNumber}). Motif : ${reason}`,
+            createdBy: actor,
+          });
+          cancelledOrderRef = linkedOrder.reference;
+        }
       }
 
       const [updated] = await db
@@ -1101,15 +1397,59 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
           paymentStatus: lot.stockDeducted ? 'refunded' : 'cancelled',
           stockReserved: false,
           stockDeducted: lot.stockDeducted && !cfg.restoreStockOnCancel ? true : false,
-          cancelledAt: new Date(),
+          cancelledAt: now,
           cancelReason: reason,
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where(eq(tiktokLiveAuctions.id, id))
         .returning();
 
-      await logEmployeeAction(req, 'cancel', 'tiktok_live_auction', `Lot ${lot.lotNumber} annulé (${reason}).`);
-      res.json({ ok: true, auction: updated });
+      // Remise en vente optionnelle selon le choix de l'employé
+      let relistedAuction: (typeof tiktokLiveAuctions.$inferSelect) | null = null;
+      if (relistMode !== 'keep_stock' && lot.productId) {
+        const launchImmediately = relistMode === 'relist_now';
+        if (launchImmediately) {
+          await db.update(tiktokLiveAuctions).set({ status: 'draft', updatedAt: now }).where(eq(tiktokLiveAuctions.status, 'live'));
+        }
+        const [created] = await db
+          .insert(tiktokLiveAuctions)
+          .values({
+            lotNumber: buildLotNumber(),
+            sessionId: lot.sessionId,
+            productId: lot.productId,
+            variantId: lot.variantId,
+            productSku: lot.productSku,
+            productEan: lot.productEan,
+            productTitle: lot.productTitle,
+            productImageUrl: lot.productImageUrl,
+            recommendedPriceTtc: lot.recommendedPriceTtc,
+            saleType: lot.saleType,
+            status: launchImmediately ? 'live' : 'draft',
+            startingPriceTtc: lot.startingPriceTtc,
+            bidStepEur: lot.bidStepEur,
+            reservePriceTtc: lot.reservePriceTtc,
+            winningPriceTtc: 0,
+            quantity: lot.quantity,
+            auctionDurationSec: lot.auctionDurationSec,
+            paymentTimeoutSec: lot.paymentTimeoutSec,
+            startedAt: launchImmediately ? now : null,
+            endedAt: launchImmediately ? new Date(now.getTime() + (lot.auctionDurationSec || 30) * 1000) : null,
+            stockReserved: false,
+            stockDeducted: false,
+            paymentStatus: 'pending',
+            notes: `Remis en vente suite à l’annulation du lot ${lot.lotNumber} (${reason})`,
+          })
+          .returning();
+        relistedAuction = created;
+      }
+
+      await logEmployeeAction(
+        req,
+        'cancel',
+        'tiktok_live_auction',
+        `Lot ${lot.lotNumber} annulé (${reason})${cancelledOrderRef ? ` · Commande ${cancelledOrderRef} annulée` : ''}${relistMode !== 'keep_stock' ? ` · Remis en vente (${relistMode})` : ''}.`
+      );
+      res.json({ ok: true, auction: updated, cancelledOrderRef, relistedAuction });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Erreur annulation enchère.' });
     }

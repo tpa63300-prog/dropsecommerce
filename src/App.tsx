@@ -21,6 +21,7 @@ import {
   type SoftwareUpdateNoticePayload,
 } from './components/SoftwareUpdateInfoModal.tsx';
 import { AdminErrorBoundary } from './components/AdminErrorBoundary.tsx';
+import { TikTokLogo } from './components/TikTokLogo.tsx';
 
 // Chargement différé (Code-Splitting) des vues volumineuses pour une ouverture ultra-rapide vitrine + admin
 const StorefrontView = lazy(() => import('./components/StorefrontView.tsx').then((m) => ({ default: m.StorefrontView })));
@@ -41,6 +42,7 @@ const EbpAccountingView = lazy(() => import('./components/EbpAccountingView.tsx'
 const SavCenterView = lazy(() => import('./components/SavCenterView.tsx').then((m) => ({ default: m.SavCenterView })));
 const ModuleWorkspacePanel = lazy(() => import('./components/ModuleWorkspacePanel.tsx').then((m) => ({ default: m.ModuleWorkspacePanel })));
 const CustomMenuWorkspaceView = lazy(() => import('./components/CustomMenuWorkspaceView.tsx').then((m) => ({ default: m.CustomMenuWorkspaceView })));
+const TikTokLiveCenterPanel = lazy(() => import('./components/TikTokLiveCenterPanel.tsx').then((m) => ({ default: m.TikTokLiveCenterPanel })));
 import { GlobalAdminSearch } from './components/GlobalAdminSearch.tsx';
 import {
   AdminSidebarNav,
@@ -259,6 +261,12 @@ export default function App() {
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [embeddedPage, setEmbeddedPage] = useState<{ title: string; url: string } | null>(null);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [tiktokLiveModalOpen, setTiktokLiveModalOpen] = useState(false);
+  const [tiktokLiveStatus, setTiktokLiveStatus] = useState<{
+    activeSession: { id: number; title: string; tiktokLiveId: string; startedAt: string } | null;
+    connectedEmployees: Array<{ key: string; id: number | null; name: string; email: string; joinedAt: string; lastSeenAt: string }>;
+  }>({ activeSession: null, connectedEmployees: [] });
+  const [tiktokClockMs, setTiktokClockMs] = useState(Date.now());
   const [softwareUpdateNotice, setSoftwareUpdateNotice] = useState<{
     notice: SoftwareUpdateNoticePayload;
     isSuperAdmin: boolean;
@@ -416,6 +424,34 @@ export default function App() {
       cancelled = true;
     };
   }, [storefrontMode, employeeLocked, isAdminAuthenticated, data?.currentEmployee?.id]);
+
+  // Suivi global temps réel d'un Live TikTok en cours + employés connectés au mode plein écran
+  const refreshTikTokLiveStatus = useCallback(async () => {
+    if (!isAdminAuthenticated || storefrontMode || employeeLocked) return;
+    try {
+      const res = await apiFetch<{
+        activeSession: { id: number; title: string; tiktokLiveId: string; startedAt: string } | null;
+        connectedEmployees: Array<{ key: string; id: number | null; name: string; email: string; joinedAt: string; lastSeenAt: string }>;
+      }>('/api/tiktok/live-status');
+      setTiktokLiveStatus({
+        activeSession: res?.activeSession || null,
+        connectedEmployees: Array.isArray(res?.connectedEmployees) ? res.connectedEmployees : [],
+      });
+    } catch {
+      // ignore transient network errors
+    }
+  }, [isAdminAuthenticated, storefrontMode, employeeLocked]);
+
+  useEffect(() => {
+    if (!isAdminAuthenticated || storefrontMode || employeeLocked) return;
+    void refreshTikTokLiveStatus();
+    const poll = window.setInterval(() => void refreshTikTokLiveStatus(), 10000);
+    const clk = window.setInterval(() => setTiktokClockMs(Date.now()), 30000);
+    return () => {
+      window.clearInterval(poll);
+      window.clearInterval(clk);
+    };
+  }, [isAdminAuthenticated, storefrontMode, employeeLocked, refreshTikTokLiveStatus]);
 
   // Détection universelle des champs en cours d'édition / paramétrage non enregistrés dans <main>
   useEffect(() => {
@@ -1631,6 +1667,9 @@ export default function App() {
                 case 'open_storefront':
                   setStorefrontMode(true);
                   return;
+                case 'open_tiktok_live_fullscreen':
+                  setTiktokLiveModalOpen(true);
+                  return;
                 case 'refresh_data':
                   await loadBootstrap();
                   showToast('Données actualisées.');
@@ -1684,7 +1723,7 @@ export default function App() {
                   style={commonStyle}
                   className={commonClass}
                 >
-                  <ShortcutChipIcon kind={lnk.kind} />
+                  <ShortcutChipIcon kind={lnk.kind} actionKey={lnk.actionKey} />
                   <span>{lnk.label}</span>
                   <ExternalLink className="w-3 h-3 opacity-70" />
                 </a>
@@ -1700,7 +1739,7 @@ export default function App() {
                 style={commonStyle}
                 className={commonClass}
               >
-                <ShortcutChipIcon kind={lnk.kind} />
+                <ShortcutChipIcon kind={lnk.kind} actionKey={lnk.actionKey} />
                 <span>{lnk.label}</span>
               </button>
             );
@@ -1806,6 +1845,51 @@ export default function App() {
                             IA Gratuit : {remainingFree}/{freeDailyLimit}
                           </span>
                         )}
+                      </button>
+                    );
+                  })()}
+                  {/* Indicateur Live TikTok en cours + Raccourci Plein Écran (Logo TikTok noir) */}
+                  {(() => {
+                    const hasTikTokMod = Boolean(data?.modules.some((m) => m.code === 'tiktok_shop'));
+                    if (!hasTikTokMod) return null;
+                    const activeSession = tiktokLiveStatus.activeSession;
+                    const connected = tiktokLiveStatus.connectedEmployees;
+                    const elapsedLabel = activeSession
+                      ? (() => {
+                          const diffSec = Math.max(0, Math.floor((tiktokClockMs - new Date(activeSession.startedAt).getTime()) / 1000));
+                          const hh = Math.floor(diffSec / 3600);
+                          const mm = Math.floor((diffSec % 3600) / 60);
+                          return hh > 0 ? `${hh}h${String(mm).padStart(2, '0')}m` : `${mm} min`;
+                        })()
+                      : '';
+                    const namesText = connected.map((e) => e.name).join(', ');
+                    if (activeSession) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setTiktokLiveModalOpen(true)}
+                          title={`Live TikTok en cours (${elapsedLabel})${namesText ? ` — Connectés : ${namesText}` : ''}. Cliquer pour ouvrir le panneau plein écran.`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors max-w-[380px]"
+                        >
+                          <span className="w-2 h-2 rounded-full bg-rose-600 animate-pulse shrink-0" />
+                          <TikTokLogo className="w-3.5 h-3.5 text-black shrink-0" />
+                          <span className="truncate">
+                            Live TikTok en cours · <span className="font-mono tabular-nums">{elapsedLabel}</span>
+                            {namesText ? (
+                              <span className="hidden md:inline font-semibold text-rose-700"> — {namesText}</span>
+                            ) : null}
+                          </span>
+                        </button>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setTiktokLiveModalOpen(true)}
+                        title="Ouvrir la régie TikTok Live Enchères en plein écran"
+                        className="inline-flex items-center justify-center p-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-black cursor-pointer shrink-0 transition-colors"
+                      >
+                        <TikTokLogo className="w-4 h-4 text-black" />
                       </button>
                     );
                   })()}
@@ -2136,6 +2220,7 @@ export default function App() {
                     setPendingModuleConfigCode('analytics_pro');
                     handleNavigate('modules');
                   }}
+                  onOpenTikTokLive={() => setTiktokLiveModalOpen(true)}
                 />
               )}
               {section === 'catalog' && (
@@ -2538,6 +2623,31 @@ export default function App() {
       )}
 
       {calculatorOpen && <AdminCalculatorModal onClose={() => setCalculatorOpen(false)} />}
+
+      {tiktokLiveModalOpen && data && (() => {
+        const tiktokMod = data.modules.find((m) => m.code === 'tiktok_shop');
+        if (!tiktokMod) return null;
+        return (
+          <Suspense fallback={null}>
+            <TikTokLiveCenterPanel
+              module={tiktokMod}
+              data={data}
+              onRefresh={loadBootstrap}
+              onToast={showToast}
+              canWrite={canWrite('catalog')}
+              onNavigateMenu={(menuId) => {
+                setTiktokLiveModalOpen(false);
+                handleNavigate(menuId);
+              }}
+              initialFullscreen
+              onExitGlobalFullscreen={() => {
+                setTiktokLiveModalOpen(false);
+                void refreshTikTokLiveStatus();
+              }}
+            />
+          </Suspense>
+        );
+      })()}
 
       {embeddedPage && (
         <AdminEmbeddedPageModal

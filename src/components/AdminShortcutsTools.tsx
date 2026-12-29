@@ -17,6 +17,7 @@ import {
   ArrowDown,
 } from 'lucide-react';
 import type { AdminMenuItemConfig, AdminShortcutItem } from '../types/erp.ts';
+import { TikTokLogo } from './TikTokLogo.tsx';
 
 export const ADMIN_SOFTWARE_ACTIONS: Array<{
   key: NonNullable<AdminShortcutItem['actionKey']>;
@@ -62,6 +63,11 @@ export const ADMIN_SOFTWARE_ACTIONS: Array<{
     key: 'open_storefront',
     label: 'Ouvrir la Boutique Vitrine',
     description: 'Bascule immédiatement sur la boutique en ligne',
+  },
+  {
+    key: 'open_tiktok_live_fullscreen',
+    label: 'TikTok Live Enchères (Plein écran)',
+    description: 'Ouvre directement le cockpit complet Enchères Live TikTok en mode plein écran',
   },
   {
     key: 'refresh_data',
@@ -828,7 +834,16 @@ export function AdminShortcutsManagerModal({
   );
 }
 
-export function ShortcutChipIcon({ kind }: { kind?: AdminShortcutItem['kind'] }) {
+export function ShortcutChipIcon({
+  kind,
+  actionKey,
+}: {
+  kind?: AdminShortcutItem['kind'];
+  actionKey?: AdminShortcutItem['actionKey'];
+}) {
+  if (actionKey === 'open_tiktok_live_fullscreen') {
+    return <TikTokLogo className="w-3.5 h-3.5 shrink-0 text-black" />;
+  }
   if (kind === 'calculator') return <Calculator className="w-3.5 h-3.5 shrink-0" />;
   if (kind === 'software_action') return <Clock className="w-3.5 h-3.5 shrink-0" />;
   if (kind === 'external_embed') return <Globe className="w-3.5 h-3.5 shrink-0" />;

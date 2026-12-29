@@ -417,7 +417,8 @@ export interface AdminShortcutItem {
     | 'open_seo'
     | 'open_sav'
     | 'open_accounting'
-    | 'open_abandoned_carts';
+    | 'open_abandoned_carts'
+    | 'open_tiktok_live_fullscreen';
   externalUrl?: string;
   color?: string;
   visible: boolean;

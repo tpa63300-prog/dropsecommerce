@@ -1,23 +1,72 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BootstrapData,
   MARKETPLACE_LABELS,
   formatEur,
 } from '../types/erp.ts';
-import { ArrowRight, AlertTriangle, Package, ShoppingCart, TrendingUp, Layers, BarChart3, Sparkles } from 'lucide-react';
+import { apiFetch } from '../lib/api.ts';
+import { ArrowRight, AlertTriangle, Package, ShoppingCart, TrendingUp, Layers, Sparkles } from 'lucide-react';
 import { AnalyticsProDashboard } from './AnalyticsProDashboard.tsx';
+import {
+  TikTokLiveStatsPanel,
+  type TikTokFinancialStats,
+  type TikTokSessionStatRow,
+} from './TikTokLiveStatsPanel.tsx';
 
 interface DashboardViewProps {
   data: BootstrapData;
   onNavigate: (section: string, subId?: number) => void;
   onConfigureAnalyticsModule?: () => void;
+  onOpenTikTokLive?: () => void;
 }
+
+const DashboardTikTokStatsBlock: React.FC<{ onOpenFullscreen?: () => void }> = ({ onOpenFullscreen }) => {
+  const [payload, setPayload] = useState<{
+    activeSessionId: number | null;
+    globalStats: TikTokFinancialStats;
+    sessionStats: TikTokSessionStatRow[];
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{
+      activeSessionId: number | null;
+      globalStats: TikTokFinancialStats;
+      sessionStats: TikTokSessionStatRow[];
+    }>('/api/tiktok/stats')
+      .then((res) => {
+        if (!cancelled && res?.globalStats && Array.isArray(res.sessionStats)) {
+          setPayload(res);
+        }
+      })
+      .catch(() => {
+        // Silencieux si le module n'est pas encore initialisé
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (!payload) return null;
+  return (
+    <TikTokLiveStatsPanel
+      globalStats={payload.globalStats}
+      sessionStats={payload.sessionStats}
+      activeSessionId={payload.activeSessionId}
+      compact
+      onOpenFullscreen={onOpenFullscreen}
+      title="Performances & Statistiques TikTok Live (par session et global)"
+    />
+  );
+};
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   data,
   onNavigate,
   onConfigureAnalyticsModule,
+  onOpenTikTokLive,
 }) => {
+  const hasTikTokMod = data.modules.some((m) => m.code === 'tiktok_shop');
   const aiHubMod = data.modules.find((m) => m.code === 'ai_central_hub');
   const aiCfg = (aiHubMod?.config || {}) as Record<string, any>;
   const activeModel = String(aiCfg.activeModel || data.aiSettings?.defaultModel || 'gemini-4-hydrogen');
@@ -83,6 +132,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return (
       <div className="space-y-4">
         {aiCreditsBanner}
+        {hasTikTokMod && <DashboardTikTokStatsBlock onOpenFullscreen={onOpenTikTokLive} />}
         <AnalyticsProDashboard
           data={data}
           module={analyticsMod}
@@ -128,6 +178,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-6">
       {aiCreditsBanner}
+      {hasTikTokMod && <DashboardTikTokStatsBlock onOpenFullscreen={onOpenTikTokLive} />}
 
       {/* Ligne KPI 4 colonnes */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
