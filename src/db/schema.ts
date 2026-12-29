@@ -10,6 +10,10 @@ import {
   index,
 } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
+import {
+  DEFAULT_PRODUCT_REQUIRED_FIELDS_CONFIG,
+  type ProductRequiredFieldsConfig,
+} from '../lib/productRequiredFields.ts';
 
 export interface ProductTranslation {
   name: string;
@@ -417,6 +421,10 @@ export const companySettings = pgTable('company_settings', {
     thresholdEur: 150,
     customsNotes: 'Déclaration import Chine (numéro RIO / IOSS) pour envois <= 150 € HT vers l’UE.',
   }),
+  productRequiredFieldsConfig: jsonb('product_required_fields_config')
+    .$type<ProductRequiredFieldsConfig>()
+    .notNull()
+    .default(DEFAULT_PRODUCT_REQUIRED_FIELDS_CONFIG),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
@@ -652,6 +660,8 @@ export const products = pgTable('products', {
   translations: jsonb('translations').$type<Record<string, ProductTranslation>>().notNull().default({}),
   categoryId: integer('category_id').references(() => categories.id, { onDelete: 'set null' }),
   subCategoryId: integer('sub_category_id').references(() => categories.id, { onDelete: 'set null' }),
+  categoryIds: jsonb('category_ids').$type<number[]>().notNull().default([]),
+  defaultCategoryId: integer('default_category_id').references(() => categories.id, { onDelete: 'set null' }),
   brandId: integer('brand_id').references(() => brands.id, { onDelete: 'set null' }),
   taxRuleId: integer('tax_rule_id').references(() => taxRules.id, { onDelete: 'set null' }),
   marginRuleId: integer('margin_rule_id').references(() => marginRules.id, { onDelete: 'set null' }),
@@ -702,6 +712,7 @@ export const products = pgTable('products', {
   index('idx_products_active_draft').on(t.isActive, t.isDraft),
   index('idx_products_category_id').on(t.categoryId),
   index('idx_products_sub_category_id').on(t.subCategoryId),
+  index('idx_products_default_category_id').on(t.defaultCategoryId),
   index('idx_products_brand_id').on(t.brandId),
   index('idx_products_default_supplier_id').on(t.defaultSupplierId),
   index('idx_products_slug').on(t.slug),

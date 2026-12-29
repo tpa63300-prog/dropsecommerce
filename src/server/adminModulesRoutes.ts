@@ -27,6 +27,10 @@ import { AVAILABLE_GEMINI_MODELS, generateScopedSeo, resolveSafeModel, type AiSe
 import { buildNativeSitemapBundle, saveNativeSitemapConfig } from './nativeSitemapEngine.ts';
 import { registerNativeDropshipToolsRoutes } from './nativeDropshipToolsRoutes.ts';
 import { resolveAutoMpnForProduct } from './mpnService.ts';
+import {
+  resolveProductCategoryClassification,
+  validateProductRequiredFields,
+} from '../lib/productRequiredFields.ts';
 
 function csvEscapeCell(val: unknown): string {
   const s = val === null || val === undefined ? '' : String(val);
@@ -1570,6 +1574,12 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
       const errors: string[] = [];
 
       if (entity === 'products') {
+        const [compRows, allCats] = await Promise.all([
+          db.select({ productRequiredFieldsConfig: companySettings.productRequiredFieldsConfig }).from(companySettings).limit(1),
+          db.select({ id: categories.id, parentId: categories.parentId }).from(categories),
+        ]);
+        const reqConfig = compRows[0]?.productRequiredFieldsConfig;
+
         for (let i = 0; i < rows.length; i++) {
           const r = rows[i];
           const sku = String(r.sku || r.reference || '').trim();
@@ -1588,6 +1598,17 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
           const bufferStock = Math.max(0, parseInt(String(r.buffer_stock || '0'), 10) || 0);
           const ean13 = String(r.ean13 || r.ean || '').trim();
           const mpn = String(r.mpn || r.manufacturer_code || '').trim();
+          const shortDesc = String(r.short_description || r.recapitulatif || '').trim();
+          const weightKgRaw = r.weight_kg ?? r.poids_kg ?? r.weight;
+          const weightKg = weightKgRaw !== undefined && String(weightKgRaw).trim() !== '' ? Number(String(weightKgRaw).replace(',', '.')) : 0;
+          const categoryIdRaw = Number(r.category_id || 0) || null;
+          const subCategoryIdRaw = Number(r.sub_category_id || 0) || null;
+          const taxRuleIdRaw = Number(r.tax_rule_id || 0) || null;
+          const defaultSupplierIdRaw = Number(r.default_supplier_id || r.supplier_id || 0) || null;
+          const selectedCarrierIdsRaw = String(r.carrier_ids || r.selected_carrier_ids || '')
+            .split(/[,;|]/)
+            .map((x) => Number(x.trim()))
+            .filter((n) => Number.isInteger(n) && n > 0);
           const isActive = !['0', 'false', 'non', 'no'].includes(String(r.is_active || '1').toLowerCase());
 
           const [ex] = await db.select().from(products).where(eq(products.sku, sku)).limit(1);
@@ -1622,12 +1643,56 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
               source: 'bulk',
               sku,
             });
+            const resolvedCats = resolveProductCategoryClassification(
+              {
+                categoryId: categoryIdRaw,
+                subCategoryId: subCategoryIdRaw,
+              },
+              allCats
+            );
+            const reqCheck = validateProductRequiredFields(
+              {
+                sku,
+                name,
+                shortDescription: shortDesc,
+                ean13,
+                manufacturerCode: resolvedMpn,
+                weightKg,
+                categoryId: resolvedCats.categoryId,
+                subCategoryId: resolvedCats.subCategoryId,
+                categoryIds: resolvedCats.categoryIds,
+                defaultCategoryId: resolvedCats.defaultCategoryId,
+                purchasePriceHt: purchaseHt,
+                salePriceHt: saleHt,
+                salePriceTtc: saleTtc,
+                taxRuleId: taxRuleIdRaw,
+                selectedCarrierIds: selectedCarrierIdsRaw,
+                defaultSupplierId: defaultSupplierIdRaw,
+                internalStock,
+                virtualStock,
+              },
+              reqConfig,
+              'import'
+            );
+            if (!reqCheck.valid) {
+              errors.push(`Ligne ${i + 2} (${sku}) : ${reqCheck.message}`);
+              continue;
+            }
             await db.insert(products).values({
               sku,
               name,
               slug: `${slugBase || 'produit'}-${Date.now().toString(36)}-${i}`,
+              shortDescription: shortDesc,
               ean13,
               manufacturerCode: resolvedMpn,
+              categoryId: resolvedCats.categoryId,
+              subCategoryId: resolvedCats.subCategoryId,
+              categoryIds: resolvedCats.categoryIds,
+              defaultCategoryId: resolvedCats.defaultCategoryId,
+              taxRuleId: taxRuleIdRaw,
+              defaultSupplierId: defaultSupplierIdRaw,
+              selectedCarrierIds: selectedCarrierIdsRaw,
+              weightKg: Number.isFinite(weightKg) && weightKg >= 0 ? weightKg : 0,
               purchasePriceHt: purchaseHt,
               salePriceHt: saleHt,
               salePriceTtc: saleTtc,

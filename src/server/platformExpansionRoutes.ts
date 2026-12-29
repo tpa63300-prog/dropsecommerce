@@ -29,6 +29,10 @@ import type { AuthRequest } from '../middleware/auth.ts';
 import { recordAiUsage } from './ai.ts';
 import { resolveAutoEanForProduct } from './growthModulesRoutes.ts';
 import { resolveAutoMpnForProduct } from './mpnService.ts';
+import {
+  resolveProductCategoryClassification,
+  validateProductRequiredFields,
+} from '../lib/productRequiredFields.ts';
 import { VOICE_CATALOG_40, findVoicePersona } from '../lib/voiceCatalog.ts';
 import {
   evaluateSupplierCreationRules,
@@ -1982,8 +1986,15 @@ export function createPlatformExpansionAdminRouter(
       );
       const brandByLower = new Map(existingBrands.map((b) => [b.name.toLowerCase(), b.id]));
 
+      const [allCats, compRows] = await Promise.all([
+        db.select({ id: categories.id, parentId: categories.parentId }).from(categories),
+        db.select({ productRequiredFieldsConfig: companySettings.productRequiredFieldsConfig }).from(companySettings).limit(1),
+      ]);
+      const reqConfig = compRows[0]?.productRequiredFieldsConfig;
+
       let importedCount = 0;
       let skippedDuplicates = 0;
+      const validationErrors: string[] = [];
       const createdIds: number[] = [];
       const createdProducts: Array<{ id: number; sku: string; supplierSku: string; name: string }> = [];
 
@@ -2060,6 +2071,55 @@ export function createPlatformExpansionAdminRouter(
           supplierId,
           supplierCode: sup.code,
         });
+        const resolvedCats = resolveProductCategoryClassification(
+          {
+            categoryIds: Array.isArray(item.categoryIds) ? item.categoryIds : [],
+            defaultCategoryId: item.defaultCategoryId ? Number(item.defaultCategoryId) : null,
+            categoryId: item.mappedCategoryId ? Number(item.mappedCategoryId) : null,
+            subCategoryId: item.mappedSubCategoryId ? Number(item.mappedSubCategoryId) : null,
+          },
+          allCats
+        );
+        const carrierIds = Array.isArray(item.selectedCarrierIds)
+          ? item.selectedCarrierIds.map((c: any) => Number(c)).filter((n: number) => Number.isInteger(n) && n > 0)
+          : [];
+        const reqCheck = validateProductRequiredFields(
+          {
+            sku,
+            ean13: resolvedEan.ean13,
+            manufacturerCode: resolvedMpn,
+            name: String(item.name || '').trim(),
+            shortDescription: String(item.shortDescription || ''),
+            description: String(item.description || ''),
+            metaTitle: String(item.metaTitle || item.name || ''),
+            metaDescription: String(item.metaDescription || item.shortDescription || ''),
+            slug: slugBase,
+            categoryId: resolvedCats.categoryId,
+            subCategoryId: resolvedCats.subCategoryId,
+            categoryIds: resolvedCats.categoryIds,
+            defaultCategoryId: resolvedCats.defaultCategoryId,
+            brandId: resolvedBrandId,
+            taxRuleId: defaultTaxId,
+            defaultSupplierId: supplierId,
+            purchasePriceHt: Number(item.purchasePriceHt) || 0,
+            supplierShippingCostHt: Number(item.supplierShippingCostHt) || 0,
+            salePriceHt: Number(item.salePriceHt) || 0,
+            salePriceTtc: Number(item.salePriceTtc) || 0,
+            weightKg: item.weightKg != null ? Number(item.weightKg) : 0.3,
+            selectedCarrierIds: carrierIds,
+            internalStock: 0,
+            virtualStock: Math.max(0, Math.floor(Number(item.virtualStock) || 0)),
+            images: item.imageUrl ? [{ url: String(item.imageUrl) }] : [],
+            variants: validVariants,
+            supplierLinks: [{ supplierId, supplierSku: String(item.supplierSku || sku) }],
+          },
+          reqConfig,
+          'import'
+        );
+        if (!reqCheck.valid) {
+          validationErrors.push(`${sku} : ${reqCheck.message}`);
+          continue;
+        }
         const [createdProd] = await db
           .insert(products)
           .values({
@@ -2073,10 +2133,14 @@ export function createPlatformExpansionAdminRouter(
             metaTitle: String(item.metaTitle || item.name || sku).slice(0, 60),
             metaDescription: String(item.metaDescription || item.shortDescription || '').slice(0, 155),
             translations: item.translations && typeof item.translations === 'object' ? item.translations : {},
-            categoryId: item.mappedCategoryId ? Number(item.mappedCategoryId) : null,
+            categoryId: resolvedCats.categoryId,
+            subCategoryId: resolvedCats.subCategoryId,
+            categoryIds: resolvedCats.categoryIds,
+            defaultCategoryId: resolvedCats.defaultCategoryId,
             brandId: resolvedBrandId,
             taxRuleId: defaultTaxId,
             defaultSupplierId: supplierId,
+            selectedCarrierIds: carrierIds,
             purchasePriceHt: Number(item.purchasePriceHt) || 0,
             supplierShippingCostHt: Number(item.supplierShippingCostHt) || 0,
             includeShippingInPrice: Boolean(item.includeShippingInPrice),
@@ -2209,9 +2273,31 @@ export function createPlatformExpansionAdminRouter(
         `Import en masse ${sup.name} : ${importedCount} produit(s) créé(s) (${s.data.publishMode === 'draft' ? 'brouillon' : 'en ligne'}), ${skippedDuplicates} doublon(s) ignoré(s)`
       );
 
-      if (importedCount === 0 && skippedDuplicates > 0) {
+      if (importedCount === 0 && validationErrors.length > 0 && skippedDuplicates === 0) {
+        return res.status(400).json({
+          error: validationErrors[0],
+          validationErrors,
+          importedCount: 0,
+          skippedDuplicates: 0,
+          createdIds: [],
+          createdProducts: [],
+        });
+      }
+
+      if (importedCount === 0 && skippedDuplicates > 0 && validationErrors.length === 0) {
         return res.status(409).json({
           error: 'Import bloqué : Doublon SKU déjà présent dans le catalogue',
+          importedCount: 0,
+          skippedDuplicates,
+          createdIds: [],
+          createdProducts: [],
+        });
+      }
+
+      if (importedCount === 0 && validationErrors.length > 0) {
+        return res.status(400).json({
+          error: validationErrors[0],
+          validationErrors,
           importedCount: 0,
           skippedDuplicates,
           createdIds: [],
@@ -2223,6 +2309,7 @@ export function createPlatformExpansionAdminRouter(
         ok: true,
         importedCount,
         skippedDuplicates,
+        validationErrors,
         duplicateMessage:
           skippedDuplicates > 0 ? 'Import bloqué : Doublon SKU déjà présent dans le catalogue' : null,
         createdIds,

@@ -11,6 +11,11 @@ import { eq, desc, asc, lt, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
 import {
+  normalizeProductRequiredFieldsConfig,
+  resolveProductCategoryClassification,
+  validateProductRequiredFields,
+} from './src/lib/productRequiredFields.ts';
+import {
   languages,
   countries,
   employees,
@@ -650,15 +655,29 @@ async function startServer() {
       const featuresByProd = groupByKey(featureAssignRows, (fa) => fa.productId);
       const rangesByCarrier = groupByKey(rangeRows, (r) => r.carrierId);
 
-      const enrichedProducts = productRows.map((p) => ({
-        ...p,
-        images: imagesByProd.get(p.id) || [],
-        videos: videosByProd.get(p.id) || [],
-        packItems: packItemsByProd.get(p.id) || [],
-        variants: variantsByProd.get(p.id) || [],
-        supplierLinks: linksByProd.get(p.id) || [],
-        features: featuresByProd.get(p.id) || [],
-      }));
+      const catRefList = catRows.map((c) => ({ id: c.id, parentId: c.parentId ?? null }));
+      const enrichedProducts = productRows.map((p) => {
+        const resolvedCats = resolveProductCategoryClassification(
+          {
+            categoryIds: Array.isArray(p.categoryIds) ? p.categoryIds : [],
+            defaultCategoryId: p.defaultCategoryId ?? null,
+            categoryId: p.categoryId ?? null,
+            subCategoryId: p.subCategoryId ?? null,
+          },
+          catRefList
+        );
+        return {
+          ...p,
+          categoryIds: resolvedCats.categoryIds,
+          defaultCategoryId: resolvedCats.defaultCategoryId,
+          images: imagesByProd.get(p.id) || [],
+          videos: videosByProd.get(p.id) || [],
+          packItems: packItemsByProd.get(p.id) || [],
+          variants: variantsByProd.get(p.id) || [],
+          supplierLinks: linksByProd.get(p.id) || [],
+          features: featuresByProd.get(p.id) || [],
+        };
+      });
 
       const enrichedCarriers = carrierRows.map((c) => ({
         ...c,
@@ -796,6 +815,7 @@ async function startServer() {
               adminUiConfig: sanitizedAdminUiConfig,
               workspaceModulesConfig: publicWorkspaceCfg,
               brandLogoConfig: companyCfg.brandLogoConfig || { widthPx: 96, heightPx: 96, fitMode: 'contain' },
+              productRequiredFieldsConfig: normalizeProductRequiredFieldsConfig(companyCfg.productRequiredFieldsConfig),
               customerAuthConfig: Object.assign(
                 {
                   requirePasswordOnStorefront: true,
@@ -1074,6 +1094,8 @@ async function startServer() {
     translations: z.record(z.string(), z.any()).default({}),
     categoryId: z.number().nullable().optional(),
     subCategoryId: z.number().nullable().optional(),
+    categoryIds: z.array(z.number().int().positive()).optional(),
+    defaultCategoryId: z.number().int().positive().nullable().optional(),
     brandId: z.number().nullable().optional(),
     taxRuleId: z.number().nullable().optional(),
     marginRuleId: z.number().nullable().optional(),
@@ -1460,6 +1482,20 @@ async function startServer() {
         });
       }
 
+      const [allCats, compSettingsRows] = await Promise.all([
+        db.select({ id: categories.id, parentId: categories.parentId }).from(categories),
+        db.select({ productRequiredFieldsConfig: companySettings.productRequiredFieldsConfig }).from(companySettings).limit(1),
+      ]);
+      const resolvedCats = resolveProductCategoryClassification(
+        {
+          categoryIds: d.categoryIds,
+          defaultCategoryId: d.defaultCategoryId,
+          categoryId: d.categoryId,
+          subCategoryId: d.subCategoryId,
+        },
+        allCats
+      );
+
       const resolvedEan = await resolveAutoEanForProduct({
         providedEan: d.ean13,
         supplierId: d.defaultSupplierId ?? null,
@@ -1470,9 +1506,24 @@ async function startServer() {
         source: 'create',
         sku: d.sku.trim(),
         brandId: d.brandId ?? null,
-        categoryId: d.categoryId ?? null,
+        categoryId: resolvedCats.categoryId ?? null,
         supplierId: d.defaultSupplierId ?? null,
       });
+
+      const reqCheck = validateProductRequiredFields(
+        {
+          ...d,
+          ean13: resolvedEan.ean13,
+          manufacturerCode: resolvedMpn,
+          ...resolvedCats,
+        },
+        compSettingsRows[0]?.productRequiredFieldsConfig,
+        'create'
+      );
+      if (!reqCheck.valid) {
+        return res.status(400).json({ error: reqCheck.message, missingFields: reqCheck.missing });
+      }
+
       const cleanTranslations: Record<string, any> = {};
       for (const [lang, tr] of Object.entries((d.translations || {}) as Record<string, any>)) {
         cleanTranslations[lang] = tr && typeof tr === 'object'
@@ -1497,8 +1548,10 @@ async function startServer() {
           metaTitle: d.metaTitle || d.name,
           metaDescription: sanitizeMetaDescriptionServer(d.metaDescription),
           translations: cleanTranslations,
-          categoryId: d.categoryId ?? null,
-          subCategoryId: d.subCategoryId ?? null,
+          categoryId: resolvedCats.categoryId,
+          subCategoryId: resolvedCats.subCategoryId,
+          categoryIds: resolvedCats.categoryIds,
+          defaultCategoryId: resolvedCats.defaultCategoryId,
           brandId: d.brandId ?? null,
           taxRuleId: d.taxRuleId ?? null,
           marginRuleId: d.marginRuleId ?? null,
@@ -1592,6 +1645,28 @@ async function startServer() {
         });
       }
 
+      const [allCats, compSettingsRows] = await Promise.all([
+        db.select({ id: categories.id, parentId: categories.parentId }).from(categories),
+        db.select({ productRequiredFieldsConfig: companySettings.productRequiredFieldsConfig }).from(companySettings).limit(1),
+      ]);
+      const resolvedCats = resolveProductCategoryClassification(
+        {
+          categoryIds: d.categoryIds,
+          defaultCategoryId: d.defaultCategoryId,
+          categoryId: d.categoryId,
+          subCategoryId: d.subCategoryId,
+        },
+        allCats
+      );
+      const reqCheck = validateProductRequiredFields(
+        { ...d, ...resolvedCats },
+        compSettingsRows[0]?.productRequiredFieldsConfig,
+        'update'
+      );
+      if (!reqCheck.valid) {
+        return res.status(400).json({ error: reqCheck.message, missingFields: reqCheck.missing });
+      }
+
       const cleanUpdateTranslations: Record<string, any> = {};
       for (const [lang, tr] of Object.entries((d.translations || {}) as Record<string, any>)) {
         cleanUpdateTranslations[lang] = tr && typeof tr === 'object'
@@ -1616,8 +1691,10 @@ async function startServer() {
           metaTitle: d.metaTitle,
           metaDescription: sanitizeMetaDescriptionServer(d.metaDescription),
           translations: cleanUpdateTranslations,
-          categoryId: d.categoryId ?? null,
-          subCategoryId: d.subCategoryId ?? null,
+          categoryId: resolvedCats.categoryId,
+          subCategoryId: resolvedCats.subCategoryId,
+          categoryIds: resolvedCats.categoryIds,
+          defaultCategoryId: resolvedCats.defaultCategoryId,
           brandId: d.brandId ?? null,
           taxRuleId: d.taxRuleId ?? null,
           marginRuleId: d.marginRuleId ?? null,
@@ -3893,6 +3970,7 @@ async function startServer() {
         heightPx: z.number().int().min(24).max(512),
         fitMode: z.enum(['contain', 'cover']),
       }).optional(),
+      productRequiredFieldsConfig: z.any().optional(),
     }).safeParse(req.body);
     if (!s.success) return res.status(400).json({ error: 'Paramètres société invalides.' });
     try {
@@ -3984,6 +4062,13 @@ async function startServer() {
         : undefined;
       const payload: any = {
         ...s.data,
+        ...(s.data.productRequiredFieldsConfig !== undefined
+          ? {
+              productRequiredFieldsConfig: normalizeProductRequiredFieldsConfig(
+                s.data.productRequiredFieldsConfig
+              ),
+            }
+          : {}),
         ...(incomingWs !== undefined ? { workspaceModulesConfig: incomingWs } : {}),
         ...(incomingAdminUi !== undefined ? { adminUiConfig: incomingAdminUi } : {}),
         website: sanitizeUrl(s.data.website),

@@ -140,6 +140,8 @@ interface StorefrontProduct {
   >;
   categoryId: number | null;
   subCategoryId: number | null;
+  categoryIds?: number[];
+  defaultCategoryId?: number | null;
   brandId: number | null;
   salePriceHt: number;
   salePriceTtc: number;
@@ -2324,7 +2326,14 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
         if (pr.endDate && new Date(pr.endDate).getTime() < now) return false;
         if (pr.scopeType === 'all') return true;
         if (pr.scopeType === 'products') return pr.productIds.includes(p.id);
-        if (pr.scopeType === 'categories') return Boolean(p.categoryId && pr.categoryIds.includes(p.categoryId));
+        if (pr.scopeType === 'categories') {
+          return Boolean(
+            (p.categoryId && pr.categoryIds.includes(p.categoryId)) ||
+              (p.subCategoryId && pr.categoryIds.includes(p.subCategoryId)) ||
+              (p.defaultCategoryId && pr.categoryIds.includes(p.defaultCategoryId)) ||
+              (p.categoryIds || []).some((cid) => pr.categoryIds.includes(cid))
+          );
+        }
         return false;
       }) || null
     );
@@ -4945,7 +4954,13 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
           if (m.linkType === 'all_products') return catalog.products.length;
           if (m.linkType === 'promotions') return catalog.products.filter((p) => getAutoPromoForProduct(p) !== null).length;
           if (m.linkType === 'category' && m.categoryId) {
-            return catalog.products.filter((p) => p.categoryId === m.categoryId || p.subCategoryId === m.categoryId).length;
+            return catalog.products.filter(
+              (p) =>
+                p.categoryId === m.categoryId ||
+                p.subCategoryId === m.categoryId ||
+                p.defaultCategoryId === m.categoryId ||
+                (p.categoryIds || []).includes(m.categoryId!)
+            ).length;
           }
           return null;
         };
@@ -5387,7 +5402,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                                   const subCount =
                                     sub.showProductCount && sub.linkType === 'category' && sub.categoryId
                                       ? catalog.products.filter(
-                                          (p) => p.categoryId === sub.categoryId || p.subCategoryId === sub.categoryId
+                                          (p) =>
+                                            p.categoryId === sub.categoryId ||
+                                            p.subCategoryId === sub.categoryId ||
+                                            p.defaultCategoryId === sub.categoryId ||
+                                            (p.categoryIds || []).includes(sub.categoryId!)
                                         ).length
                                       : null;
                                   return (
@@ -5694,7 +5713,11 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                       {chosen.map((c) => {
                         const subCount = catalog.categories.filter((s) => s.parentId === c.id).length;
                         const prodCount = catalog.products.filter(
-                          (p) => p.categoryId === c.id || p.subCategoryId === c.id
+                          (p) =>
+                            p.categoryId === c.id ||
+                            p.subCategoryId === c.id ||
+                            p.defaultCategoryId === c.id ||
+                            (p.categoryIds || []).includes(c.id)
                         ).length;
                         return (
                           <button
@@ -5861,7 +5884,12 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
 
           const baseList = searchedProducts.filter((p) => {
             if (!route.categoryId) return true;
-            return p.categoryId === route.categoryId || p.subCategoryId === route.categoryId;
+            return (
+              p.categoryId === route.categoryId ||
+              p.subCategoryId === route.categoryId ||
+              p.defaultCategoryId === route.categoryId ||
+              (p.categoryIds || []).includes(route.categoryId)
+            );
           });
 
           const filteredList = baseList
@@ -5944,7 +5972,13 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                         Toutes les catégories ({catalog.products.length})
                       </button>
                       {rootCategories.map((c) => {
-                        const cnt = catalog.products.filter((p) => p.categoryId === c.id || p.subCategoryId === c.id).length;
+                        const cnt = catalog.products.filter(
+                          (p) =>
+                            p.categoryId === c.id ||
+                            p.subCategoryId === c.id ||
+                            p.defaultCategoryId === c.id ||
+                            (p.categoryIds || []).includes(c.id)
+                        ).length;
                         return (
                           <button
                             key={c.id}
@@ -9777,7 +9811,14 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
           const fp = seoPages.find((x) => x.slug === route.slug);
           const matchedProducts = catalog.products.filter((p) => {
             if (!fp) return true;
-            if (fp.categoryId && p.categoryId !== fp.categoryId) return false;
+            if (
+              fp.categoryId &&
+              p.categoryId !== fp.categoryId &&
+              p.subCategoryId !== fp.categoryId &&
+              p.defaultCategoryId !== fp.categoryId &&
+              !(p.categoryIds || []).includes(fp.categoryId)
+            )
+              return false;
             if (fp.brandId && p.brandId !== fp.brandId) return false;
             if (fp.maxPrice && p.salePriceTtc > fp.maxPrice) return false;
             if (fp.onlyInStock && p.internalStock + p.virtualStock <= 0) return false;

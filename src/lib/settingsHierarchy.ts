@@ -59,9 +59,16 @@ export const SETTINGS_PILLARS: SettingsPillarDef[] = [
   {
     id: 'catalog_products_group',
     label: 'Produits & Stocks',
-    shortDesc: 'Garanties, états produit, codes EAN-13, codes fabricant MPN et synchronisation des stocks marketplaces.',
+    shortDesc: 'Garanties, états produit, champs requis à la création, codes EAN-13, MPN et stocks marketplaces.',
     defaultTab: 'warranties_settings',
-    subTabs: ['warranties_settings', 'conditions_settings', 'ean13', 'mpn', 'marketplace_stock'],
+    subTabs: [
+      'warranties_settings',
+      'conditions_settings',
+      'required_product_fields',
+      'ean13',
+      'mpn',
+      'marketplace_stock',
+    ],
   },
   {
     id: 'orders_customers_group',
@@ -232,7 +239,21 @@ export const SETTINGS_SUBTAB_META: Record<SettingsTab, SettingsSubTabMeta> = {
       'Définit les états (Neuf, Reconditionné, Occasion) utilisés en admin, affichés en boutique front-end et transmis à Google Shopping.',
     relatedLinks: [
       { label: 'Garanties Produits', targetTab: 'warranties_settings' },
+      { label: 'Requis pour création produit', targetTab: 'required_product_fields' },
       { label: 'Codes EAN-13', targetTab: 'ean13' },
+    ],
+  },
+  required_product_fields: {
+    id: 'required_product_fields',
+    pillarId: 'catalog_products_group',
+    defaultLabel: 'Requis pour création produit',
+    scope: 'admin',
+    impactSummary:
+      'Définit les champs minimums obligatoires avant toute création ou import de produit (manuel, import en masse, fournisseur, CSV ou API).',
+    relatedLinks: [
+      { label: 'Catalogue Produits', workspaceTarget: 'catalog' },
+      { label: 'Codes EAN-13', targetTab: 'ean13' },
+      { label: 'Stocks & Marketplaces', targetTab: 'marketplace_stock' },
     ],
   },
   ean13: {

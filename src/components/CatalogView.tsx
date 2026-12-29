@@ -99,6 +99,12 @@ import {
 } from '../lib/skuDuplicateCheck.ts';
 import type { SupplierHubConfig, SupplierCreationRule } from '../lib/supplierRules.ts';
 import { StockAlertsAdminPanel } from './StockAlertsAdminPanel.tsx';
+import {
+  normalizeProductRequiredFieldsConfig,
+  resolveProductCategoryClassification,
+  validateProductRequiredFields,
+  type ProductRequiredFieldKey,
+} from '../lib/productRequiredFields.ts';
 
 interface CatalogViewProps {
   data: BootstrapData;
@@ -608,7 +614,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       const matchesCat =
         categoryFilter === 'all' ||
         String(p.categoryId) === categoryFilter ||
-        String(p.subCategoryId) === categoryFilter;
+        String(p.subCategoryId) === categoryFilter ||
+        (p.categoryIds || []).some((cid) => String(cid) === categoryFilter);
       if (!matchesCat) return false;
 
       const matchesSupplier =
@@ -1863,14 +1870,23 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                 </td>
                               );
 
-                            case 'category_brand':
+                            case 'category_brand': {
+                              const defaultCat = p.defaultCategoryId ? categoryMap.get(p.defaultCategoryId) : undefined;
+                              const assignedCatIds =
+                                (p.categoryIds || []).length > 0
+                                  ? p.categoryIds!
+                                  : [p.categoryId, p.subCategoryId].filter((id): id is number => id != null);
+                              const extraCount = Math.max(
+                                0,
+                                assignedCatIds.filter((id) => id !== p.categoryId && id !== p.subCategoryId).length
+                              );
                               return (
                                 <td
                                   key={col.id}
                                   className="py-3 px-4 text-xs"
                                   onClick={() => {
-                                    if (act === 'filter_by_value' && p.categoryId) {
-                                      setCategoryFilter(String(p.categoryId));
+                                    if (act === 'filter_by_value' && (p.defaultCategoryId || p.categoryId)) {
+                                      setCategoryFilter(String(p.defaultCategoryId || p.categoryId));
                                     } else if (act === 'open_product_modal') {
                                       setEditingProduct(p);
                                     }
@@ -1879,10 +1895,21 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                   <div className={`font-medium text-slate-800 ${act !== 'none' ? 'cursor-pointer hover:text-blue-700' : ''}`}>
                                     {cat?.name || 'Sans catégorie'}
                                     {det && subCat ? ` › ${subCat.name}` : ''}
+                                    {extraCount > 0 && (
+                                      <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
+                                        +{extraCount}
+                                      </span>
+                                    )}
                                   </div>
+                                  {det && defaultCat && (
+                                    <div className="text-[10px] text-emerald-700 font-semibold">
+                                      Par défaut : {defaultCat.name}
+                                    </div>
+                                  )}
                                   {det && brand && <div className="text-[11px] text-slate-500">Marque : {brand.name}</div>}
                                 </td>
                               );
+                            }
 
                             case 'supplier':
                               return (
@@ -4049,6 +4076,23 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     saving: false,
   });
 
+  const [catTreeSearch, setCatTreeSearch] = useState('');
+  const [showCatTree, setShowCatTree] = useState(true);
+
+  const initialCatClass = useMemo(
+    () =>
+      resolveProductCategoryClassification(
+        {
+          categoryIds: product?.categoryIds,
+          defaultCategoryId: product?.defaultCategoryId,
+          categoryId: product?.categoryId ?? null,
+          subCategoryId: product?.subCategoryId ?? null,
+        },
+        data.categories
+      ),
+    [product, data.categories]
+  );
+
   const [form, setForm] = useState(() => ({
     sku: product?.sku || `SKU-${Math.floor(10000 + Math.random() * 89999)}`,
     ean13: product?.ean13 || '',
@@ -4060,8 +4104,10 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     metaTitle: product?.metaTitle || '',
     metaDescription: stripMetaSpecialChars(product?.metaDescription || '').trim(),
     translations: product?.translations || {},
-    categoryId: (product?.categoryId ?? null) as number | null,
-    subCategoryId: (product?.subCategoryId ?? null) as number | null,
+    categoryId: initialCatClass.categoryId as number | null,
+    subCategoryId: initialCatClass.subCategoryId as number | null,
+    categoryIds: initialCatClass.categoryIds as number[],
+    defaultCategoryId: initialCatClass.defaultCategoryId as number | null,
     brandId: (product?.brandId ?? null) as number | null,
     taxRuleId: (product?.taxRuleId ?? data.taxRules.find((t) => t.isDefault)?.id ?? data.taxRules[0]?.id ?? null) as number | null,
     marginRuleId: (product?.marginRuleId ?? data.marginRules[0]?.id ?? null) as number | null,
@@ -4454,6 +4500,39 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     [form.sku, variants, data.products, persistedProductId]
   );
 
+  const requiredFieldsCfg = useMemo(
+    () => normalizeProductRequiredFieldsConfig(data.company?.productRequiredFieldsConfig),
+    [data.company?.productRequiredFieldsConfig]
+  );
+
+  const isFieldRequired = (key: ProductRequiredFieldKey) => Boolean(requiredFieldsCfg.fields[key]);
+
+  const mapHintToTab = (hint: string): typeof editorTab => {
+    if (hint === 'Photos etc...') return 'media';
+    if (hint === 'Prix, TVA & Marge') return 'pricing';
+    if (hint === 'Transport') return 'transport';
+    if (hint.startsWith('Déclinaisons')) return 'variants';
+    if (hint === 'Stocks & Fournisseurs') return 'suppliers';
+    return 'general';
+  };
+
+  const liveRequiredValidation = useMemo(
+    () =>
+      validateProductRequiredFields(
+        {
+          ...form,
+          images,
+          videos,
+          variants,
+          supplierLinks,
+          features: productFeaturesAssign,
+        },
+        requiredFieldsCfg,
+        persistedProductId ? 'update' : 'create'
+      ),
+    [form, images, videos, variants, supplierLinks, productFeaturesAssign, requiredFieldsCfg, persistedProductId]
+  );
+
   const handleSave = async (keepOpen = false) => {
     if (!form.name.trim() || !form.sku.trim()) {
       onToast('Le nom du produit et le SKU sont obligatoires.', 'error');
@@ -4463,12 +4542,38 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
       onToast(DUPLICATE_SKU_BLOCK_MESSAGE, 'error');
       return;
     }
+    const reqCheck = validateProductRequiredFields(
+      {
+        ...form,
+        images,
+        videos,
+        variants,
+        supplierLinks,
+        features: productFeaturesAssign,
+      },
+      requiredFieldsCfg,
+      persistedProductId ? 'update' : 'create'
+    );
+    if (!reqCheck.valid) {
+      onToast(reqCheck.message, 'error');
+      return;
+    }
     if (keepOpen) setSavingStay(true);
     else setSaving(true);
     try {
       const sanitizedMeta = stripMetaSpecialChars(form.metaDescription).trim();
+      const catClassification = resolveProductCategoryClassification(
+        {
+          categoryIds: form.categoryIds,
+          defaultCategoryId: form.defaultCategoryId,
+          categoryId: form.categoryId,
+          subCategoryId: form.subCategoryId,
+        },
+        data.categories
+      );
       const payload = {
         ...form,
+        ...catClassification,
         metaDescription: sanitizedMeta,
         hasVariants: variants.length > 0,
         supplierWarehouseStocks: warehouses,
@@ -4787,18 +4892,42 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
         </div>
       )}
 
+      {!liveRequiredValidation.valid && (
+        <div className="mx-6 mt-4 p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col gap-1.5">
+          <div className="font-bold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              Champs obligatoires manquants avant {persistedProductId ? 'mise à jour' : 'création'} ({liveRequiredValidation.missing.length}) :
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {liveRequiredValidation.missing.map((mf) => (
+              <button
+                key={mf.key}
+                type="button"
+                onClick={() => setEditorTab(mapHintToTab(mf.editorTabHint))}
+                className="px-2 py-0.5 rounded bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-900 cursor-pointer"
+                title={`Aller dans l’onglet pour renseigner : ${mf.label}`}
+              >
+                {mf.label} →
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Onglets fiche produit — contrastés et mis en évidence */}
       <div className="px-6 py-3 border-b border-slate-200 bg-slate-100/80 flex items-center gap-2 overflow-x-auto">
         {([
           [
             'general',
-            'Essentiel & Multilingue',
+            'Essentiel',
             'bg-blue-700 text-white border-blue-800 shadow-sm ring-2 ring-blue-300',
             'bg-blue-50 text-blue-900 border-blue-200 hover:bg-blue-100',
           ],
           [
             'media',
-            `Photos (${images.length}) & Vidéos (${mergedDisplayVideos.length}) & Modes d’emploi (${allProductManuals.length})`,
+            'Photos etc...',
             'bg-violet-700 text-white border-violet-800 shadow-sm ring-2 ring-violet-300',
             'bg-violet-50 text-violet-900 border-violet-200 hover:bg-violet-100',
           ],
@@ -4881,6 +5010,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                       <label className="block text-xs font-medium text-slate-700">
                         Nom du produit ({selectedLang.toUpperCase()})
+                        {isFieldRequired('name') && <span className="text-red-600 font-bold ml-0.5">*</span>}
                       </label>
                       <span
                         className={`text-[11px] font-semibold font-mono px-2 py-0.5 rounded border ${
@@ -4915,6 +5045,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Récapitulatif court ({selectedLang.toUpperCase()})
+                  {isFieldRequired('shortDescription') && <span className="text-red-600 font-bold ml-0.5">*</span>}
                 </label>
                 <RichHtmlEditor
                   value={currentLangContent.shortDescription}
@@ -4927,6 +5058,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Description complète ({selectedLang.toUpperCase()})
+                  {isFieldRequired('description') && <span className="text-red-600 font-bold ml-0.5">*</span>}
                 </label>
                 <RichHtmlEditor
                   value={currentLangContent.description}
@@ -5026,7 +5158,9 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
             {/* Colonne droite identifiants, classement searchable, activation stock */}
             <div className="space-y-4 border-l border-slate-200 pl-0 lg:pl-6">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Référence SKU</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Référence SKU{isFieldRequired('sku') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                </label>
                 <input
                   type="text"
                   value={form.sku}
@@ -5045,7 +5179,9 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-medium text-slate-700">Code-barres EAN-13</label>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Code-barres EAN-13{isFieldRequired('ean13') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                  </label>
                   <button
                     type="button"
                     onClick={handleGenerateEan13}
@@ -5107,17 +5243,22 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
               {/* Poids & Dimensions (déplacé au-dessus de Catégorie principale) */}
               <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
                 <div>
-                  <label className="block text-xs text-slate-600 mb-1">Poids (kg)</label>
+                  <label className="block text-xs text-slate-600 mb-1">
+                    Poids (kg){isFieldRequired('weightKg') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                  </label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
                     value={form.weightKg}
-                    onChange={(e) => setForm({ ...form, weightKg: Number(e.target.value) })}
+                    onChange={(e) => setForm({ ...form, weightKg: Math.max(0, Number(e.target.value)) })}
                     className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-slate-600 mb-1">Dimensions L×l×H (cm)</label>
+                  <label className="block text-xs text-slate-600 mb-1">
+                    Dimensions L×l×H (cm){isFieldRequired('dimensionsCm') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                  </label>
                   <div className="flex gap-1">
                     <input type="number" value={form.lengthCm} onChange={(e) => setForm({ ...form, lengthCm: Number(e.target.value) })} className="w-full px-1.5 py-1.5 text-xs border border-slate-300 rounded font-mono" />
                     <input type="number" value={form.widthCm} onChange={(e) => setForm({ ...form, widthCm: Number(e.target.value) })} className="w-full px-1.5 py-1.5 text-xs border border-slate-300 rounded font-mono" />
@@ -5130,7 +5271,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Garantie produit
+                    Garantie produit{isFieldRequired('warrantyId') && <span className="text-red-600 font-bold ml-0.5">*</span>}
                   </label>
                   <select
                     value={form.warrantyId ?? ''}
@@ -5149,7 +5290,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    État du produit
+                    État du produit{isFieldRequired('conditionId') && <span className="text-red-600 font-bold ml-0.5">*</span>}
                   </label>
                   <select
                     value={form.conditionId ?? ''}
@@ -5169,19 +5310,75 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
               </div>
 
               <div className="pt-2 border-t border-slate-100">
-                <label className="block text-xs font-medium text-slate-700 mb-1">Catégorie principale (avec recherche)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Catégorie principale{isFieldRequired('categoryId') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                </label>
                 <SearchableSelect
                   value={form.categoryId}
-                  onChange={(v) => setForm({ ...form, categoryId: v ? Number(v) : null, subCategoryId: null })}
+                  onChange={(v) => {
+                    const nextId = v ? Number(v) : null;
+                    setForm((prev) => {
+                      const nextSet = new Set(prev.categoryIds || []);
+                      if (prev.categoryId && prev.categoryId !== nextId) {
+                        // Conserver si d'autres sous-catégories sont sélectionnées, sinon remplacer la catégorie racine principale
+                        const hasOtherSub = (prev.categoryIds || []).some((id) => {
+                          const c = data.categories.find((x) => x.id === id);
+                          return c?.parentId === prev.categoryId;
+                        });
+                        if (!hasOtherSub) nextSet.delete(prev.categoryId);
+                      }
+                      if (nextId) nextSet.add(nextId);
+                      const keepSub =
+                        prev.subCategoryId &&
+                        data.categories.some((c) => c.id === prev.subCategoryId && c.parentId === nextId)
+                          ? prev.subCategoryId
+                          : null;
+                      const resolved = resolveProductCategoryClassification(
+                        {
+                          categoryIds: Array.from(nextSet),
+                          defaultCategoryId:
+                            prev.defaultCategoryId && nextSet.has(prev.defaultCategoryId)
+                              ? prev.defaultCategoryId
+                              : nextId,
+                          categoryId: nextId,
+                          subCategoryId: keepSub,
+                        },
+                        data.categories
+                      );
+                      return { ...prev, ...resolved };
+                    });
+                  }}
                   placeholder="Rechercher une catégorie..."
                   options={rootCats.map((c) => ({ value: c.id, label: c.name, subLabel: c.isActive ? 'Active' : 'Inactive' }))}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Sous-catégorie (avec recherche)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Sous-catégorie{isFieldRequired('subCategoryId') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                </label>
                 <SearchableSelect
                   value={form.subCategoryId}
-                  onChange={(v) => setForm({ ...form, subCategoryId: v ? Number(v) : null })}
+                  onChange={(v) => {
+                    const nextSubId = v ? Number(v) : null;
+                    const subObj = nextSubId ? data.categories.find((c) => c.id === nextSubId) : null;
+                    setForm((prev) => {
+                      const nextSet = new Set(prev.categoryIds || []);
+                      if (nextSubId) {
+                        nextSet.add(nextSubId);
+                        if (subObj?.parentId) nextSet.add(subObj.parentId);
+                      }
+                      const resolved = resolveProductCategoryClassification(
+                        {
+                          categoryIds: Array.from(nextSet),
+                          defaultCategoryId: prev.defaultCategoryId ?? nextSubId ?? subObj?.parentId ?? prev.categoryId,
+                          categoryId: subObj?.parentId ?? prev.categoryId,
+                          subCategoryId: nextSubId,
+                        },
+                        data.categories
+                      );
+                      return { ...prev, ...resolved };
+                    });
+                  }}
                   placeholder="Rechercher une sous-catégorie..."
                   options={childCats.map((c) => ({
                     value: c.id,
@@ -5190,8 +5387,216 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   }))}
                 />
               </div>
+
+              {/* Arborescence multi-catégories & Catégorie par défaut */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <FolderTree className="w-3.5 h-3.5 text-blue-700" />
+                      <span>
+                        Catégories associées &amp; Catégorie par défaut
+                        {isFieldRequired('defaultCategoryId') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Cochez plusieurs catégories ou sous-catégories et choisissez celle par défaut.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCatTree((v) => !v)}
+                    className="text-[11px] font-semibold text-blue-700 hover:text-blue-900 cursor-pointer"
+                  >
+                    {showCatTree ? 'Réduire' : 'Déplier'} ({(form.categoryIds || []).length})
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold text-slate-600">Catégorie par défaut actuelle :</span>
+                  {form.defaultCategoryId ? (
+                    <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold">
+                      {data.categories.find((c) => c.id === form.defaultCategoryId)?.name || `#${form.defaultCategoryId}`}
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 font-medium">
+                      Aucune définie
+                    </span>
+                  )}
+                </div>
+
+                {showCatTree && (
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={catTreeSearch}
+                        onChange={(e) => setCatTreeSearch(e.target.value)}
+                        placeholder="Filtrer les catégories..."
+                        className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div className="max-h-52 overflow-y-auto bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
+                      {(() => {
+                        const q = catTreeSearch.trim().toLowerCase();
+                        const toggleCatInSet = (catItem: Category) => {
+                          setForm((prev) => {
+                            const nextSet = new Set<number>(prev.categoryIds || []);
+                            const exists = nextSet.has(catItem.id);
+                            if (exists) {
+                              nextSet.delete(catItem.id);
+                              if (!catItem.parentId) {
+                                // Si on décoche une catégorie parente, on retire aussi ses enfants
+                                data.categories
+                                  .filter((child) => child.parentId === catItem.id)
+                                  .forEach((child) => nextSet.delete(child.id));
+                              }
+                            } else {
+                              nextSet.add(catItem.id);
+                              if (catItem.parentId) nextSet.add(catItem.parentId);
+                            }
+                            const resolved = resolveProductCategoryClassification(
+                              {
+                                categoryIds: Array.from(nextSet),
+                                defaultCategoryId:
+                                  prev.defaultCategoryId && nextSet.has(prev.defaultCategoryId)
+                                    ? prev.defaultCategoryId
+                                    : null,
+                                categoryId: nextSet.has(prev.categoryId || -1) ? prev.categoryId : null,
+                                subCategoryId: nextSet.has(prev.subCategoryId || -1) ? prev.subCategoryId : null,
+                              },
+                              data.categories
+                            );
+                            return { ...prev, ...resolved };
+                          });
+                        };
+
+                        const setAsDefaultCategory = (catItem: Category) => {
+                          setForm((prev) => {
+                            const nextSet = new Set<number>(prev.categoryIds || []);
+                            nextSet.add(catItem.id);
+                            if (catItem.parentId) nextSet.add(catItem.parentId);
+                            const resolved = resolveProductCategoryClassification(
+                              {
+                                categoryIds: Array.from(nextSet),
+                                defaultCategoryId: catItem.id,
+                                categoryId: catItem.parentId ? catItem.parentId : catItem.id,
+                                subCategoryId: catItem.parentId ? catItem.id : prev.subCategoryId,
+                              },
+                              data.categories
+                            );
+                            return { ...prev, ...resolved };
+                          });
+                        };
+
+                        const visibleRoots = rootCats.filter((rc) => {
+                          if (!q) return true;
+                          if (rc.name.toLowerCase().includes(q)) return true;
+                          return data.categories.some(
+                            (ch) => ch.parentId === rc.id && ch.name.toLowerCase().includes(q)
+                          );
+                        });
+
+                        if (visibleRoots.length === 0) {
+                          return (
+                            <div className="p-3 text-center text-[11px] text-slate-400">
+                              Aucune catégorie correspondante.
+                            </div>
+                          );
+                        }
+
+                        return visibleRoots.map((rc) => {
+                          const children = data.categories.filter(
+                            (ch) =>
+                              ch.parentId === rc.id &&
+                              (!q || ch.name.toLowerCase().includes(q) || rc.name.toLowerCase().includes(q))
+                          );
+                          const rcChecked = (form.categoryIds || []).includes(rc.id);
+                          const rcDefault = form.defaultCategoryId === rc.id;
+                          return (
+                            <div key={rc.id} className="px-2.5 py-1.5 space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={rcChecked}
+                                    onChange={() => toggleCatInSet(rc)}
+                                    className="rounded border-slate-300 text-blue-700"
+                                  />
+                                  <span className={`truncate ${rcChecked ? 'font-semibold text-slate-900' : 'text-slate-700'}`}>
+                                    {rc.name}
+                                  </span>
+                                </label>
+                                <label
+                                  className={`flex items-center gap-1 text-[10.5px] px-1.5 py-0.5 rounded border cursor-pointer shrink-0 ${
+                                    rcDefault
+                                      ? 'bg-emerald-50 border-emerald-400 text-emerald-800 font-bold'
+                                      : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <input
+                                    type="radio"
+                                    name="product-default-category"
+                                    checked={rcDefault}
+                                    onChange={() => setAsDefaultCategory(rc)}
+                                    className="accent-emerald-700"
+                                  />
+                                  <span>Par défaut</span>
+                                </label>
+                              </div>
+                              {children.length > 0 && (
+                                <div className="pl-5 space-y-1 border-l border-slate-200 ml-1.5">
+                                  {children.map((ch) => {
+                                    const chChecked = (form.categoryIds || []).includes(ch.id);
+                                    const chDefault = form.defaultCategoryId === ch.id;
+                                    return (
+                                      <div key={ch.id} className="flex items-center justify-between gap-2 text-xs">
+                                        <label className="flex items-center gap-2 min-w-0 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={chChecked}
+                                            onChange={() => toggleCatInSet(ch)}
+                                            className="rounded border-slate-300 text-blue-700"
+                                          />
+                                          <span className={`truncate ${chChecked ? 'font-medium text-slate-900' : 'text-slate-600'}`}>
+                                            {ch.name}
+                                          </span>
+                                        </label>
+                                        <label
+                                          className={`flex items-center gap-1 text-[10.5px] px-1.5 py-0.5 rounded border cursor-pointer shrink-0 ${
+                                            chDefault
+                                              ? 'bg-emerald-50 border-emerald-400 text-emerald-800 font-bold'
+                                              : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                                          }`}
+                                        >
+                                          <input
+                                            type="radio"
+                                            name="product-default-category"
+                                            checked={chDefault}
+                                            onChange={() => setAsDefaultCategory(ch)}
+                                            className="accent-emerald-700"
+                                          />
+                                          <span>Par défaut</span>
+                                        </label>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Marque (avec recherche)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Marque{isFieldRequired('brandId') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                </label>
                 <SearchableSelect
                   value={form.brandId}
                   onChange={(v) => setForm({ ...form, brandId: v ? Number(v) : null })}
@@ -6141,7 +6546,9 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
             <div className="lg:col-span-2 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Prix d’achat fournisseur HT (€)</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Prix d’achat fournisseur HT (€){isFieldRequired('purchasePriceHt') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                  </label>
                   <input
                     type="number"
                     step="0.01"
@@ -6177,7 +6584,9 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Règle de taxe (TVA)</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Règle de taxe (TVA){isFieldRequired('taxRuleId') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                  </label>
                   <select
                     value={form.taxRuleId ?? ''}
                     onChange={(e) => setForm({ ...form, taxRuleId: e.target.value ? Number(e.target.value) : null })}
@@ -6212,7 +6621,9 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
 
               <div className="grid grid-cols-2 gap-4 pt-3 border-t border-slate-200">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Prix de vente HT (€)</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Prix de vente HT (€){isFieldRequired('salePrice') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                  </label>
                   <input
                     type="number"
                     step="0.01"
@@ -6235,7 +6646,9 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Prix de vente TTC (€)</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Prix de vente TTC (€){isFieldRequired('salePrice') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                  </label>
                   <input
                     type="number"
                     step="0.01"
@@ -7400,12 +7813,13 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
           {
             key: 'preview',
             label: 'Aperçu vitrine',
+            className: 'order-2 sm:order-1',
             content: persistedProductId ? (
               <a
                 href={`/?view=store&previewProduct=${persistedProductId}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-2.5 sm:px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="px-2.5 sm:px-3 py-1.5 bg-emerald-800 hover:bg-emerald-900 text-white border border-emerald-950 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs"
                 title="Ouvrir la fiche produit directement sur le site vitrine"
               >
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -7418,7 +7832,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                 onClick={() =>
                   onToast('Cliquez d’abord sur « Enregistrer et rester » pour prévisualiser cette fiche sur le site.', 'error')
                 }
-                className="px-2.5 sm:px-3 py-1.5 bg-slate-50 text-slate-400 border border-slate-200 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="px-2.5 sm:px-3 py-1.5 bg-emerald-800/75 hover:bg-emerald-900 text-white border border-emerald-950/60 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs"
               >
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden md:inline">Prévisualiser sur le site</span>
@@ -7429,6 +7843,8 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
           {
             key: 'studio_ai',
             label: 'Vidéo, Notice & SEO IA',
+            className: 'order-3 sm:order-2',
+            dividerClassName: 'hidden sm:block sm:order-2',
             content: (
               <>
                 {onOpenVideoStudio && (
@@ -7483,6 +7899,8 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
           {
             key: 'save',
             label: 'Enregistrement',
+            className: 'order-1 sm:order-3 pr-2 mr-0.5 border-r border-slate-200 sm:pr-0 sm:mr-0 sm:border-r-0',
+            dividerClassName: 'hidden sm:block sm:order-3',
             content: (
               <>
                 <button

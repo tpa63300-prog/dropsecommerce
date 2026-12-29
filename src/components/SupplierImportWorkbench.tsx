@@ -68,6 +68,10 @@ import {
   type SupplierHubConfig,
   type SupplierCreationRule,
 } from '../lib/supplierRules.ts';
+import {
+  resolveProductCategoryClassification,
+  validateProductRequiredFields,
+} from '../lib/productRequiredFields.ts';
 
 interface MaskBox {
   x: number;
@@ -218,6 +222,10 @@ export function SupplierImportWorkbench({
     p.categoryId ?? initialImportOptions?.matchedCategoryId ?? null
   );
   const [subCategoryId, setSubCategoryId] = useState<number | null>(p.subCategoryId ?? null);
+  const [defaultCategoryId, setDefaultCategoryId] = useState<number | null>(
+    p.defaultCategoryId ?? p.subCategoryId ?? p.categoryId ?? initialImportOptions?.matchedCategoryId ?? null
+  );
+  const [weightKg, setWeightKg] = useState<number>(Math.max(0, Number(p.weightKg ?? 0.35)));
   const [brandId, setBrandId] = useState<number | null>(
     p.brandId ?? initialImportOptions?.defaultBrandId ?? supplierHubConfig.defaultBrandId ?? null
   );
@@ -1018,6 +1026,8 @@ export function SupplierImportWorkbench({
     shortDescription,
     categoryId,
     subCategoryId,
+    defaultCategoryId,
+    weightKg,
     brandId,
     warrantyId,
     conditionId,
@@ -1108,22 +1118,88 @@ export function SupplierImportWorkbench({
       notify(DUPLICATE_SKU_BLOCK_MESSAGE, 'error');
       return;
     }
+    const selectedImages = images
+      .filter((i) => i.selected)
+      .map((i, idx) => ({
+        url: i.editedUrl || i.url,
+        metaTitle: i.metaTitle || rawTitle,
+        altText: i.metaTitle || rawTitle,
+        legend: i.metaTitle || rawTitle,
+        isCover: idx === 0,
+        position: idx + 1,
+      }));
+
+    const finalMainEan =
+      ean13.trim() || (generateEan13 ? generateValidEan13(supplierSku.trim()) : '');
+
+    const catClassification = resolveProductCategoryClassification(
+      {
+        categoryIds: Array.isArray(p.categoryIds) ? p.categoryIds : undefined,
+        defaultCategoryId,
+        categoryId,
+        subCategoryId,
+      },
+      data.categories
+    );
+
+    const candidateProduct = {
+      sku: supplierSku.trim(),
+      ean13: finalMainEan,
+      name: translations.fr?.name || rawTitle.trim(),
+      shortDescription: translations.fr?.shortDescription || shortDescription,
+      description: translations.fr?.description || rawDescription,
+      metaTitle: translations.fr?.metaTitle || rawTitle.trim(),
+      metaDescription: translations.fr?.metaDescription || shortDescription,
+      translations,
+      ...catClassification,
+      brandId,
+      warrantyId,
+      conditionId,
+      taxRuleId,
+      marginRuleId,
+      defaultSupplierId: supplier.id,
+      purchasePriceHt: Number(purchasePriceHt),
+      supplierShippingCostHt: Number(supplierShippingCostHt),
+      salePriceHt: Number(salePriceHt),
+      salePriceTtc: Number(salePriceTtc),
+      internalStock: Number(internalStock),
+      virtualStock: totalSupplierVirtualStock,
+      bufferStock: Number(bufferStock),
+      depotLocation,
+      weightKg: Math.max(0, Number(weightKg)),
+      shippingRuleId,
+      selectedCarrierIds: selectedShopCarrierIds,
+      images: selectedImages,
+      videos,
+      variants: hasVariants ? variants : [],
+      features: featureAssignments.filter((fa) => fa.featureId > 0),
+      supplierLinks: [
+        {
+          supplierId: supplier.id,
+          supplierSku: supplierSku.trim(),
+          supplierProductUrl: supplier.website || '',
+          purchasePriceHt: Number(purchasePriceHt),
+          shippingCostHt: Number(supplierShippingCostHt),
+          virtualStock: totalSupplierVirtualStock,
+          bufferStock: Number(bufferStock),
+          leadTimeDays: supplier.defaultLeadTimeDays,
+          isPrimary: true,
+        },
+      ],
+    };
+
+    const reqCheck = validateProductRequiredFields(
+      candidateProduct,
+      data.company?.productRequiredFieldsConfig,
+      'import'
+    );
+    if (!reqCheck.valid) {
+      notify(reqCheck.message, 'error');
+      return;
+    }
+
     setSaving(true);
     try {
-      const selectedImages = images
-        .filter((i) => i.selected)
-        .map((i, idx) => ({
-          url: i.editedUrl || i.url,
-          metaTitle: i.metaTitle || rawTitle,
-          altText: i.metaTitle || rawTitle,
-          legend: i.metaTitle || rawTitle,
-          isCover: idx === 0,
-          position: idx + 1,
-        }));
-
-      const finalMainEan =
-        ean13.trim() || (generateEan13 ? generateValidEan13(supplierSku.trim()) : '');
-
       const finalVariants = hasVariants
         ? variants.map((v, idx) => ({
             ...v,
@@ -1145,62 +1221,21 @@ export function SupplierImportWorkbench({
       const createdProd = await apiFetch<{ id: number }>('/api/products', {
         method: 'POST',
         body: JSON.stringify({
-          sku: supplierSku.trim(),
-          ean13: finalMainEan,
-          name: translations.fr?.name || rawTitle.trim(),
-          shortDescription: translations.fr?.shortDescription || shortDescription,
-          description: translations.fr?.description || rawDescription,
-          metaTitle: translations.fr?.metaTitle || rawTitle.trim(),
-          metaDescription: translations.fr?.metaDescription || shortDescription,
-          translations,
-          categoryId,
-          subCategoryId,
-          brandId,
-          warrantyId,
-          conditionId,
+          ...candidateProduct,
           tiktokChannel,
           supplierDocs: finalSupplierDocs,
-          taxRuleId,
-          marginRuleId,
-          defaultSupplierId: supplier.id,
-          purchasePriceHt: Number(purchasePriceHt),
-          supplierShippingCostHt: Number(supplierShippingCostHt),
           includeShippingInPrice: includeShipping,
-          salePriceHt: Number(salePriceHt),
-          salePriceTtc: Number(salePriceTtc),
           marginAmount,
           marginPercent,
-          internalStock: Number(internalStock),
-          virtualStock: totalSupplierVirtualStock,
-          bufferStock: Number(bufferStock),
-          depotLocation,
           supplierWarehouseStocks: warehouses,
           stockActivationMode,
-          shippingRuleId,
-          selectedCarrierIds: selectedShopCarrierIds,
           hasVariants,
           isPack: false,
           isDraft: asDraftProduct,
           isActive: !asDraftProduct,
           sourceModule: supplier.moduleCode || 'supplier_workbench',
           externalProductId: supplierSku.trim(),
-          images: selectedImages,
-          videos,
           variants: finalVariants,
-          features: featureAssignments.filter((fa) => fa.featureId > 0),
-          supplierLinks: [
-            {
-              supplierId: supplier.id,
-              supplierSku: supplierSku.trim(),
-              supplierProductUrl: supplier.website || '',
-              purchasePriceHt: Number(purchasePriceHt),
-              shippingCostHt: Number(supplierShippingCostHt),
-              virtualStock: totalSupplierVirtualStock,
-              bufferStock: Number(bufferStock),
-              leadTimeDays: supplier.defaultLeadTimeDays,
-              isPrimary: true,
-            },
-          ],
         }),
       });
 
@@ -1496,12 +1531,14 @@ export function SupplierImportWorkbench({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Matching Catégorie (recherche rapide)</label>
+                <label className="block font-medium text-slate-700 mb-1">Catégorie principale</label>
                 <SearchableSelect
                   value={categoryId}
                   onChange={(v) => {
-                    setCategoryId(v ? Number(v) : null);
+                    const nextId = v ? Number(v) : null;
+                    setCategoryId(nextId);
                     setSubCategoryId(null);
+                    setDefaultCategoryId((prevDef) => (prevDef === subCategoryId || !prevDef ? nextId : nextId));
                   }}
                   placeholder="Rechercher une catégorie..."
                   options={rootCategories.map((c) => ({
@@ -1512,16 +1549,51 @@ export function SupplierImportWorkbench({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Matching Sous-catégorie</label>
+                <label className="block font-medium text-slate-700 mb-1">Sous-catégorie</label>
                 <SearchableSelect
                   value={subCategoryId}
-                  onChange={(v) => setSubCategoryId(v ? Number(v) : null)}
+                  onChange={(v) => {
+                    const nextSub = v ? Number(v) : null;
+                    setSubCategoryId(nextSub);
+                    if (nextSub) setDefaultCategoryId(nextSub);
+                  }}
                   placeholder="Rechercher une sous-catégorie..."
                   options={subCategories.map((c) => ({
                     value: c.id,
                     label: c.name,
                     subLabel: data.categories.find((p) => p.id === c.parentId)?.name,
                   }))}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Catégorie par défaut</label>
+                <select
+                  value={defaultCategoryId ?? ''}
+                  onChange={(e) => setDefaultCategoryId(e.target.value ? Number(e.target.value) : null)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded bg-white text-xs"
+                >
+                  <option value="">-- Automatique --</option>
+                  {categoryId && (
+                    <option value={categoryId}>
+                      {data.categories.find((c) => c.id === categoryId)?.name || `Catégorie #${categoryId}`} (Principale)
+                    </option>
+                  )}
+                  {subCategoryId && subCategoryId !== categoryId && (
+                    <option value={subCategoryId}>
+                      {data.categories.find((c) => c.id === subCategoryId)?.name || `Sous-catégorie #${subCategoryId}`} (Sous-catégorie)
+                    </option>
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Poids (kg, min 0)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={weightKg}
+                  onChange={(e) => setWeightKg(Math.max(0, Number(e.target.value)))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded font-mono"
                 />
               </div>
               <div>

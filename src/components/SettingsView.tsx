@@ -44,6 +44,7 @@ import {
   ProductConditionsSettingsPanel,
   WarrantiesSettingsPanel,
 } from './CurrenciesWarrantiesConditionsTabs.tsx';
+import { ProductRequiredFieldsSettingsTab } from './ProductRequiredFieldsSettingsTab.tsx';
 import {
   applyNativeSubTabConfig,
   buildUnifiedMenuTabs,
@@ -134,7 +135,8 @@ export type SettingsTab =
   | 'ftp_manager'
   | 'server_runtime'
   | 'warranties_settings'
-  | 'conditions_settings';
+  | 'conditions_settings'
+  | 'required_product_fields';
 
 interface SettingsViewProps {
   data: BootstrapData;
@@ -1171,6 +1173,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           data={data}
           onRefresh={onRefresh}
           onToast={onToast}
+          canWrite={canWrite}
+        />
+      )}
+      {tab === 'required_product_fields' && (
+        <ProductRequiredFieldsSettingsTab
+          config={company.productRequiredFieldsConfig}
+          onChange={(next) =>
+            setCompany((prev) => ({
+              ...prev,
+              productRequiredFieldsConfig: next,
+            }))
+          }
           canWrite={canWrite}
         />
       )}
@@ -4835,6 +4849,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             break;
           case 'marketplace_stock':
             saveLabel = 'Enregistrer le stock Marketplaces';
+            onSaveClick = () => handleSaveCompany();
+            break;
+          case 'required_product_fields':
+            saveLabel = 'Enregistrer les champs requis';
             onSaveClick = () => handleSaveCompany();
             break;
           case 'pdf':

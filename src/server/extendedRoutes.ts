@@ -1301,6 +1301,8 @@ export function createStorefrontPublicRouter(): Router {
             translations: p.translations,
             categoryId: p.categoryId,
             subCategoryId: p.subCategoryId,
+            categoryIds: Array.isArray(p.categoryIds) ? p.categoryIds : [],
+            defaultCategoryId: p.defaultCategoryId ?? null,
             brandId: p.brandId,
             salePriceHt: p.salePriceHt,
             salePriceTtc: p.salePriceTtc,

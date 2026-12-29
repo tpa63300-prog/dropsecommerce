@@ -16,8 +16,13 @@ import {
   taxRules,
   brands,
   categories,
+  companySettings,
   type ExternalScrapeVariant,
 } from '../db/schema.ts';
+import {
+  resolveProductCategoryClassification,
+  validateProductRequiredFields,
+} from '../lib/productRequiredFields.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import {
   calculateProductPricing,
@@ -1051,6 +1056,47 @@ export function createExternalScraperAdminRouter(
         isVariant: false,
       });
 
+      const [allCats, compRows] = await Promise.all([
+        db.select({ id: categories.id, parentId: categories.parentId }).from(categories),
+        db.select({ productRequiredFieldsConfig: companySettings.productRequiredFieldsConfig }).from(companySettings).limit(1),
+      ]);
+      const resolvedCats = resolveProductCategoryClassification(
+        {
+          categoryId: draft.categoryId,
+          subCategoryId: draft.subCategoryId,
+        },
+        allCats
+      );
+
+      const reqCheck = validateProductRequiredFields(
+        {
+          sku: uniqueSku,
+          ean13: resolvedEan.ean13,
+          name: draft.name,
+          shortDescription: draft.shortDescription,
+          description: draft.description,
+          categoryId: resolvedCats.categoryId,
+          subCategoryId: resolvedCats.subCategoryId,
+          categoryIds: resolvedCats.categoryIds,
+          defaultCategoryId: resolvedCats.defaultCategoryId,
+          brandId,
+          taxRuleId: matchedTax?.id ?? null,
+          purchasePriceHt: draft.priceHtScraped,
+          salePriceHt: draft.salePriceHt,
+          salePriceTtc: draft.salePriceTtc,
+          weightKg: 0.3,
+          selectedCarrierIds: [],
+          internalStock: 0,
+          images: (draft.images || []).map((url) => ({ url })),
+          variants: draft.variants || [],
+        },
+        compRows[0]?.productRequiredFieldsConfig,
+        'import'
+      );
+      if (!reqCheck.valid) {
+        return res.status(400).json({ error: reqCheck.message, missingFields: reqCheck.missing });
+      }
+
       const isAvailable = draft.availability !== 'out_of_stock' && draft.stockQuantity > 0;
       const [createdProduct] = await db
         .insert(products)
@@ -1063,8 +1109,10 @@ export function createExternalScraperAdminRouter(
           description: draft.description,
           metaTitle: draft.name.slice(0, 60),
           metaDescription: (draft.shortDescription || draft.description || draft.name).slice(0, 155),
-          categoryId: draft.categoryId,
-          subCategoryId: draft.subCategoryId,
+          categoryId: resolvedCats.categoryId,
+          subCategoryId: resolvedCats.subCategoryId,
+          categoryIds: resolvedCats.categoryIds,
+          defaultCategoryId: resolvedCats.defaultCategoryId,
           brandId,
           taxRuleId: matchedTax?.id ?? null,
           marginRuleId: draft.marginRuleId,

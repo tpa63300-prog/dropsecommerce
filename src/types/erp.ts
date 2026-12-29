@@ -1,3 +1,5 @@
+import type { ProductRequiredFieldsConfig } from '../lib/productRequiredFields.ts';
+
 export interface ModulePermission {
   read: boolean;
   write: boolean;
@@ -151,6 +153,7 @@ export interface CompanySettings {
   customerAuthConfig?: CustomerAuthConfig;
   marketplaceStockConfig?: MarketplaceStockConfig;
   rioIossConfig?: RioIossConfig;
+  productRequiredFieldsConfig?: ProductRequiredFieldsConfig;
 }
 
 export interface RioIossConfig {
@@ -838,6 +841,8 @@ export interface Product {
   translations: Record<string, ProductTranslation>;
   categoryId: number | null;
   subCategoryId: number | null;
+  categoryIds?: number[];
+  defaultCategoryId?: number | null;
   brandId: number | null;
   taxRuleId: number | null;
   marginRuleId: number | null;

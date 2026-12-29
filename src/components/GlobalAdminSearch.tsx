@@ -390,7 +390,7 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
   return (
     <div ref={boxRef} className="relative flex-1 min-w-0 max-w-md">
       <div className="relative">
-        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <Search className="w-3.5 h-3.5 text-slate-600 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           ref={inputRef}
           type="text"
@@ -401,7 +401,7 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
             setOpen(true);
           }}
           placeholder="Rechercher partout (produit, SKU, commande, client…) [Ctrl+K]"
-          className="w-full min-w-0 pl-8 pr-7 sm:pr-8 py-1.5 text-xs bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20 rounded-md outline-none transition-all"
+          className="w-full min-w-0 pl-8 pr-7 sm:pr-8 py-1.5 text-xs bg-white hover:bg-white focus:bg-white border-2 border-slate-500 hover:border-slate-700 focus:border-blue-700 focus:ring-2 focus:ring-blue-600/25 shadow-xs rounded-md outline-none transition-all text-slate-900 placeholder:text-slate-500"
         />
         {query && (
           <button

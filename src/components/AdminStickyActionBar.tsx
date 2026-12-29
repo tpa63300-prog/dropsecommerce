@@ -3,6 +3,8 @@ import React from 'react';
 export interface StickyActionBarGroup {
   key: string;
   label?: string;
+  className?: string;
+  dividerClassName?: string;
   content: React.ReactNode;
 }
 
@@ -61,12 +63,12 @@ export const AdminStickyActionBar: React.FC<AdminStickyActionBarProps> = ({
                   <React.Fragment key={group.key}>
                     {idx > 0 && (
                       <div
-                        className="h-6 w-px bg-slate-200 shrink-0 mx-0.5"
+                        className={`h-6 w-px bg-slate-200 shrink-0 mx-0.5 ${group.dividerClassName || ''}`}
                         aria-hidden="true"
                       />
                     )}
                     <div
-                      className="flex items-center gap-1.5 shrink-0"
+                      className={`flex items-center gap-1.5 shrink-0 ${group.className || ''}`}
                       title={group.label}
                     >
                       {group.content}

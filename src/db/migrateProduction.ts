@@ -150,6 +150,10 @@ async function runMigrationsInternal(): Promise<ProductionMigrationResult> {
       `CREATE INDEX IF NOT EXISTS "idx_restock_items_product" ON "supplier_restock_order_items" USING btree ("product_id","variant_id")`,
       `CREATE INDEX IF NOT EXISTS "idx_restock_items_ean" ON "supplier_restock_order_items" USING btree ("ean13")`,
       `CREATE INDEX IF NOT EXISTS "idx_restock_items_sku" ON "supplier_restock_order_items" USING btree ("our_sku")`,
+      `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "category_ids" jsonb DEFAULT '[]'::jsonb NOT NULL`,
+      `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "default_category_id" integer`,
+      `CREATE INDEX IF NOT EXISTS "idx_products_default_category_id" ON "products" USING btree ("default_category_id")`,
+      `ALTER TABLE "company_settings" ADD COLUMN IF NOT EXISTS "product_required_fields_config" jsonb DEFAULT '{"enforceOnCreate":true,"enforceOnImport":true,"enforceOnUpdate":false,"allowZeroPurchasePrice":false,"allowZeroSalePrice":false,"fields":{"name":true,"shortDescription":true,"description":false,"metaTitle":false,"metaDescription":false,"slug":false,"sku":true,"ean13":true,"manufacturerCode":false,"weightKg":true,"dimensionsCm":false,"warrantyId":false,"conditionId":false,"categoryId":true,"subCategoryId":true,"defaultCategoryId":true,"brandId":false,"purchasePriceHt":true,"salePrice":true,"taxRuleId":true,"marginRuleId":false,"supplierShippingCostHt":false,"selectedCarrierIds":true,"shippingRuleId":false,"supplierOrInternalStock":true,"defaultSupplierId":false,"internalStockPositive":false,"depotLocation":false,"virtualStockPositive":false,"images":false,"videos":false,"variants":false,"features":false,"standards":false}}'::jsonb NOT NULL`,
     ];
     for (const stmt of safetyStatements) {
       try {
