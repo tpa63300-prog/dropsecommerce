@@ -32,6 +32,7 @@ const DocumentsView = lazy(() => import('./components/DocumentsView.tsx').then((
 const AiAssistantView = lazy(() => import('./components/AiAssistantView.tsx').then((m) => ({ default: m.AiAssistantView })));
 const SettingsView = lazy(() => import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView })));
 const DropshipSuppliersMenuView = lazy(() => import('./components/DropshipSuppliersMenuView.tsx').then((m) => ({ default: m.DropshipSuppliersMenuView })));
+const SupplierPurchasesView = lazy(() => import('./components/SupplierPurchasesView.tsx').then((m) => ({ default: m.SupplierPurchasesView })));
 const MarketplacesGoogleMenuView = lazy(() => import('./components/MarketplacesGoogleMenuView.tsx').then((m) => ({ default: m.MarketplacesGoogleMenuView })));
 const CentralDraftsView = lazy(() => import('./components/CentralDraftsView.tsx').then((m) => ({ default: m.CentralDraftsView })));
 const PromotionsNewsletterView = lazy(() => import('./components/PromotionsNewsletterView.tsx').then((m) => ({ default: m.PromotionsNewsletterView })));
@@ -68,6 +69,7 @@ import {
   LayoutDashboard,
   ShoppingCart,
   Package,
+  PackagePlus,
   Users,
   FileText,
   Sparkles,
@@ -114,6 +116,7 @@ type NativeNavSection =
   | 'documents'
   | 'dropship_suppliers'
   | 'marketplaces_google'
+  | 'supplier_purchases'
   | 'promotions'
   | 'newsletter'
   | 'reviews'
@@ -136,6 +139,7 @@ const SECTION_TITLES: Record<NativeNavSection, { group: string; title: string }>
   documents: { group: 'Vendre', title: 'Documents PDF (Bons de commande, Factures, BL, Avoirs)' },
   dropship_suppliers: { group: 'Vendre', title: 'Fournisseurs dropship' },
   marketplaces_google: { group: 'Vendre', title: 'Marketplaces & Google' },
+  supplier_purchases: { group: 'Vendre', title: 'Achat chez Fournisseurs' },
   promotions: { group: 'Vendre', title: 'Promotions & Codes' },
   newsletter: { group: 'Vendre', title: 'Newsletter' },
   reviews: { group: 'Vendre', title: 'Évaluations' },
@@ -182,7 +186,7 @@ export default function App() {
     const secCandidate = m[1] as NavSection;
     const validSections: NativeNavSection[] = [
       'dashboard', 'orders', 'catalog', 'all_drafts', 'categories', 'combinations', 'customers', 'documents',
-      'dropship_suppliers', 'marketplaces_google', 'promotions', 'newsletter', 'reviews',
+      'dropship_suppliers', 'marketplaces_google', 'supplier_purchases', 'promotions', 'newsletter', 'reviews',
       'ai', 'sav', 'accounting', 'modules', 'settings',
     ];
     if (!validSections.includes(secCandidate as NativeNavSection)) return { section: null, orderId: null };
@@ -1199,6 +1203,7 @@ export default function App() {
       case 'documents': return <FileText className="w-4 h-4" />;
       case 'dropship_suppliers': return <Truck className="w-4 h-4" />;
       case 'marketplaces_google': return <Globe className="w-4 h-4" />;
+      case 'supplier_purchases': return <PackagePlus className="w-4 h-4" />;
       case 'promotions': return <Percent className="w-4 h-4" />;
       case 'newsletter': return <Newspaper className="w-4 h-4" />;
       case 'reviews': return <Star className="w-4 h-4" />;
@@ -2367,6 +2372,16 @@ export default function App() {
                   canWrite={canWrite('catalog') || canWrite('modules')}
                   canDelete={canDelete('catalog') || canDelete('modules')}
                   onNavigateMenu={(menuId) => handleNavigate(menuId)}
+                />
+              )}
+              {section === 'supplier_purchases' && (
+                <SupplierPurchasesView
+                  data={data}
+                  onRefresh={loadBootstrap}
+                  onToast={showToast}
+                  requestDelete={setDeleteReq}
+                  canWrite={canWrite('suppliers') || canWrite('catalog')}
+                  canDelete={canDelete('suppliers') || canDelete('catalog')}
                 />
               )}
               {section === 'promotions' && (

@@ -164,6 +164,22 @@ interface ScannedProductPayload {
   suggestedStartPrice: number;
   suggestedBidStep: number;
   marketLinks: Array<{ label: string; url: string; isCustom: boolean }>;
+  incomingRestock?: {
+    totalIncomingQty: number;
+    variantIncomingQty: number;
+    orders: Array<{
+      restockOrderId: number;
+      orderNumber: string;
+      supplierName: string;
+      status: string;
+      statusLabel: string;
+      orderedAt: string | null;
+      expectedDeliveryAt: string | null;
+      variantId: number | null;
+      variantLabel: string;
+      quantityIncoming: number;
+    }>;
+  };
 }
 
 interface ConnectedEmployee {
@@ -1507,6 +1523,41 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                         ℹ️ {scanned.unpaidActiveAuctionCount} autre(s) enchère(s) active(s) ou en attente de paiement sur ce produit (non réservée(s) en stock tant que non payées).
                       </div>
                     )}
+
+                    {/* Arrivage fournisseur en cours (info vendeur Live) */}
+                    {(() => {
+                      const incQty = scanned.variantId
+                        ? scanned.incomingRestock?.variantIncomingQty ?? 0
+                        : scanned.incomingRestock?.totalIncomingQty ?? 0;
+                      const ordersList = scanned.incomingRestock?.orders || [];
+                      return (
+                        <div
+                          className={`text-[11px] px-2.5 py-1.5 rounded border ${
+                            incQty > 0
+                              ? 'bg-sky-50 border-sky-300 text-sky-950'
+                              : 'bg-slate-50 border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          <div className="font-bold">
+                            📦 Arrivage fournisseur :{' '}
+                            <span className="font-mono">
+                              {incQty > 0 ? `${incQty} en cours d’arrivage` : '00 en cours d’arrivage'}
+                            </span>
+                          </div>
+                          {incQty > 0 && ordersList.length > 0 && (
+                            <div className="mt-1 space-y-0.5 text-[10.5px]">
+                              {ordersList.slice(0, 3).map((ord, idx) => (
+                                <div key={`${ord.restockOrderId}_${idx}`}>
+                                  • <strong>{ord.quantityIncoming} u.</strong>{ord.variantLabel ? ` (${ord.variantLabel})` : ''} — {ord.supplierName} · <em>{ord.statusLabel}</em>
+                                  {ord.orderedAt ? ` · cmd ${new Date(ord.orderedAt).toLocaleDateString('fr-FR')}` : ''}
+                                  {ord.expectedDeliveryAt ? ` · est. ${new Date(ord.expectedDeliveryAt).toLocaleDateString('fr-FR')}` : ''}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Descriptif */}
                     {(scanned.shortDescription || scanned.description) && (
@@ -2908,6 +2959,32 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                           Anti-survente : <strong>{scanned.unimportedPaidQty}</strong> payé(s) non importé(s) déduit(s) (brut {scanned.rawAvailableStock ?? scanned.totalAvailableStock}).
                         </div>
                       )}
+
+                      {(() => {
+                        const incQty = scanned.variantId
+                          ? scanned.incomingRestock?.variantIncomingQty ?? 0
+                          : scanned.incomingRestock?.totalIncomingQty ?? 0;
+                        const firstOrd = (scanned.incomingRestock?.orders || [])[0];
+                        return (
+                          <div
+                            className={`text-[10px] px-2 py-1 rounded border shrink-0 ${
+                              incQty > 0
+                                ? 'bg-sky-950/80 border-sky-500/50 text-sky-200'
+                                : 'bg-slate-950 border-slate-800 text-slate-400'
+                            }`}
+                          >
+                            📦 <strong>{incQty > 0 ? `${incQty} en cours d’arrivage` : '00 en cours d’arrivage'}</strong>
+                            {incQty > 0 && firstOrd && (
+                              <span className="ml-1 opacity-90">
+                                — {firstOrd.supplierName} ({firstOrd.statusLabel}
+                                {firstOrd.expectedDeliveryAt
+                                  ? `, est. ${new Date(firstOrd.expectedDeliveryAt).toLocaleDateString('fr-FR')}`
+                                  : ''})
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Liens marché compacts */}
                       <div className="flex flex-wrap gap-1 shrink-0">

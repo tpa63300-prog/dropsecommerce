@@ -203,6 +203,40 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isCreatingProduct, setIsCreatingProduct] = useState(false);
   const [createInitialPack, setCreateInitialPack] = useState(false);
+  const [incomingByProduct, setIncomingByProduct] = useState<
+    Record<
+      string,
+      {
+        productId: number;
+        totalIncomingQty: number;
+        byVariantId: Record<string, number>;
+        orders: Array<{
+          restockOrderId: number;
+          orderNumber: string;
+          supplierName: string;
+          status: string;
+          statusLabel: string;
+          orderedAt: string | null;
+          expectedDeliveryAt: string | null;
+          variantId: number | null;
+          variantLabel: string;
+          quantityIncoming: number;
+        }>;
+      }
+    >
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ byProduct: typeof incomingByProduct }>('/api/supplier-restock/incoming-summary')
+      .then((res) => {
+        if (active && res?.byProduct) setIncomingByProduct(res.byProduct);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [data.products.length]);
 
   // Éditeur de masse avancé (Point 8 — actions SQL groupées sur sélection multi-produits)
   const [selectedProductIds, setSelectedProductIds] = useState<number[]>([]);
@@ -1901,6 +1935,40 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                   <div className="text-slate-800 whitespace-nowrap">
                                     Int: <strong>{p.internalStock}</strong> · Virt: <strong>{vendableVirtual}</strong>
                                   </div>
+                                  {(() => {
+                                    const inc = incomingByProduct[String(p.id)];
+                                    const qty = inc?.totalIncomingQty || 0;
+                                    const firstOrd = inc?.orders?.[0];
+                                    return (
+                                      <div
+                                        className={`text-[10.5px] font-sans whitespace-nowrap mt-0.5 ${
+                                          qty > 0 ? 'text-sky-800 font-semibold' : 'text-slate-400'
+                                        }`}
+                                        title={
+                                          qty > 0 && inc?.orders
+                                            ? inc.orders
+                                                .map(
+                                                  (o) =>
+                                                    `${o.orderNumber} (${o.supplierName}) : ${o.quantityIncoming} u.${
+                                                      o.variantLabel ? ` [${o.variantLabel}]` : ''
+                                                    } — ${o.statusLabel}`
+                                                )
+                                                .join('\n')
+                                            : 'Aucun arrivage fournisseur en cours'
+                                        }
+                                      >
+                                        Arrivage :{' '}
+                                        <span className="font-mono">
+                                          {qty > 0 ? `${qty} u.` : '00 u.'}
+                                        </span>
+                                        {qty > 0 && firstOrd && (
+                                          <span className="text-[10px] font-normal text-sky-700 ml-1">
+                                            ({firstOrd.supplierName})
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                   {det && (
                                     <div className="text-[11px] text-slate-500 font-sans whitespace-nowrap">
                                       {p.depotLocation ? `Dépôt: ${p.depotLocation}` : `Tampon: ${p.bufferStock}`}
@@ -3937,6 +4005,40 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
   const [editingManualVideoDraft, setEditingManualVideoDraft] = useState<{ title: string; url: string }>({ title: '', url: '' });
   const [dismissedMediaUrls, setDismissedMediaUrls] = useState<string[]>([]);
   const [mediaDetectModalOpen, setMediaDetectModalOpen] = useState(false);
+  const [editorIncoming, setEditorIncoming] = useState<{
+    totalIncomingQty: number;
+    byVariantId: Record<string, number>;
+    orders: Array<{
+      restockOrderId: number;
+      orderNumber: string;
+      supplierName: string;
+      status: string;
+      statusLabel: string;
+      orderedAt: string | null;
+      expectedDeliveryAt: string | null;
+      variantId: number | null;
+      variantLabel: string;
+      quantityIncoming: number;
+    }>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!persistedProductId) {
+      setEditorIncoming(null);
+      return;
+    }
+    let active = true;
+    apiFetch<{ byProduct: Record<string, any> }>('/api/supplier-restock/incoming-summary')
+      .then((res) => {
+        if (!active) return;
+        setEditorIncoming(res?.byProduct?.[String(persistedProductId)] || null);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [persistedProductId]);
+
   const [quickPromo, setQuickPromo] = useState({
     name: '',
     code: '',
@@ -6877,6 +6979,60 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
                 />
               </div>
+            </div>
+
+            {/* ARRIVAGES FOURNISSEURS EN COURS (Achats entrepôt non réceptionnés / non affectés) */}
+            <div className="p-3.5 rounded-lg border border-sky-200 bg-sky-50/50 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-sky-950 flex items-center gap-2">
+                  <Truck className="w-4 h-4 text-sky-700" />
+                  <span>Arrivages fournisseurs en cours</span>
+                </div>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full font-mono font-bold text-[11px] ${
+                    (editorIncoming?.totalIncomingQty || 0) > 0
+                      ? 'bg-sky-700 text-white'
+                      : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {(editorIncoming?.totalIncomingQty || 0) > 0
+                    ? `${editorIncoming!.totalIncomingQty} en cours d’arrivage`
+                    : '00 en cours d’arrivage'}
+                </span>
+              </div>
+              {!editorIncoming || editorIncoming.orders.length === 0 ? (
+                <p className="text-[11px] text-slate-600">
+                  Aucune commande d’achat fournisseur en cours pour ce produit (00 en cours d’arrivage).
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {editorIncoming.orders.map((ord, idx) => (
+                    <div
+                      key={`${ord.restockOrderId}_${idx}`}
+                      className="bg-white border border-sky-200 rounded-md px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div>
+                        <span className="font-mono font-bold text-slate-900">{ord.orderNumber}</span>
+                        <span className="mx-1.5 text-slate-300">·</span>
+                        <span className="font-semibold text-sky-900">{ord.supplierName}</span>
+                        {ord.variantLabel && (
+                          <span className="ml-2 px-1.5 py-0.5 text-[10px] bg-indigo-100 text-indigo-800 rounded">
+                            Déclinaison : {ord.variantLabel}
+                          </span>
+                        )}
+                        <div className="text-[10.5px] text-slate-500 mt-0.5">
+                          État : <strong>{ord.statusLabel}</strong>
+                          {ord.orderedAt && ` · Commandé le ${new Date(ord.orderedAt).toLocaleDateString('fr-FR')}`}
+                          {ord.expectedDeliveryAt && ` · Livraison est. ${new Date(ord.expectedDeliveryAt).toLocaleDateString('fr-FR')}`}
+                        </div>
+                      </div>
+                      <span className="font-mono font-black text-sky-800 text-sm">
+                        +{ord.quantityIncoming} u.
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* STOCK CHEZ MARKETPLACES (Livrable C : Amazon FBA, Cdiscount Octopia, Fnac, etc.) */}

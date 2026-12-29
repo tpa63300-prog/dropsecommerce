@@ -2131,6 +2131,95 @@ export const tiktokLiveAuctions = pgTable('tiktok_live_auctions', {
   index('idx_tiktok_auctions_session').on(t.sessionId),
 ]);
 
+// =========================================================================
+// ACHATS CHEZ FOURNISSEURS (Réassort entrepôt, Réception scanner, Stock réel)
+// =========================================================================
+export interface SupplierRestockStatusEvent {
+  status: string;
+  date: string;
+  note: string;
+  by: string;
+}
+
+export const supplierRestockOrders = pgTable('supplier_restock_orders', {
+  id: serial('id').primaryKey(),
+  orderNumber: text('order_number').notNull().unique(),
+  supplierId: integer('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+  supplierName: text('supplier_name').notNull(),
+  supplierCode: text('supplier_code').notNull().default(''),
+  supplierOrderRef: text('supplier_order_ref').notNull().default(''),
+  status: text('status').notNull().default('brouillon'), // brouillon | commandee | en_preparation | expediee | recue_partielle | recue | annulee
+  priceMode: text('price_mode').notNull().default('ht'), // ht | ttc
+  vatRate: doublePrecision('vat_rate').notNull().default(20),
+  shippingCostHt: doublePrecision('shipping_cost_ht').notNull().default(0),
+  shippingCostTtc: doublePrecision('shipping_cost_ttc').notNull().default(0),
+  shippingVatRate: doublePrecision('shipping_vat_rate').notNull().default(20),
+  otherFeesHt: doublePrecision('other_fees_ht').notNull().default(0),
+  otherFeesTtc: doublePrecision('other_fees_ttc').notNull().default(0),
+  otherFeesLabel: text('other_fees_label').notNull().default('Frais divers'),
+  currency: text('currency').notNull().default('EUR'),
+  itemsTotalHt: doublePrecision('items_total_ht').notNull().default(0),
+  itemsTotalTtc: doublePrecision('items_total_ttc').notNull().default(0),
+  taxTotal: doublePrecision('tax_total').notNull().default(0),
+  totalHt: doublePrecision('total_ht').notNull().default(0),
+  totalTtc: doublePrecision('total_ttc').notNull().default(0),
+  orderedAt: timestamp('ordered_at'),
+  preparingAt: timestamp('preparing_at'),
+  shippedAt: timestamp('shipped_at'),
+  expectedDeliveryAt: timestamp('expected_delivery_at'),
+  receivedAt: timestamp('received_at'),
+  statusHistory: jsonb('status_history').$type<SupplierRestockStatusEvent[]>().notNull().default([]),
+  carrierName: text('carrier_name').notNull().default(''),
+  trackingNumber: text('tracking_number').notNull().default(''),
+  trackingUrl: text('tracking_url').notNull().default(''),
+  stockApplied: boolean('stock_applied').notNull().default(false),
+  stockAppliedAt: timestamp('stock_applied_at'),
+  stockAppliedBy: text('stock_applied_by').notNull().default(''),
+  receptionStatus: text('reception_status').notNull().default('en_attente'), // en_attente | en_cours | validee_ok | problemes_detectes
+  receptionValidatedAt: timestamp('reception_validated_at'),
+  receptionValidatedBy: text('reception_validated_by').notNull().default(''),
+  receptionNotes: text('reception_notes').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  createdBy: text('created_by').notNull().default('Admin'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_restock_orders_status').on(t.status, t.createdAt),
+  index('idx_restock_orders_supplier').on(t.supplierId),
+]);
+
+export const supplierRestockOrderItems = pgTable('supplier_restock_order_items', {
+  id: serial('id').primaryKey(),
+  restockOrderId: integer('restock_order_id').references(() => supplierRestockOrders.id, { onDelete: 'cascade' }).notNull(),
+  productId: integer('product_id').references(() => products.id, { onDelete: 'set null' }),
+  variantId: integer('variant_id').references(() => productVariants.id, { onDelete: 'set null' }),
+  productName: text('product_name').notNull(),
+  variantLabel: text('variant_label').notNull().default(''),
+  imageUrl: text('image_url').notNull().default(''),
+  ourSku: text('our_sku').notNull().default(''),
+  supplierSku: text('supplier_sku').notNull().default(''),
+  manufacturerCode: text('manufacturer_code').notNull().default(''),
+  ean13: text('ean13').notNull().default(''),
+  quantityOrdered: integer('quantity_ordered').notNull().default(1),
+  quantityReceived: integer('quantity_received').notNull().default(0),
+  quantityAppliedToStock: integer('quantity_applied_to_stock').notNull().default(0),
+  vatRate: doublePrecision('vat_rate').notNull().default(20),
+  unitPriceHt: doublePrecision('unit_price_ht').notNull().default(0),
+  unitPriceTtc: doublePrecision('unit_price_ttc').notNull().default(0),
+  lineTotalHt: doublePrecision('line_total_ht').notNull().default(0),
+  lineTotalTtc: doublePrecision('line_total_ttc').notNull().default(0),
+  hasIssue: boolean('has_issue').notNull().default(false),
+  issueType: text('issue_type').notNull().default(''), // manquant | excedent | endommage | erreur_reference | non_conforme | date_courte | autre
+  issueQuantity: integer('issue_quantity').notNull().default(0),
+  issueNote: text('issue_note').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_restock_items_order').on(t.restockOrderId),
+  index('idx_restock_items_product').on(t.productId, t.variantId),
+  index('idx_restock_items_ean').on(t.ean13),
+  index('idx_restock_items_sku').on(t.ourSku),
+]);
+
 // Relations
 export const productsRelations = relations(products, ({ one, many }) => ({
   category: one(categories, { fields: [products.categoryId], references: [categories.id] }),

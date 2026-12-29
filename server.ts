@@ -95,6 +95,7 @@ import {
   assistSupplierImport,
 } from './src/server/ai.ts';
 import { createSupplierOrdersAdminRouter } from './src/server/supplierOrdersRoutes.ts';
+import { createSupplierRestockAdminRouter } from './src/server/supplierRestockRoutes.ts';
 import {
   createCommerceExpansionAdminRouter,
   createPublicReviewsRouter,
@@ -4901,6 +4902,7 @@ async function startServer() {
   api.use(createGrowthModulesAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createExternalScraperAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createSupplierOrdersAdminRouter(enforcePermission, logEmployeeAction));
+  api.use(createSupplierRestockAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createCommerceExpansionAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createGoogleCenterAdminRouter(enforcePermission, logEmployeeAction));
   api.use('/sav', createSavAdminRouter(enforcePermission, logEmployeeAction));

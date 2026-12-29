@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { eq, desc, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.ts';
+import { getIncomingRestockForProduct } from './supplierRestockRoutes.ts';
 import {
   brands,
   categories,
@@ -1143,7 +1144,7 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
         return res.status(404).json({ error: `Aucun produit trouvé pour le code « ${rawCode} ».` });
       }
 
-      const [imgs, prodAuctions, brandRows, catRows, subCatRows, supRows, warRows, condRows] = await Promise.all([
+      const [imgs, prodAuctions, brandRows, catRows, subCatRows, supRows, warRows, condRows, incomingRestock] = await Promise.all([
         db.select().from(productImages).where(eq(productImages.productId, matchedProd.id)),
         db.select().from(tiktokLiveAuctions).where(eq(tiktokLiveAuctions.productId, matchedProd.id)),
         matchedProd.brandId ? db.select().from(brands).where(eq(brands.id, matchedProd.brandId)).limit(1) : Promise.resolve([]),
@@ -1152,6 +1153,11 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
         matchedProd.defaultSupplierId ? db.select().from(suppliers).where(eq(suppliers.id, matchedProd.defaultSupplierId)).limit(1) : Promise.resolve([]),
         matchedProd.warrantyId ? db.select().from(productWarranties).where(eq(productWarranties.id, matchedProd.warrantyId)).limit(1) : Promise.resolve([]),
         matchedProd.conditionId ? db.select().from(productConditions).where(eq(productConditions.id, matchedProd.conditionId)).limit(1) : Promise.resolve([]),
+        getIncomingRestockForProduct(matchedProd.id, matchedVar?.id ?? null).catch(() => ({
+          totalIncomingQty: 0,
+          variantIncomingQty: 0,
+          orders: [],
+        })),
       ]);
 
       const cover = imgs.find((i) => i.isCover) || imgs[0] || null;
@@ -1213,6 +1219,7 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
           tiktokChannel: (matchedProd.tiktokChannel || 'both') as ProductTikTokChannel,
           tiktokAuctionMeta: meta,
           suggestedStartPrice,
+          incomingRestock,
           suggestedBidStep: meta.bidStepEur && meta.bidStepEur > 0 ? meta.bidStepEur : cfg.defaultBidStepEur,
           marketLinks: buildMarketReferenceLinks(matchedProd),
         },

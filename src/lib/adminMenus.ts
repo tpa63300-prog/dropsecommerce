@@ -262,6 +262,7 @@ export const DEFAULT_ADMIN_MENU_ITEMS: AdminMenuItemConfig[] = [
   { id: 'documents', label: 'Documents PDF', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 9, allowedRoles: [], customTabs: [] },
   { id: 'dropship_suppliers', label: 'Fournisseurs dropship', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 10, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.dropship_suppliers) },
   { id: 'marketplaces_google', label: 'Marketplaces & Google', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 11, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.marketplaces_google) },
+  { id: 'supplier_purchases', label: 'Achat chez Fournisseurs', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 11.5, allowedRoles: [], customTabs: [] },
   { id: 'promotions', label: 'Promotions & Codes', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 12, allowedRoles: [], customTabs: [] },
   { id: 'newsletter', label: 'Newsletter', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 13, allowedRoles: [], customTabs: [] },
   { id: 'reviews', label: 'Évaluations', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 14, allowedRoles: [], customTabs: [] },
@@ -441,12 +442,19 @@ export function resolveAdminMenuItems(uiCfg?: AdminUiConfig | null): AdminMenuIt
       def.id === 'combinations' && (!hit?.label || hit.label === 'Combinaisons de produits')
         ? def.label
         : hit?.label || def.label;
+    const marketplacesSavedOrder = (savedById.get('marketplaces_google') as any)?.order;
+    const isNewSupplierPurchases = def.id === 'supplier_purchases' && !hit;
+    const resolvedOrder = isNewSupplierPurchases
+      ? (typeof marketplacesSavedOrder === 'number' ? marketplacesSavedOrder + 0.5 : 11.5)
+      : hasReorgMenus && typeof hit?.order === 'number'
+      ? hit.order
+      : def.order;
     return {
       ...def,
       ...(hit || {}),
       id: def.id,
       label: upgradedLabel,
-      order: hasReorgMenus && typeof hit?.order === 'number' ? hit.order : def.order,
+      order: resolvedOrder,
       isCustom: false,
       sectionId: sid,
       group: secLabel,

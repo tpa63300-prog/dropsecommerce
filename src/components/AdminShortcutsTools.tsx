@@ -89,6 +89,7 @@ export const ADMIN_QUICK_PAGE_PRESETS: Array<{ value: string; label: string }> =
   { value: 'documents', label: 'Factures & Documents PDF' },
   { value: 'dropship_suppliers', label: 'Fournisseurs dropship' },
   { value: 'marketplaces_google', label: 'Marketplaces & Google Ads' },
+  { value: 'supplier_purchases', label: 'Achat chez Fournisseurs (Réassort & Scanner)' },
   { value: 'promotions', label: 'Promotions, Fidélité & Cartes cadeaux' },
   { value: 'newsletter', label: 'Newsletter' },
   { value: 'reviews', label: 'Avis clients' },
