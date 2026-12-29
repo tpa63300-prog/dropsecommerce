@@ -26,6 +26,7 @@ import { enforcePermission, hasPermission } from '../middleware/auth.ts';
 import { AVAILABLE_GEMINI_MODELS, generateScopedSeo, resolveSafeModel, type AiSeoScope } from './ai.ts';
 import { buildNativeSitemapBundle, saveNativeSitemapConfig } from './nativeSitemapEngine.ts';
 import { registerNativeDropshipToolsRoutes } from './nativeDropshipToolsRoutes.ts';
+import { resolveAutoMpnForProduct } from './mpnService.ts';
 
 function csvEscapeCell(val: unknown): string {
   const s = val === null || val === undefined ? '' : String(val);
@@ -1616,12 +1617,17 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
               .replace(/[^a-z0-9]+/g, '-')
               .replace(/^-|-$/g, '')
               .slice(0, 60);
+            const resolvedMpn = await resolveAutoMpnForProduct({
+              providedMpn: mpn,
+              source: 'bulk',
+              sku,
+            });
             await db.insert(products).values({
               sku,
               name,
               slug: `${slugBase || 'produit'}-${Date.now().toString(36)}-${i}`,
               ean13,
-              manufacturerCode: mpn,
+              manufacturerCode: resolvedMpn,
               purchasePriceHt: purchaseHt,
               salePriceHt: saleHt,
               salePriceTtc: saleTtc,

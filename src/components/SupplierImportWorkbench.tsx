@@ -300,22 +300,7 @@ export function SupplierImportWorkbench({
   );
 
   // Media: Photos + Canvas Image Editor + Videos
-  const [images, setImages] = useState<ImportImageItem[]>(
-    p.images || [
-      {
-        id: 'img-1',
-        url: '/src/assets/images/product_smartwatch_pro_1796414360048.jpg',
-        selected: true,
-        metaTitle: 'Vue principale produit',
-      },
-      {
-        id: 'img-2',
-        url: '/src/assets/images/product_earbuds_anc_1796414359949.jpg',
-        selected: true,
-        metaTitle: 'Vue détail produit',
-      },
-    ]
-  );
+  const [images, setImages] = useState<ImportImageItem[]>(p.images || []);
   const [newImageUrl, setNewImageUrl] = useState('');
   const [activeEditImgId, setActiveEditImgId] = useState<string>(images[0]?.id || '');
 
@@ -686,22 +671,59 @@ export function SupplierImportWorkbench({
     }
   };
 
-  const handleUploadLocalPhoto = (e: React.ChangeEvent<HTMLInputElement>, target: 'photo' | 'logo') => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
-      if (target === 'logo') {
-        setLogoOverlay((prev) => ({ ...prev, dataUrl: result }));
+  const handleUploadLocalPhoto = async (e: React.ChangeEvent<HTMLInputElement>, target: 'photo' | 'logo') => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const readAsDataUrl = (file: File) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error(`Lecture impossible pour ${file.name}`));
+        reader.readAsDataURL(file);
+      });
+
+    if (target === 'logo') {
+      try {
+        const dataUrl = await readAsDataUrl(files[0]);
+        setLogoOverlay((prev) => ({ ...prev, dataUrl }));
         setEnableLogoOverlay(true);
-      } else {
-        const id = `img-${Date.now()}`;
-        setImages((prev) => [...prev, { id, url: result, selected: true, metaTitle: file.name.replace(/\.[^.]+$/, '') }]);
-        setActiveEditImgId(id);
+      } catch (err: any) {
+        notify(err?.message || 'Erreur lecture du logo.', 'error');
       }
-    };
-    reader.readAsDataURL(file);
+      return;
+    }
+
+    let uploadedCount = 0;
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) continue;
+      try {
+        const dataUrl = await readAsDataUrl(file);
+        let finalUrl = dataUrl;
+        try {
+          const uploaded = await apiFetch<{ ok: boolean; url: string }>('/api/storage/upload-image', {
+            method: 'POST',
+            body: JSON.stringify({ dataUrl, folder: 'products' }),
+          });
+          if (uploaded?.url) finalUrl = uploaded.url;
+        } catch {
+          // Fallback local DataURL si le stockage serveur échoue ponctuellement
+        }
+        const id = `img-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        setImages((prev) => [
+          ...prev,
+          { id, url: finalUrl, selected: true, metaTitle: file.name.replace(/\.[^.]+$/, '') },
+        ]);
+        setActiveEditImgId(id);
+        uploadedCount += 1;
+      } catch (err: any) {
+        notify(err?.message || `Erreur import photo ${file.name}.`, 'error');
+      }
+    }
+    if (uploadedCount > 0) {
+      notify(`${uploadedCount} photo(s) importée(s).`);
+    }
   };
 
   const handleDownloadSupplierVideo = async () => {
@@ -2046,7 +2068,7 @@ export function SupplierImportWorkbench({
                     <label className="px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer inline-flex items-center gap-1 font-medium text-slate-700">
                       <Upload className="w-3 h-3" />
                       Fichier
-                      <input type="file" accept="image/*" className="hidden" onChange={(e) => handleUploadLocalPhoto(e, 'photo')} />
+                      <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => handleUploadLocalPhoto(e, 'photo')} />
                     </label>
                   </div>
                   <div className="flex gap-1.5">

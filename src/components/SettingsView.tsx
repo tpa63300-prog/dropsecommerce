@@ -29,6 +29,7 @@ import { CatalogView } from './CatalogView.tsx';
 import { AdminVisualSettingsTab, DEFAULT_ADMIN_MENU_ITEMS } from './AdminVisualSettingsTab.tsx';
 import { CompanyDocVaultSection } from './CompanyDocVaultSection.tsx';
 import { Ean13SettingsTab } from './Ean13SettingsTab.tsx';
+import { MpnSettingsTab } from './MpnSettingsTab.tsx';
 import { ShippingRulesTab } from './ShippingRulesTab.tsx';
 import { RioAndEuVatPanel } from './RioAndEuVatPanel.tsx';
 import { AttachedSubTabsHost } from './AttachedSubTabsHost.tsx';
@@ -125,6 +126,7 @@ export type SettingsTab =
   | 'ai'
   | 'marketplace_stock'
   | 'ean13'
+  | 'mpn'
   | 'software_updates'
   | 'scale_ops'
   | 'system_backup'
@@ -905,13 +907,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           }
         };
 
+        const mpnModuleActive = Boolean(
+          data.modules.find((m) => m.code === 'manufacturer_code_mpn')?.isEnabled
+        );
+
         const getSubTabsForPillar = (pillarId: SettingsPillarId): Array<{ id: SettingsTab; label: string }> => {
           const pillar = SETTINGS_PILLARS.find((p) => p.id === pillarId);
           if (!pillar) return [];
-          return pillar.subTabs.map((subId) => ({
-            id: subId,
-            label: dynamicSubTabLabel(subId),
-          }));
+          return pillar.subTabs
+            .filter((subId) => (subId === 'mpn' ? mpnModuleActive : true))
+            .map((subId) => ({
+              id: subId,
+              label: dynamicSubTabLabel(subId),
+            }));
         };
 
         const activePillarId = getPillarForSettingsTab(tab);
@@ -1225,7 +1233,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         />
       )}
 
-      {/* CODES EAN-13 ANTI-CONCURRENCE (dans Back office admin) */}
+      {/* CODES EAN-13 ANTI-CONCURRENCE (dans Produits & Stocks) */}
       {tab === 'ean13' && (
         <Ean13SettingsTab
           data={data}
@@ -1233,6 +1241,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onToast={onToast}
           canWrite={canWrite}
         />
+      )}
+
+      {/* REGLES CODE FABRICANT MPN (visible uniquement si le module manufacturer_code_mpn est actif) */}
+      {tab === 'mpn' && (
+        data.modules.find((m) => m.code === 'manufacturer_code_mpn')?.isEnabled ? (
+          <MpnSettingsTab
+            data={data}
+            onRefresh={onRefresh}
+            onToast={onToast}
+            canWrite={canWrite}
+          />
+        ) : (
+          <div className="bg-white border border-amber-200 rounded-lg p-6 text-sm text-amber-900">
+            Le module « Gestion Code Fabricant (MPN) & Export Marketplaces » est actuellement désactivé. Activez-le depuis le menu Modules pour afficher et configurer les règles MPN.
+          </div>
+        )
       )}
 
       {/* STOCK CHEZ MARKETPLACES (dans Back office admin) */}
@@ -4782,6 +4806,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           'storefront_builder',
           'admin_visual',
           'ean13',
+          'mpn',
           'storefront_menus_filters',
           'email_payments',
         ];

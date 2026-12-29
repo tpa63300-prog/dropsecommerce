@@ -59,9 +59,9 @@ export const SETTINGS_PILLARS: SettingsPillarDef[] = [
   {
     id: 'catalog_products_group',
     label: 'Produits & Stocks',
-    shortDesc: 'Garanties, états produit, codes EAN-13 et synchronisation des stocks marketplaces.',
+    shortDesc: 'Garanties, états produit, codes EAN-13, codes fabricant MPN et synchronisation des stocks marketplaces.',
     defaultTab: 'warranties_settings',
-    subTabs: ['warranties_settings', 'conditions_settings', 'ean13', 'marketplace_stock'],
+    subTabs: ['warranties_settings', 'conditions_settings', 'ean13', 'mpn', 'marketplace_stock'],
   },
   {
     id: 'orders_customers_group',
@@ -243,8 +243,21 @@ export const SETTINGS_SUBTAB_META: Record<SettingsTab, SettingsSubTabMeta> = {
     impactSummary:
       'Règles de génération/validation EAN en admin, utilisées pour l’unicité catalogue, Google Shopping et les marketplaces.',
     relatedLinks: [
+      { label: 'Codes Fabricant (MPN)', targetTab: 'mpn' },
       { label: 'Stocks & Marketplaces', targetTab: 'marketplace_stock' },
       { label: 'Ouvrir Marketplaces & Google', workspaceTarget: 'marketplaces_google' },
+    ],
+  },
+  mpn: {
+    id: 'mpn',
+    pillarId: 'catalog_products_group',
+    defaultLabel: 'MPN',
+    scope: 'admin_and_frontend',
+    impactSummary:
+      'Règles de génération et formatage automatique du Code Fabricant (MPN), appliquées à toutes les créations produits (manuel, import fournisseur, CSV) et exports marketplaces/Google Shopping.',
+    relatedLinks: [
+      { label: 'Codes EAN-13', targetTab: 'ean13' },
+      { label: 'Stocks & Marketplaces', targetTab: 'marketplace_stock' },
     ],
   },
   marketplace_stock: {

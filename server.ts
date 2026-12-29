@@ -164,6 +164,25 @@ import {
   createNativeCommercePublicRouter,
 } from './src/server/nativeCommerceRoutes.ts';
 import { createEnterpriseScaleAdminRouter } from './src/server/enterpriseScaleRoutes.ts';
+import { createMpnAdminRouter } from './src/server/mpnRoutes.ts';
+import { resolveAutoMpnForProduct } from './src/server/mpnService.ts';
+
+function sanitizeMetaDescriptionServer(raw: string | undefined | null): string {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, ' et ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;|&gt;/gi, ' ')
+    .replace(/&#\d+;/g, ' ')
+    .replace(/&[a-z]+;/gi, ' ')
+    .replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{FE00}-\u{FE0F}\u{200D}]/gu, '')
+    .replace(/[•·▪▸►▶✓✔★☆◆◇■□●○※†‡§¶~^|`<>[\]{}\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 import {
   hashPassword,
   verifyPassword,
@@ -1254,11 +1273,22 @@ async function startServer() {
             });
             finalVarEan = resolvedVar.ean13;
           }
+          let finalVarMpn = (v.manufacturerCode || '').trim();
+          if (!isUpdate || !finalVarMpn) {
+            finalVarMpn = await resolveAutoMpnForProduct({
+              providedMpn: finalVarMpn,
+              source: 'variant',
+              sku: v.sku.trim(),
+              brandId: d.brandId ?? null,
+              categoryId: d.categoryId ?? null,
+              supplierId: d.defaultSupplierId ?? null,
+            });
+          }
           preparedVariants.push({
             productId,
             sku: v.sku.trim(),
             ean13: finalVarEan,
-            manufacturerCode: (v.manufacturerCode || '').trim(),
+            manufacturerCode: finalVarMpn,
             label: v.label.trim(),
             attributes: v.attributes,
             purchasePriceHt: v.purchasePriceHt,
@@ -1422,10 +1452,23 @@ async function startServer() {
         supplierId: d.defaultSupplierId ?? null,
         isVariant: false,
       });
+      const resolvedMpn = await resolveAutoMpnForProduct({
+        providedMpn: d.manufacturerCode,
+        source: 'create',
+        sku: d.sku.trim(),
+        brandId: d.brandId ?? null,
+        categoryId: d.categoryId ?? null,
+        supplierId: d.defaultSupplierId ?? null,
+      });
       const cleanTranslations: Record<string, any> = {};
       for (const [lang, tr] of Object.entries((d.translations || {}) as Record<string, any>)) {
         cleanTranslations[lang] = tr && typeof tr === 'object'
-          ? { ...tr, description: typeof tr.description === 'string' ? sanitizeRichHtml(tr.description) : '' }
+          ? {
+              ...tr,
+              description: typeof tr.description === 'string' ? sanitizeRichHtml(tr.description) : '',
+              shortDescription: typeof tr.shortDescription === 'string' ? sanitizeRichHtml(tr.shortDescription) : '',
+              metaDescription: typeof tr.metaDescription === 'string' ? sanitizeMetaDescriptionServer(tr.metaDescription) : '',
+            }
           : tr;
       }
       const [created] = await db
@@ -1433,13 +1476,13 @@ async function startServer() {
         .values({
           sku: d.sku.trim(),
           ean13: resolvedEan.ean13,
-          manufacturerCode: (d.manufacturerCode || '').trim(),
+          manufacturerCode: resolvedMpn,
           name: d.name.trim(),
           slug: d.slug?.trim() || slugify(d.name),
-          shortDescription: d.shortDescription,
+          shortDescription: sanitizeRichHtml(d.shortDescription),
           description: sanitizeRichHtml(d.description),
           metaTitle: d.metaTitle || d.name,
-          metaDescription: d.metaDescription,
+          metaDescription: sanitizeMetaDescriptionServer(d.metaDescription),
           translations: cleanTranslations,
           categoryId: d.categoryId ?? null,
           subCategoryId: d.subCategoryId ?? null,
@@ -1537,7 +1580,12 @@ async function startServer() {
       const cleanUpdateTranslations: Record<string, any> = {};
       for (const [lang, tr] of Object.entries((d.translations || {}) as Record<string, any>)) {
         cleanUpdateTranslations[lang] = tr && typeof tr === 'object'
-          ? { ...tr, description: typeof tr.description === 'string' ? sanitizeRichHtml(tr.description) : '' }
+          ? {
+              ...tr,
+              description: typeof tr.description === 'string' ? sanitizeRichHtml(tr.description) : '',
+              shortDescription: typeof tr.shortDescription === 'string' ? sanitizeRichHtml(tr.shortDescription) : '',
+              metaDescription: typeof tr.metaDescription === 'string' ? sanitizeMetaDescriptionServer(tr.metaDescription) : '',
+            }
           : tr;
       }
       const [updated] = await db
@@ -1548,10 +1596,10 @@ async function startServer() {
           manufacturerCode: (d.manufacturerCode || '').trim(),
           name: d.name.trim(),
           slug: d.slug?.trim() || slugify(d.name),
-          shortDescription: d.shortDescription,
+          shortDescription: sanitizeRichHtml(d.shortDescription),
           description: sanitizeRichHtml(d.description),
           metaTitle: d.metaTitle,
-          metaDescription: d.metaDescription,
+          metaDescription: sanitizeMetaDescriptionServer(d.metaDescription),
           translations: cleanUpdateTranslations,
           categoryId: d.categoryId ?? null,
           subCategoryId: d.subCategoryId ?? null,
@@ -4714,6 +4762,7 @@ async function startServer() {
   api.use(createPlatformExpansionAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createNativeCommerceAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createEnterpriseScaleAdminRouter(enforcePermission, logEmployeeAction));
+  api.use(createMpnAdminRouter(enforcePermission, logEmployeeAction));
   registerEmailSettingsRoutes(api, enforcePermission, logEmployeeAction);
   registerPaymentWebhookRoutes(app, api, enforcePermission);
   registerAdminModulesRoutes(app, api);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
 import { AdminPaginationBar } from './AdminPaginationBar.tsx';
 import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import { AttachedSubTabsHost } from './AttachedSubTabsHost.tsx';
@@ -3889,6 +3889,22 @@ interface ProductEditorProps {
   onToast: (msg: string, type?: 'success' | 'error') => void;
 }
 
+function stripMetaSpecialChars(raw: string): string {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, ' et ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;|&gt;/gi, ' ')
+    .replace(/&#\d+;/g, ' ')
+    .replace(/&[a-z]+;/gi, ' ')
+    .replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{FE00}-\u{FE0F}\u{200D}]/gu, '')
+    .replace(/[•·▪▸►▶✓✔★☆◆◇■□●○※†‡§¶~^|`<>[\]{}\\]/g, ' ')
+    .replace(/\s{2,}/g, ' ');
+}
+
 const ProductEditor: React.FC<ProductEditorProps> = ({
   product,
   initialIsPack,
@@ -3908,6 +3924,10 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
   const [saving, setSaving] = useState(false);
   const [savingStay, setSavingStay] = useState(false);
   const [generatingEan, setGeneratingEan] = useState(false);
+  const [generatingMpn, setGeneratingMpn] = useState(false);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [replacingPhotoIdx, setReplacingPhotoIdx] = useState<number | null>(null);
+  const addPhotoFileInputRef = useRef<HTMLInputElement | null>(null);
   const [persistedProductId, setPersistedProductId] = useState<number | null>(product?.id ?? null);
   const [aiLoading, setAiLoading] = useState(false);
   const [manualModalOpen, setManualModalOpen] = useState(false);
@@ -3936,7 +3956,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     shortDescription: product?.shortDescription || '',
     description: product?.description || '',
     metaTitle: product?.metaTitle || '',
-    metaDescription: product?.metaDescription || '',
+    metaDescription: stripMetaSpecialChars(product?.metaDescription || '').trim(),
     translations: product?.translations || {},
     categoryId: (product?.categoryId ?? null) as number | null,
     subCategoryId: (product?.subCategoryId ?? null) as number | null,
@@ -4202,6 +4222,108 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     }
   };
 
+  const handleGenerateMpn = async () => {
+    setGeneratingMpn(true);
+    try {
+      const res = await apiFetch<{ mpn: string }>('/api/mpn/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          brandId: form.brandId,
+          categoryId: form.categoryId,
+          supplierId: form.defaultSupplierId,
+          sku: form.sku,
+          reserve: true,
+        }),
+      });
+      if (res.mpn) {
+        setForm((prev) => ({ ...prev, manufacturerCode: res.mpn }));
+        onToast(`Code Fabricant (MPN) généré : ${res.mpn}`);
+      }
+    } catch (e: any) {
+      onToast(e.message || 'Erreur génération MPN.', 'error');
+    } finally {
+      setGeneratingMpn(false);
+    }
+  };
+
+  const uploadSingleImageFile = async (file: File): Promise<string> => {
+    if (!file.type.startsWith('image/')) {
+      throw new Error(`« ${file.name} » n’est pas une image valide.`);
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      throw new Error(`« ${file.name} » dépasse la limite de 8 Mo.`);
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error(`Lecture impossible pour « ${file.name} ».`));
+      reader.readAsDataURL(file);
+    });
+    const uploaded = await apiFetch<{ ok: boolean; url: string }>('/api/storage/upload-image', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl, folder: 'products' }),
+    });
+    if (!uploaded?.url) {
+      throw new Error(`Échec de l’enregistrement serveur pour « ${file.name} ».`);
+    }
+    return uploaded.url;
+  };
+
+  const handleUploadProductPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (fileList.length === 0) return;
+    setUploadingPhotos(true);
+    try {
+      const added: ProductImage[] = [];
+      for (const file of fileList) {
+        const url = await uploadSingleImageFile(file);
+        const cleanLabel = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+        added.push({
+          url,
+          metaTitle: form.name || cleanLabel,
+          altText: form.name || cleanLabel,
+          legend: '',
+          isCover: false,
+          position: 0,
+        });
+      }
+      setImages((prev) => {
+        const hasCover = prev.some((i) => i.isCover);
+        const merged = [
+          ...prev,
+          ...added.map((item, idx) => ({
+            ...item,
+            isCover: !hasCover && idx === 0,
+            position: prev.length + idx + 1,
+          })),
+        ];
+        return merged;
+      });
+      onToast(`${added.length} photo(s) téléchargée(s) et ajoutée(s) à la fiche.`);
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur lors du téléchargement de la photo.', 'error');
+    } finally {
+      setUploadingPhotos(false);
+    }
+  };
+
+  const handleReplacePhotoFile = async (idx: number, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setReplacingPhotoIdx(idx);
+    try {
+      const url = await uploadSingleImageFile(file);
+      setImages((prev) => prev.map((x, i) => (i === idx ? { ...x, url } : x)));
+      onToast('Photo remplacée avec succès.');
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur lors du remplacement de la photo.', 'error');
+    } finally {
+      setReplacingPhotoIdx(null);
+    }
+  };
+
   const editorSkuDuplicate = useMemo(
     () =>
       findBatchSkuDuplicates(
@@ -4225,12 +4347,14 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     if (keepOpen) setSavingStay(true);
     else setSaving(true);
     try {
+      const sanitizedMeta = stripMetaSpecialChars(form.metaDescription).trim();
       const payload = {
         ...form,
+        metaDescription: sanitizedMeta,
         hasVariants: variants.length > 0,
         supplierWarehouseStocks: warehouses,
         marketplaceStocks,
-        images,
+        images: images.filter((img) => Boolean((img.url || '').trim())),
         videos,
         packItems: form.isPack ? packItems : [],
         variants,
@@ -4253,9 +4377,14 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
         });
         if (savedRecord?.id) {
           setPersistedProductId(savedRecord.id);
-          if (savedRecord.ean13 && !form.ean13) {
-            setForm((prev) => ({ ...prev, ean13: savedRecord!.ean13 }));
-          }
+          setForm((prev) => ({
+            ...prev,
+            ean13: savedRecord?.ean13 && !prev.ean13 ? savedRecord.ean13 : prev.ean13,
+            manufacturerCode:
+              savedRecord?.manufacturerCode && !prev.manufacturerCode
+                ? savedRecord.manufacturerCode
+                : prev.manufacturerCode,
+          }));
         }
         onToast(
           keepOpen
@@ -4475,14 +4604,29 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
   return (
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
       {/* Header fiche produit (boutons d'action unifiés dans le bandeau fixe en bas de page) */}
-      <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900">
-            {product ? `Édition : ${product.name}` : 'Nouvelle fiche produit / Multipack'}
-          </h2>
-          <p className="text-xs text-slate-500 font-mono">
-            SKU {form.sku} {form.ean13 ? `· EAN-13 ${form.ean13}` : ''}
-          </p>
+      <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 bg-slate-50/70">
+        <div className="flex items-center gap-3.5 min-w-0">
+          {(() => {
+            const coverUrl = (images.find((i) => i.isCover)?.url || images[0]?.url || '').trim();
+            if (!coverUrl) return null;
+            return (
+              <div className="w-14 h-14 rounded-lg overflow-hidden border border-slate-200 bg-white shadow-xs shrink-0">
+                <img
+                  src={coverUrl}
+                  alt={form.name || product?.name || 'Photo produit'}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            );
+          })()}
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-slate-900 truncate">
+              {product ? `Édition : ${product.name}` : 'Nouvelle fiche produit / Multipack'}
+            </h2>
+            <p className="text-xs text-slate-500 font-mono truncate">
+              SKU {form.sku} {form.ean13 ? `· EAN-13 ${form.ean13}` : ''} {form.manufacturerCode ? `· MPN ${form.manufacturerCode}` : ''}
+            </p>
+          </div>
         </div>
       </div>
 
@@ -4506,28 +4650,58 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
         </div>
       )}
 
-      {/* Onglets fiche produit */}
-      <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-6 overflow-x-auto">
+      {/* Onglets fiche produit — contrastés et mis en évidence */}
+      <div className="px-6 py-3 border-b border-slate-200 bg-slate-100/80 flex items-center gap-2 overflow-x-auto">
         {([
-          ['general', 'Essentiel & Multilingue'],
+          [
+            'general',
+            'Essentiel & Multilingue',
+            'bg-blue-700 text-white border-blue-800 shadow-sm ring-2 ring-blue-300',
+            'bg-blue-50 text-blue-900 border-blue-200 hover:bg-blue-100',
+          ],
           [
             'media',
             `Photos (${images.length}) & Vidéos (${mergedDisplayVideos.length}) & Modes d’emploi (${allProductManuals.length})`,
+            'bg-violet-700 text-white border-violet-800 shadow-sm ring-2 ring-violet-300',
+            'bg-violet-50 text-violet-900 border-violet-200 hover:bg-violet-100',
           ],
-          ['pricing', 'Prix, TVA & Marge'],
-          ['transport', `Transport (${form.selectedCarrierIds.length > 0 ? form.selectedCarrierIds.length : 'Auto'})`],
-          ['variants', `Déclinaisons (${variants.length})`],
-          ['pack', `Multipack (${packItems.length})`],
-          ['suppliers', `Stocks, Marketplaces (${sumMarketplaceStock(marketplaceStocks)}) & Fournisseurs`],
-        ] as [typeof editorTab, string][]).map(([key, label]) => (
+          [
+            'pricing',
+            'Prix, TVA & Marge',
+            'bg-emerald-700 text-white border-emerald-800 shadow-sm ring-2 ring-emerald-300',
+            'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100',
+          ],
+          [
+            'transport',
+            `Transport (${form.selectedCarrierIds.length > 0 ? form.selectedCarrierIds.length : 'Auto'})`,
+            'bg-sky-700 text-white border-sky-800 shadow-sm ring-2 ring-sky-300',
+            'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100',
+          ],
+          [
+            'variants',
+            `Déclinaisons (${variants.length})`,
+            'bg-amber-600 text-white border-amber-700 shadow-sm ring-2 ring-amber-300',
+            'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100',
+          ],
+          [
+            'pack',
+            `Multipack (${packItems.length})`,
+            'bg-indigo-700 text-white border-indigo-800 shadow-sm ring-2 ring-indigo-300',
+            'bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100',
+          ],
+          [
+            'suppliers',
+            `Stocks, Marketplaces (${sumMarketplaceStock(marketplaceStocks)}) & Fournisseurs`,
+            'bg-slate-900 text-white border-slate-950 shadow-sm ring-2 ring-slate-400',
+            'bg-white text-slate-800 border-slate-300 hover:bg-slate-200/70',
+          ],
+        ] as [typeof editorTab, string, string, string][]).map(([key, label, activeCls, idleCls]) => (
           <button
             key={key}
             type="button"
             onClick={() => setEditorTab(key)}
-            className={`pb-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              editorTab === key
-                ? 'border-blue-700 text-blue-700'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold border transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              editorTab === key ? activeCls : idleCls
             }`}
           >
             {label}
@@ -4560,27 +4734,56 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Nom du produit ({selectedLang.toUpperCase()})
-                </label>
-                <input
-                  type="text"
-                  value={currentLangContent.name}
-                  onChange={(e) => updateLangField('name', e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                />
-              </div>
+              {(() => {
+                const titleLen = (currentLangContent.name || '').length;
+                const recommendedGoogleMax = 70;
+                const recommendedPrestaMax = 128;
+                const isOverLimit = titleLen > recommendedGoogleMax;
+                return (
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Nom du produit ({selectedLang.toUpperCase()})
+                      </label>
+                      <span
+                        className={`text-[11px] font-semibold font-mono px-2 py-0.5 rounded border ${
+                          isOverLimit
+                            ? 'bg-red-100 text-red-800 border-red-300'
+                            : 'bg-slate-50 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {titleLen} / {recommendedGoogleMax} car. Google (max {recommendedPrestaMax} PrestaShop)
+                        {isOverLimit ? ' · Dépassé' : ''}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={currentLangContent.name}
+                      onChange={(e) => updateLangField('name', e.target.value)}
+                      className={`w-full px-3 py-2 text-sm border rounded-md transition-colors ${
+                        isOverLimit
+                          ? 'bg-red-100 border-red-500 text-red-950 font-medium focus:border-red-600 focus:ring-red-500'
+                          : 'bg-white border-slate-300'
+                      }`}
+                    />
+                    {isOverLimit && (
+                      <p className="mt-1 text-[11px] font-semibold text-red-700">
+                        Attention : le titre dépasse {recommendedGoogleMax} caractères recommandés par Google (+{titleLen - recommendedGoogleMax} car.). La saisie reste autorisée.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Récapitulatif court ({selectedLang.toUpperCase()})
                 </label>
-                <textarea
-                  rows={2}
+                <RichHtmlEditor
                   value={currentLangContent.shortDescription}
-                  onChange={(e) => updateLangField('shortDescription', e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  onChange={(html) => updateLangField('shortDescription', html)}
+                  disabled={!canWrite}
+                  minHeightPx={140}
                 />
               </div>
 
@@ -4618,15 +4821,32 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     />
                   </div>
                 </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Balise Meta Description (max 155 car.)</label>
-                  <textarea
-                    rows={2}
-                    value={currentLangContent.metaDescription}
-                    onChange={(e) => updateLangField('metaDescription', e.target.value)}
-                    className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-                  />
-                </div>
+                {(() => {
+                  const cleanedMeta = stripMetaSpecialChars(currentLangContent.metaDescription || '');
+                  const metaLen = cleanedMeta.trim().length;
+                  return (
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs text-slate-600">Balise Meta Description (max 155 car.)</label>
+                        <span
+                          className={`text-[11px] font-mono font-semibold ${
+                            metaLen > 155 ? 'text-red-700' : 'text-slate-500'
+                          }`}
+                        >
+                          {metaLen} / 155 car.
+                        </span>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={cleanedMeta}
+                        onChange={(e) => updateLangField('metaDescription', stripMetaSpecialChars(e.target.value))}
+                        className={`w-full px-3 py-1.5 text-sm border rounded-md ${
+                          metaLen > 155 ? 'bg-red-50 border-red-400 text-red-950' : 'border-slate-300'
+                        }`}
+                      />
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -4681,7 +4901,16 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="block text-xs font-medium text-slate-700">Code Fabricant (MPN)</label>
-                      <span className="text-[10px] text-indigo-700 font-medium">Export Marketplaces & Google</span>
+                      <button
+                        type="button"
+                        onClick={handleGenerateMpn}
+                        disabled={generatingMpn || !canWrite}
+                        className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        title="Générer un Code Fabricant (MPN) selon vos règles Paramétrage > Produits & Stocks > MPN"
+                      >
+                        <Tag className="w-3 h-3" />
+                        <span>{generatingMpn ? 'Génération...' : 'Générer MPN'}</span>
+                      </button>
                     </div>
                     <input
                       type="text"
@@ -4701,7 +4930,72 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   </div>
                 );
               })()}
-              <div>
+
+              {/* Poids & Dimensions (déplacé au-dessus de Catégorie principale) */}
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Poids (kg)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={form.weightKg}
+                    onChange={(e) => setForm({ ...form, weightKg: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Dimensions L×l×H (cm)</label>
+                  <div className="flex gap-1">
+                    <input type="number" value={form.lengthCm} onChange={(e) => setForm({ ...form, lengthCm: Number(e.target.value) })} className="w-full px-1.5 py-1.5 text-xs border border-slate-300 rounded font-mono" />
+                    <input type="number" value={form.widthCm} onChange={(e) => setForm({ ...form, widthCm: Number(e.target.value) })} className="w-full px-1.5 py-1.5 text-xs border border-slate-300 rounded font-mono" />
+                    <input type="number" value={form.heightCm} onChange={(e) => setForm({ ...form, heightCm: Number(e.target.value) })} className="w-full px-1.5 py-1.5 text-xs border border-slate-300 rounded font-mono" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Garantie produit & État du produit (juste en dessous de Poids & Dimensions) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Garantie produit
+                  </label>
+                  <select
+                    value={form.warrantyId ?? ''}
+                    onChange={(e) =>
+                      setForm({ ...form, warrantyId: e.target.value ? Number(e.target.value) : null })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">Garantie par défaut boutique</option>
+                    {(data.productWarranties || []).map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.durationMonths} mois)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    État du produit
+                  </label>
+                  <select
+                    value={form.conditionId ?? ''}
+                    onChange={(e) =>
+                      setForm({ ...form, conditionId: e.target.value ? Number(e.target.value) : null })
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">État par défaut (Neuf)</option>
+                    {(data.productConditions || []).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.googleCondition})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Catégorie principale (avec recherche)</label>
                 <SearchableSelect
                   value={form.categoryId}
@@ -4731,26 +5025,6 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   placeholder="Rechercher une marque..."
                   options={data.brands.map((b) => ({ value: b.id, label: b.name, subLabel: b.isActive ? 'Active' : 'Inactive' }))}
                 />
-              </div>
-              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Poids (kg)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={form.weightKg}
-                    onChange={(e) => setForm({ ...form, weightKg: Number(e.target.value) })}
-                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-slate-600 mb-1">Dimensions L×l×H (cm)</label>
-                  <div className="flex gap-1">
-                    <input type="number" value={form.lengthCm} onChange={(e) => setForm({ ...form, lengthCm: Number(e.target.value) })} className="w-full px-1.5 py-1.5 text-xs border border-slate-300 rounded font-mono" />
-                    <input type="number" value={form.widthCm} onChange={(e) => setForm({ ...form, widthCm: Number(e.target.value) })} className="w-full px-1.5 py-1.5 text-xs border border-slate-300 rounded font-mono" />
-                    <input type="number" value={form.heightCm} onChange={(e) => setForm({ ...form, heightCm: Number(e.target.value) })} className="w-full px-1.5 py-1.5 text-xs border border-slate-300 rounded font-mono" />
-                  </div>
-                </div>
               </div>
 
               <div className="pt-2 border-t border-slate-100 space-y-2.5">
@@ -4862,48 +5136,6 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     placeholder="Ex: Directive 2014/30/UE, Indice réparabilité 8,4/10, Garantie 2 ans..."
                     className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
                   />
-                </div>
-
-                {/* Part I : Garantie produit & État du produit */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Garantie produit
-                    </label>
-                    <select
-                      value={form.warrantyId ?? ''}
-                      onChange={(e) =>
-                        setForm({ ...form, warrantyId: e.target.value ? Number(e.target.value) : null })
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                    >
-                      <option value="">Garantie par défaut boutique</option>
-                      {(data.productWarranties || []).map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.name} ({w.durationMonths} mois)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      État du produit
-                    </label>
-                    <select
-                      value={form.conditionId ?? ''}
-                      onChange={(e) =>
-                        setForm({ ...form, conditionId: e.target.value ? Number(e.target.value) : null })
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                    >
-                      <option value="">État par défaut (Neuf)</option>
-                      {(data.productConditions || []).map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({c.googleCondition})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                 </div>
 
                 {/* Caractéristiques techniques (style PrestaShop 8.1 : valeur prédéfinie ou valeur personnalisée) */}
@@ -5117,36 +5349,56 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
               </div>
             )}
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">Galerie photos & balises Meta Title</h3>
-                  <p className="text-xs text-slate-500">Image de couverture, Meta Title, Alt et légende PrestaShop.</p>
+                  <p className="text-xs text-slate-500">Téléchargez vos propres images depuis votre ordinateur ou ajoutez une URL externe.</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setImages((prev) => [
-                      ...prev,
-                      {
-                        url: '/src/assets/images/product_smartwatch_pro_1796414360048.jpg',
-                        metaTitle: form.name,
-                        altText: form.name,
-                        legend: '',
-                        isCover: prev.length === 0,
-                        position: prev.length + 1,
-                      },
-                    ])
-                  }
-                  className="px-3 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-md flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Ajouter une photo</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={addPhotoFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={handleUploadProductPhotos}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingPhotos || !canWrite}
+                    onClick={() => addPhotoFileInputRef.current?.click()}
+                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingPhotos ? 'Téléchargement...' : 'Importer une ou plusieurs photos'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canWrite}
+                    onClick={() =>
+                      setImages((prev) => [
+                        ...prev,
+                        {
+                          url: '',
+                          metaTitle: form.name,
+                          altText: form.name,
+                          legend: '',
+                          isCover: prev.length === 0,
+                          position: prev.length + 1,
+                        },
+                      ])
+                    }
+                    className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-medium rounded-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Ajouter par URL</span>
+                  </button>
+                </div>
               </div>
 
               {images.length === 0 ? (
                 <p className="text-sm text-slate-500 py-6 text-center border border-dashed border-slate-300 rounded-lg">
-                  Aucune photo ajoutée.
+                  Aucune photo ajoutée. Cliquez sur « Importer une ou plusieurs photos » ou « Ajouter par URL ».
                 </p>
               ) : (
                 <div className="space-y-3">
@@ -5155,10 +5407,24 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                       <ProductThumb url={img.url} alt={img.metaTitle || form.name} />
                       <div className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-3 w-full">
                         <div>
-                          <label className="block text-xs text-slate-500 mb-1">URL de l’image</label>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-xs text-slate-500">URL de l’image</label>
+                            <label className="text-[11px] font-semibold text-blue-700 hover:text-blue-900 inline-flex items-center gap-1 cursor-pointer">
+                              <Upload className="w-3 h-3" />
+                              <span>{replacingPhotoIdx === idx ? 'Envoi...' : 'Remplacer fichier'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                disabled={replacingPhotoIdx === idx || !canWrite}
+                                onChange={(e) => handleReplacePhotoFile(idx, e)}
+                              />
+                            </label>
+                          </div>
                           <input
                             type="text"
                             value={img.url}
+                            placeholder="https://... ou importez un fichier depuis votre ordinateur"
                             onChange={(e) =>
                               setImages((prev) => prev.map((x, i) => (i === idx ? { ...x, url: e.target.value } : x)))
                             }

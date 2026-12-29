@@ -502,7 +502,7 @@ async function buildGoogleFeedDataset(moduleCode: 'google_shopping' | 'google_ad
         title: v ? `${p.name} — ${v.label}`.slice(0, 150) : p.name.slice(0, 150),
         description: (p.shortDescription || p.description || p.name).replace(/<[^>]+>/g, ' ').trim().slice(0, 4800),
         link: `${baseUrl}/?view=store&previewProduct=${p.id}${utmQuery}`,
-        imageLink: coverAbs || `${baseUrl}/src/assets/images/product_smartwatch_pro_1796414360048.jpg`,
+        imageLink: coverAbs || '',
         additionalImages: pImgs
           .slice(1, 6)
           .map((im) => (im.url.startsWith('/') ? `${baseUrl}${im.url}` : im.url)),

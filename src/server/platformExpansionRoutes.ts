@@ -28,6 +28,7 @@ import {
 import type { AuthRequest } from '../middleware/auth.ts';
 import { recordAiUsage } from './ai.ts';
 import { resolveAutoEanForProduct } from './growthModulesRoutes.ts';
+import { resolveAutoMpnForProduct } from './mpnService.ts';
 import { VOICE_CATALOG_40, findVoicePersona } from '../lib/voiceCatalog.ts';
 import {
   evaluateSupplierCreationRules,
@@ -2050,12 +2051,21 @@ export function createPlatformExpansionAdminRouter(
           return true;
         });
 
+        const resolvedMpn = await resolveAutoMpnForProduct({
+          providedMpn: String(item.mpn || ''),
+          source: 'import',
+          sku,
+          brandId: resolvedBrandId,
+          categoryId: item.mappedCategoryId ? Number(item.mappedCategoryId) : null,
+          supplierId,
+          supplierCode: sup.code,
+        });
         const [createdProd] = await db
           .insert(products)
           .values({
             sku,
             ean13: resolvedEan.ean13,
-            manufacturerCode: String(item.mpn || ''),
+            manufacturerCode: resolvedMpn,
             name: String(item.name || sku).trim(),
             slug: `${slugBase || 'produit'}-${Date.now().toString().slice(-4)}`,
             shortDescription: String(item.shortDescription || ''),
@@ -2130,13 +2140,22 @@ export function createPlatformExpansionAdminRouter(
           const vEan = s.data.autoGenerateEan13
             ? await resolveAutoEanForProduct({ providedEan: '', supplierId, isVariant: true })
             : { ean13: '' };
+          const vMpn = await resolveAutoMpnForProduct({
+            providedMpn: String(v.mpn || ''),
+            source: 'variant',
+            sku: String(v.sku).trim().toUpperCase(),
+            brandId: resolvedBrandId,
+            categoryId: item.mappedCategoryId ? Number(item.mappedCategoryId) : null,
+            supplierId,
+            supplierCode: sup.code,
+          });
           const [createdVar] = await db
             .insert(productVariants)
             .values({
               productId: createdProd.id,
               sku: String(v.sku).trim().toUpperCase(),
               ean13: vEan.ean13,
-              manufacturerCode: String(v.mpn || ''),
+              manufacturerCode: vMpn,
               label: String(v.label || `Variante ${vi + 1}`),
               attributes: v.attributes || {},
               purchasePriceHt: Number(v.purchasePriceHt) || Number(item.purchasePriceHt) || 0,

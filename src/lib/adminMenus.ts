@@ -167,7 +167,8 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
         { id: 'warranties_settings', label: 'Garanties Produits', order: 1, visible: true, isNative: true },
         { id: 'conditions_settings', label: 'États du Produit', order: 2, visible: true, isNative: true },
         { id: 'ean13', label: 'Codes EAN-13', order: 3, visible: true, isNative: true },
-        { id: 'marketplace_stock', label: 'Stocks & Marketplaces', order: 4, visible: true, isNative: true },
+        { id: 'mpn', label: 'MPN', order: 4, visible: true, isNative: true },
+        { id: 'marketplace_stock', label: 'Stocks & Marketplaces', order: 5, visible: true, isNative: true },
       ],
     },
     {
