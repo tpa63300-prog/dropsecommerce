@@ -10,30 +10,30 @@ import {
   Gavel,
   History,
   Layers,
-  Music2,
-  Pause,
-  Play,
+  Maximize2,
+  Minimize2,
   Plus,
-  Radio,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
   Settings,
   ShoppingBag,
+  SlidersHorizontal,
   Sparkles,
   Store,
   Timer,
   Trash2,
-  Volume2,
-  VolumeX,
   XCircle,
   AlertTriangle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { RADIO_STATIONS } from '../lib/radioStations.ts';
 import type { BootstrapData, ErpModule } from '../types/erp.ts';
 import { SafeRichHtmlDisplay } from './RichHtmlEditor.tsx';
 import { MarketplaceGoogleHubPanel } from './MarketplaceGoogleHubPanel.tsx';
+import { TikTokRadioConsole } from './TikTokRadioConsole.tsx';
+import { TikTokLiveStreamPanel, type LiveChatMessageItem } from './TikTokLiveStreamPanel.tsx';
 
 interface TikTokLiveConfig {
   liveAuctionEnabled: boolean;
@@ -55,7 +55,11 @@ interface TikTokLiveConfig {
   radioDefaultVolume: number;
   radioStationId: string;
   radioCustomUrl: string;
+  radioFavorites: string[];
   webhookSecret: string;
+  tiktokLiveHandle: string;
+  tiktokChatOverlayUrl: string;
+  tiktokLivePollIntervalMs: number;
 }
 
 interface TikTokAuctionRow {
@@ -172,16 +176,6 @@ interface Props {
 
 type SubTab = 'live_cockpit' | 'shop_channels' | 'settings_api' | 'history_stats';
 
-const RADIO_STATIONS = [
-  { id: 'fip', label: 'FIP (Éclectique & Chic)', url: 'https://icecast.radiofrance.fr/fip-midfi.mp3' },
-  { id: 'fip_groove', label: 'FIP Groove (Soul / Funk)', url: 'https://icecast.radiofrance.fr/fipgroove-midfi.mp3' },
-  { id: 'fip_electro', label: 'FIP Electro (Dynamique)', url: 'https://icecast.radiofrance.fr/fipelectro-midfi.mp3' },
-  { id: 'nova', label: 'Radio Nova (Tendance FR)', url: 'https://novazz.ice.infomaniak.ch/novazz-128.mp3' },
-  { id: 'somafm_groove', label: 'SomaFM Groove Salad (Lounge)', url: 'https://ice2.somafm.com/groovesalad-128-mp3' },
-  { id: 'somafm_lush', label: 'SomaFM Lush (Chill Vocal)', url: 'https://ice2.somafm.com/lush-128-mp3' },
-  { id: 'custom', label: 'URL Flux personnalisé (MP3/AAC)', url: '' },
-];
-
 const CHANNEL_LABELS: Record<'both' | 'shop_only' | 'live_auction_only' | 'disabled', string> = {
   both: 'Boutique + Enchères Live',
   live_auction_only: 'Enchères Live uniquement',
@@ -277,7 +271,16 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [cancelReason, setCancelReason] = useState('Demande client en live');
 
-  // Lecteur Radio Live
+  // Mode Plein Écran (Régie Live sans scroll)
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showFsQuickSettings, setShowFsQuickSettings] = useState(false);
+
+  // Flux Live TikTok & Messages clients
+  const [chatMessages, setChatMessages] = useState<LiveChatMessageItem[]>([]);
+  const [chatViewerCount, setChatViewerCount] = useState(0);
+  const [chatLastWebhookAt, setChatLastWebhookAt] = useState<string | null>(null);
+
+  // Lecteur Radio Live (117+ stations + favoris)
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [radioPlaying, setRadioPlaying] = useState(false);
   const [radioMuted, setRadioMuted] = useState(false);
@@ -285,6 +288,18 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
   const [radioDucked, setRadioDucked] = useState(false);
   const [radioStationId, setRadioStationId] = useState('fip');
   const [radioCustomUrl, setRadioCustomUrl] = useState('');
+  const [radioFavorites, setRadioFavorites] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('tiktok_live_radio_favorites');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.filter((x) => typeof x === 'string');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return ['fip', 'fg_chic', 'nrj', 'nova'];
+  });
   const [radioError, setRadioError] = useState('');
 
   // Boutique & Canaux produits
@@ -326,6 +341,9 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
         setRadioVolume(res.config.radioDefaultVolume);
         setRadioStationId(res.config.radioStationId || 'fip');
         setRadioCustomUrl(res.config.radioCustomUrl || '');
+        if (Array.isArray(res.config.radioFavorites) && res.config.radioFavorites.length > 0) {
+          setRadioFavorites(res.config.radioFavorites);
+        }
       }
     } catch (e: any) {
       if (!silent) onToast(e?.message || 'Erreur chargement cockpit TikTok Live', 'error');
@@ -334,9 +352,25 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
     }
   }, [onToast]);
 
+  const loadLiveChat = useCallback(async () => {
+    try {
+      const res = await apiFetch<{
+        messages: LiveChatMessageItem[];
+        viewerCount: number;
+        lastWebhookAt: string | null;
+      }>('/api/tiktok/chat');
+      setChatMessages(res.messages || []);
+      setChatViewerCount(res.viewerCount || 0);
+      setChatLastWebhookAt(res.lastWebhookAt || null);
+    } catch {
+      // silent chat poll failure
+    }
+  }, []);
+
   useEffect(() => {
     void loadOverview(false);
-  }, [loadOverview]);
+    void loadLiveChat();
+  }, [loadOverview, loadLiveChat]);
 
   // Horloge 1s pour les chronos live & délai de paiement
   useEffect(() => {
@@ -344,14 +378,61 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
     return () => window.clearInterval(t);
   }, []);
 
-  // Synchronisation automatique périodique (5s)
+  // Synchronisation automatique périodique (2s en plein écran, 5s en vue standard)
   useEffect(() => {
-    if (!autoPoll || subTab !== 'live_cockpit') return;
+    if (!autoPoll || (!isFullscreen && subTab !== 'live_cockpit')) return;
+    const pollMs = isFullscreen ? 2000 : 5000;
     const t = window.setInterval(() => {
       void loadOverview(true);
-    }, 5000);
+      void loadLiveChat();
+    }, pollMs);
     return () => window.clearInterval(t);
-  }, [autoPoll, subTab, loadOverview]);
+  }, [autoPoll, subTab, isFullscreen, loadOverview, loadLiveChat]);
+
+  // Gestion Plein Écran navigateur + touche Échap
+  const enterFullscreen = useCallback(() => {
+    setIsFullscreen(true);
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen().catch(() => {});
+      }
+    } catch {
+      // Fallback CSS fixed inset-0 déjà actif
+    }
+  }, []);
+
+  const exitFullscreen = useCallback(() => {
+    setIsFullscreen(false);
+    setShowFsQuickSettings(false);
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+        setShowFsQuickSettings(false);
+      }
+    };
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        // Garde le mode CSS uniquement si l'utilisateur n'a pas pressé Échap depuis le mode natif
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFsChange);
+    };
+  }, [isFullscreen]);
 
   // Application volume radio + ducking voix
   useEffect(() => {
@@ -585,6 +666,48 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
     }
   };
 
+  const handleSelectRadioStation = useCallback(
+    async (nextId: string, autoPlay = false) => {
+      setRadioStationId(nextId);
+      setRadioError('');
+      const st = RADIO_STATIONS.find((s) => s.id === nextId);
+      const url = nextId === 'custom' ? radioCustomUrl.trim() : st?.url || '';
+      const el = audioRef.current;
+      if (el && url && (autoPlay || radioPlaying)) {
+        try {
+          if (el.src !== url) el.src = url;
+          await el.play();
+          setRadioPlaying(true);
+        } catch {
+          setRadioError('Flux temporairement indisponible — cliquez sur Suivante.');
+          setRadioPlaying(false);
+        }
+      }
+    },
+    [radioCustomUrl, radioPlaying]
+  );
+
+  const handleToggleRadioFavorite = useCallback(
+    (id: string) => {
+      setRadioFavorites((prev) => {
+        const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev].slice(0, 20);
+        try {
+          localStorage.setItem('tiktok_live_radio_favorites', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        if (canWrite && cfgDraft) {
+          void apiFetch('/api/tiktok/settings', {
+            method: 'POST',
+            body: JSON.stringify({ radioFavorites: next }),
+          }).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [canWrite, cfgDraft]
+  );
+
   const handleToggleRadio = async () => {
     const station = RADIO_STATIONS.find((s) => s.id === radioStationId) || RADIO_STATIONS[0];
     const url = radioStationId === 'custom' ? radioCustomUrl.trim() : station.url;
@@ -608,6 +731,46 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
         setRadioPlaying(false);
       }
     }
+  };
+
+  const handleSaveLiveConnection = async (handle: string, overlayUrl: string) => {
+    await handleSaveSettings({
+      tiktokLiveHandle: handle,
+      tiktokChatOverlayUrl: overlayUrl,
+    });
+    await loadLiveChat();
+  };
+
+  const handleSendModeratorMessage = async (handle: string, message: string, amountEur?: number | null) => {
+    try {
+      const res = await apiFetch<{ messages: LiveChatMessageItem[] }>('/api/tiktok/chat', {
+        method: 'POST',
+        body: JSON.stringify({ handle, message, amountEur: amountEur ?? undefined }),
+      });
+      setChatMessages(res.messages || []);
+    } catch (e: any) {
+      onToast(e?.message || 'Erreur ajout message live.', 'error');
+    }
+  };
+
+  const handleClearChatMessages = async () => {
+    try {
+      await apiFetch('/api/tiktok/chat', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'clear' }),
+      });
+      setChatMessages([]);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSelectBuyerFromChat = (handle: string, amountEur?: number | null) => {
+    setAdjHandle(handle);
+    if (amountEur && amountEur > 0) {
+      setAdjPrice(String(amountEur));
+    }
+    onToast(`Client ${handle}${amountEur ? ` (${amountEur} €)` : ''} pré-rempli pour l’adjudication !`);
   };
 
   const handleSessionToggle = async () => {
@@ -817,8 +980,17 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
         <div className="flex items-center gap-2 text-[11px]">
           <button
             type="button"
+            onClick={enterFullscreen}
+            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm"
+            title="Ouvrir la régie complète TikTok Live en plein écran sans défilement"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span>Passer en affichage complet</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setAutoPoll((p) => !p)}
-            className={`px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 ${
+            className={`px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
               autoPoll ? 'bg-emerald-950/70 border-emerald-500/60 text-emerald-300' : 'bg-slate-800 border-slate-600 text-slate-400'
             }`}
           >
@@ -827,8 +999,11 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={() => void loadOverview(true)}
-            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-semibold cursor-pointer"
+            onClick={() => {
+              void loadOverview(true);
+              void loadLiveChat();
+            }}
+            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-semibold cursor-pointer whitespace-nowrap"
           >
             Actualiser
           </button>
@@ -1417,6 +1592,18 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                         Annuler
                       </button>
                     </div>
+                    {cancellingId === liveLot.id && (
+                      <div className="flex items-center gap-1.5 bg-black/40 p-1.5 rounded">
+                        <input
+                          value={cancelReason}
+                          onChange={(e) => setCancelReason(e.target.value)}
+                          placeholder="Motif annulation client…"
+                          className="flex-1 px-2 py-1 rounded text-[11px] bg-white text-slate-900"
+                        />
+                        <button type="button" onClick={() => void handleConfirmCancel(liveLot.id)} className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold cursor-pointer">Confirmer</button>
+                        <button type="button" onClick={() => setCancellingId(null)} className="px-1.5 py-1 bg-white/20 text-white rounded text-[10px] cursor-pointer">Non</button>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1588,98 +1775,43 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* LECTEUR RADIO / MUSIQUE LIVE */}
-              <div className="bg-slate-900 text-white rounded-xl p-3.5 space-y-2.5 border border-slate-800">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className={`p-1.5 rounded-lg ${radioPlaying ? 'bg-rose-600 animate-pulse' : 'bg-slate-800'}`}>
-                      <Radio className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold flex items-center gap-1.5">
-                        <Music2 className="w-3.5 h-3.5 text-rose-400" />
-                        Radio / Musique d’ambiance Live
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        {radioPlaying ? 'Diffusion en cours pendant le live' : 'En pause — choisissez une station ci-dessous'}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleToggleRadio}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-                      radioPlaying ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-emerald-500 hover:bg-emerald-600 text-slate-950'
-                    }`}
-                  >
-                    {radioPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    {radioPlaying ? 'Pause' : 'Lecture'}
-                  </button>
-                </div>
+              {/* CONSOLE RADIO LIVE AMÉLIORÉE (117+ STATIONS) */}
+              <TikTokRadioConsole
+                playing={radioPlaying}
+                muted={radioMuted}
+                volume={radioVolume}
+                ducked={radioDucked}
+                stationId={radioStationId}
+                customUrl={radioCustomUrl}
+                error={radioError}
+                favorites={radioFavorites}
+                onTogglePlay={() => void handleToggleRadio()}
+                onToggleMute={() => setRadioMuted((m) => !m)}
+                onChangeVolume={(v) => {
+                  setRadioMuted(false);
+                  setRadioVolume(v);
+                }}
+                onToggleDuck={() => setRadioDucked((d) => !d)}
+                onSelectStation={(id, autoPlay) => void handleSelectRadioStation(id, autoPlay)}
+                onChangeCustomUrl={setRadioCustomUrl}
+                onToggleFavorite={handleToggleRadioFavorite}
+              />
 
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
-                  <select
-                    value={radioStationId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setRadioStationId(nextId);
-                      setRadioError('');
-                      const st = RADIO_STATIONS.find((s) => s.id === nextId);
-                      if (radioPlaying && st && st.url && audioRef.current) {
-                        audioRef.current.src = st.url;
-                        void audioRef.current.play().catch(() => setRadioError('Erreur flux station.'));
-                      }
-                    }}
-                    className="sm:col-span-7 px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-white text-xs"
-                  >
-                    {RADIO_STATIONS.map((s) => (
-                      <option key={s.id} value={s.id}>{s.label}</option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setRadioDucked((d) => !d)}
-                    className={`sm:col-span-5 px-2 py-1.5 rounded text-[11px] font-bold border cursor-pointer ${
-                      radioDucked
-                        ? 'bg-amber-400 text-slate-950 border-amber-300'
-                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
-                    }`}
-                  >
-                    {radioDucked ? 'Voix ON (Volume -65%)' : 'Baisser pour parler'}
-                  </button>
-                </div>
-
-                {radioStationId === 'custom' && (
-                  <input
-                    value={radioCustomUrl}
-                    onChange={(e) => setRadioCustomUrl(e.target.value)}
-                    placeholder="https://mon-flux-radio.fr/stream.mp3"
-                    className="w-full px-2.5 py-1.5 rounded bg-slate-800 border border-slate-700 text-white text-xs font-mono"
-                  />
-                )}
-
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setRadioMuted((m) => !m)}
-                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                  >
-                    {radioMuted || radioVolume === 0 ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-                  </button>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={radioMuted ? 0 : radioVolume}
-                    onChange={(e) => {
-                      setRadioMuted(false);
-                      setRadioVolume(Number(e.target.value));
-                    }}
-                    className="flex-1 accent-rose-500"
-                  />
-                  <span className="font-mono text-[11px] w-10 text-right">{radioMuted ? '0%' : `${radioVolume}%`}</span>
-                </div>
-                {radioError && <div className="text-[11px] text-amber-300">{radioError}</div>}
+              {/* CONNEXION TIKTOK LIVE & MESSAGES CLIENTS */}
+              <div className="h-[360px]">
+                <TikTokLiveStreamPanel
+                  tiktokHandle={cfgDraft?.tiktokLiveHandle || overview?.config.tiktokLiveHandle || ''}
+                  overlayUrl={cfgDraft?.tiktokChatOverlayUrl || overview?.config.tiktokChatOverlayUrl || ''}
+                  messages={chatMessages}
+                  viewerCount={chatViewerCount}
+                  lastWebhookAt={chatLastWebhookAt}
+                  canWrite={canWrite}
+                  onSaveConnection={handleSaveLiveConnection}
+                  onSendModeratorMessage={handleSendModeratorMessage}
+                  onClearMessages={handleClearChatMessages}
+                  onSelectBuyerForAuction={handleSelectBuyerFromChat}
+                  onToast={onToast}
+                />
               </div>
             </div>
           </div>
@@ -1992,6 +2124,758 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* FENÊTRE RÉGIE PLEIN ÉCRAN (SANS SCROLL GLOBAL — TOUT SUR 1 ÉCRAN)      */}
+      {/* ===================================================================== */}
+      {isFullscreen && (
+        <div className="fixed inset-0 z-[90] h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 flex flex-col">
+          {/* BARRE SUPÉRIEURE COMPACTE (48px) */}
+          <header className="h-12 px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Gavel className="w-4 h-4 text-rose-500 shrink-0" />
+              <span className="text-xs font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+                Régie TikTok Live Enchères
+              </span>
+              <span className="text-slate-600" aria-hidden="true">|</span>
+              <span className="text-[11px] font-medium text-slate-300 truncate max-w-[200px]">
+                {overview?.activeSession ? overview.activeSession.title : 'Session prête'}
+              </span>
+              <button
+                type="button"
+                onClick={handleSessionToggle}
+                disabled={!canWrite}
+                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 ${
+                  overview?.activeSession
+                    ? 'bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200'
+                    : 'bg-rose-600 hover:bg-rose-700 text-white'
+                }`}
+              >
+                {overview?.activeSession ? 'Clôturer Live' : 'Démarrer Live'}
+              </button>
+            </div>
+
+            {/* Indicateurs clés temps réel (sans pilules encombrantes) */}
+            <div className="hidden lg:flex items-center gap-4 text-[11px] font-mono tabular-nums text-slate-300 shrink-0">
+              <span>
+                CA : <strong className="text-emerald-400">{(overview?.kpis.totalRevenueTtc || 0).toFixed(2)} €</strong>
+              </span>
+              <span className="text-slate-700">·</span>
+              <span>
+                Payées : <strong className="text-white">{overview?.kpis.paidCount || 0}</strong>
+              </span>
+              <span className="text-slate-700">·</span>
+              <span>
+                Attente : <strong className="text-amber-400">{overview?.kpis.awaitingPaymentCount || 0}</strong>
+              </span>
+              <span className="text-slate-700">·</span>
+              <span className={cfgDraft?.reserveStockOnWin ? 'text-amber-300' : 'text-emerald-400'}>
+                {cfgDraft?.reserveStockOnWin ? 'Stock réservé' : 'Stock NON réservé'}
+              </span>
+            </div>
+
+            {/* Actions droite */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowFsQuickSettings((v) => !v)}
+                className={`px-2.5 py-1 rounded text-[11px] font-bold border inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  showFsQuickSettings
+                    ? 'bg-indigo-600 border-indigo-500 text-white'
+                    : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Réglages</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoPoll((p) => !p)}
+                className={`px-2 py-1 rounded border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  autoPoll
+                    ? 'bg-emerald-950/70 border-emerald-500/50 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                <RefreshCw className={`w-3 h-3 ${autoPoll ? 'animate-spin' : ''}`} />
+                <span>{autoPoll ? '2s' : 'Pause'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={exitFullscreen}
+                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-rose-600 border border-slate-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>Quitter plein écran</span>
+              </button>
+            </div>
+          </header>
+
+          {/* BANDEAU RÉGLAGES RAPIDES (pliable 1 clic pour ne jamais sacrifier l'espace) */}
+          {showFsQuickSettings && cfgDraft && (
+            <div className="px-3 py-2 bg-slate-900/95 border-b border-indigo-500/40 flex flex-wrap items-end gap-2.5 text-[11px] shrink-0">
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Enchères actives</label>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveSettings({ liveAuctionEnabled: !cfgDraft.liveAuctionEnabled })}
+                  className={`px-2.5 py-1 rounded font-bold cursor-pointer ${
+                    cfgDraft.liveAuctionEnabled ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
+                  }`}
+                >
+                  {cfgDraft.liveAuctionEnabled ? 'OUI — Actif' : 'NON — Off'}
+                </button>
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Type</label>
+                <select
+                  value={cfgDraft.auctionType}
+                  onChange={(e) => setCfgDraft({ ...cfgDraft, auctionType: e.target.value as any })}
+                  className="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white"
+                >
+                  <option value="classic">Classique</option>
+                  <option value="flash_1eur">Flash 1€</option>
+                  <option value="sudden_death">Mort subite</option>
+                  <option value="fixed_live">Prix fixe</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Durée lot (s)</label>
+                <input
+                  type="number"
+                  min={5}
+                  value={cfgDraft.defaultAuctionDurationSec}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setCfgDraft({ ...cfgDraft, defaultAuctionDurationSec: v });
+                    setLotDuration(v);
+                  }}
+                  className="w-20 px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-amber-300 mb-0.5">Chrono paiement (s)</label>
+                <input
+                  type="number"
+                  min={15}
+                  value={cfgDraft.paymentTimeoutSec}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setCfgDraft({ ...cfgDraft, paymentTimeoutSec: v });
+                    setLotPayTimeout(v);
+                  }}
+                  className="w-24 px-2 py-1 rounded bg-amber-950/60 border border-amber-500/60 text-amber-200 font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-400 mb-0.5">Palier (€)</label>
+                <input
+                  type="number"
+                  min={0.5}
+                  step={0.5}
+                  value={cfgDraft.defaultBidStepEur}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setCfgDraft({ ...cfgDraft, defaultBidStepEur: v });
+                    setLotBidStep(v);
+                  }}
+                  className="w-20 px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white font-mono"
+                />
+              </div>
+              <label className="inline-flex items-center gap-1.5 py-1 cursor-pointer text-emerald-300 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={!cfgDraft.reserveStockOnWin}
+                  onChange={(e) => setCfgDraft({ ...cfgDraft, reserveStockOnWin: !e.target.checked })}
+                />
+                <span>Stock NON réservé avant paiement</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 py-1 cursor-pointer text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={cfgDraft.autoExpireUnpaid}
+                  onChange={(e) => setCfgDraft({ ...cfgDraft, autoExpireUnpaid: e.target.checked })}
+                />
+                <span>Expiration auto</span>
+              </label>
+              <button
+                type="button"
+                disabled={savingCfg || !canWrite}
+                onClick={() => void handleSaveSettings()}
+                className="px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-bold inline-flex items-center gap-1 cursor-pointer ml-auto"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingCfg ? 'Sauvegarde…' : 'Enregistrer'}</span>
+              </button>
+            </div>
+          )}
+
+          {/* GRILLE 3 COLONNES PLEIN ÉCRAN (100% HAUTEUR SANS SCROLL PAGE) */}
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2.5 p-2.5 overflow-hidden">
+            {/* =============================================================== */}
+            {/* COLONNE 1 (4 cols) : SCANNER PRODUIT + RADIO LIVE 117 STATIONS  */}
+            {/* =============================================================== */}
+            <section className="lg:col-span-4 flex flex-col gap-2.5 min-h-0">
+              {/* Scanner & Produit scanné */}
+              <div className="flex-1 min-h-0 bg-slate-900 border border-indigo-500/40 rounded-xl flex flex-col overflow-hidden">
+                <div className="px-3 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                    <Barcode className="w-4 h-4 text-indigo-400" />
+                    <span>Scanner Produit &amp; Lancement Lot</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenCamera}
+                    className="px-2 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Camera className="w-3 h-3" />
+                    <span>{cameraOpen ? 'Fermer' : 'Caméra'}</span>
+                  </button>
+                </div>
+
+                <div className="p-2.5 space-y-2 flex-1 min-h-0 flex flex-col overflow-y-auto">
+                  {cameraOpen && (
+                    <div className="rounded-lg overflow-hidden bg-black border border-slate-700 h-32 shrink-0">
+                      <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+                    </div>
+                  )}
+
+                  {/* Champ scan + choix rapide */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleScanCode();
+                    }}
+                    className="flex gap-1.5 shrink-0"
+                  >
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-3.5 h-3.5 text-indigo-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        ref={scanInputRef}
+                        type="text"
+                        value={scanInput}
+                        onChange={(e) => setScanInput(e.target.value)}
+                        placeholder="Bippez EAN-13, SKU ou nom parfum…"
+                        className="w-full pl-8 pr-2.5 py-2 rounded-lg bg-slate-950 border border-indigo-500/50 focus:border-indigo-400 text-xs font-mono text-white placeholder-slate-500 outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={scanning || !scanInput.trim()}
+                      className="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      {scanning ? '…' : 'Scan'}
+                    </button>
+                  </form>
+
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) void handleScanCode(e.target.value);
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] text-slate-200 shrink-0"
+                  >
+                    <option value="">— Sélection rapide catalogue ({data.products.length} produits) —</option>
+                    {data.products.slice(0, 80).map((p) => (
+                      <option key={p.id} value={p.ean13 || p.sku}>
+                        {p.name} ({p.ean13 || p.sku}) · Stock {p.internalStock + Math.max(0, p.virtualStock - p.bufferStock)}
+                      </option>
+                    ))}
+                  </select>
+
+                  {scanned ? (
+                    <div className="space-y-2 flex-1 min-h-0 flex flex-col">
+                      {/* Identité produit scanné */}
+                      <div className="flex gap-2.5 bg-slate-950/60 border border-slate-800 rounded-lg p-2 shrink-0">
+                        <div className="w-16 h-16 rounded-md bg-slate-800 border border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                          {scanned.coverImageUrl ? (
+                            <img src={scanned.coverImageUrl} alt={scanned.name} className="w-full h-full object-cover" />
+                          ) : (
+                            <ShoppingBag className="w-6 h-6 text-slate-600" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-white leading-snug line-clamp-2">{scanned.name}</div>
+                          <div className="text-[10px] font-mono text-slate-400 mt-0.5 truncate">
+                            SKU {scanned.sku} {scanned.ean13 ? `· EAN ${scanned.ean13}` : ''}
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                            {[scanned.brandName, scanned.supplierName, scanned.conditionName].filter(Boolean).join(' · ')}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Chiffres clés stocks & prix */}
+                      <div className="grid grid-cols-4 gap-1.5 text-center shrink-0">
+                        <div className="bg-slate-950 border border-emerald-500/40 rounded-lg py-1.5 px-1">
+                          <div className="text-[9px] text-slate-400">Dispo réel</div>
+                          <div className={`text-base font-black font-mono tabular-nums ${scanned.totalAvailableStock > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {scanned.totalAvailableStock}
+                          </div>
+                        </div>
+                        <div className="bg-slate-950 border border-slate-800 rounded-lg py-1.5 px-1">
+                          <div className="text-[9px] text-slate-400">Int / Fourn</div>
+                          <div className="text-xs font-bold font-mono tabular-nums text-slate-200 mt-0.5">
+                            {scanned.internalStock}/{scanned.virtualStock}
+                          </div>
+                        </div>
+                        <div className="bg-slate-950 border border-indigo-500/40 rounded-lg py-1.5 px-1">
+                          <div className="text-[9px] text-indigo-300">PVC TTC</div>
+                          <div className="text-xs font-black font-mono tabular-nums text-indigo-300 mt-0.5">
+                            {scanned.recommendedPriceTtc.toFixed(2)} €
+                          </div>
+                        </div>
+                        <div className="bg-slate-950 border border-slate-800 rounded-lg py-1.5 px-1">
+                          <div className="text-[9px] text-slate-400">Achat HT</div>
+                          <div className="text-xs font-bold font-mono tabular-nums text-slate-300 mt-0.5">
+                            {scanned.purchasePriceHt.toFixed(2)} €
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Liens marché compacts */}
+                      <div className="flex flex-wrap gap-1 shrink-0">
+                        {scanned.marketLinks.slice(0, 6).map((lnk, idx) => (
+                          <a
+                            key={idx}
+                            href={lnk.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 border ${
+                              lnk.isCustom
+                                ? 'bg-indigo-600 text-white border-indigo-500'
+                                : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                            }`}
+                          >
+                            <span>{lnk.label.replace(/\s*\([^)]*\)/, '')}</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        ))}
+                      </div>
+
+                      {/* Résumé produit compact */}
+                      {scanned.shortDescription && (
+                        <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2 text-[11px] text-slate-300 max-h-20 overflow-y-auto shrink-0">
+                          <SafeRichHtmlDisplay html={scanned.shortDescription} className="text-[11px] text-slate-300" />
+                        </div>
+                      )}
+
+                      {/* Lancement rapide enchère */}
+                      <div className="mt-auto bg-slate-950 border border-rose-500/40 rounded-lg p-2 space-y-2 shrink-0">
+                        <div className="grid grid-cols-4 gap-1.5 text-[10px]">
+                          <div>
+                            <label className="block text-slate-400 mb-0.5">Départ €</label>
+                            <input
+                              type="number"
+                              min={0.5}
+                              step={0.5}
+                              value={lotStartPrice}
+                              onChange={(e) => setLotStartPrice(Math.max(0.5, Number(e.target.value)))}
+                              className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-white font-mono font-bold text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-400 mb-0.5">Palier €</label>
+                            <input
+                              type="number"
+                              min={0.5}
+                              step={0.5}
+                              value={lotBidStep}
+                              onChange={(e) => setLotBidStep(Math.max(0.5, Number(e.target.value)))}
+                              className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-white font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-400 mb-0.5">Durée (s)</label>
+                            <input
+                              type="number"
+                              min={5}
+                              value={lotDuration}
+                              onChange={(e) => setLotDuration(Math.max(5, Number(e.target.value)))}
+                              className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-white font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-slate-400 mb-0.5">Qté</label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={lotQty}
+                              onChange={(e) => setLotQty(Math.max(1, Number(e.target.value)))}
+                              className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-white font-mono text-xs"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!canWrite || !auctionsEnabled || scanned.tiktokChannel === 'shop_only'}
+                            onClick={() => void handleLaunchAuction(true)}
+                            className="flex-1 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Gavel className="w-3.5 h-3.5" />
+                            <span>Lancer EN DIRECT</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canWrite || !auctionsEnabled || scanned.tiktokChannel === 'shop_only'}
+                            onClick={() => void handleLaunchAuction(false)}
+                            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>File</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center text-center p-4 border border-dashed border-slate-800 rounded-lg text-slate-400 space-y-1.5">
+                      <Barcode className="w-7 h-7 text-indigo-400/70" />
+                      <div className="text-xs font-semibold text-slate-300">Prêt pour le scan code-barres</div>
+                      <div className="text-[11px] max-w-xs">
+                        Bippez un parfum avec la douchette USB ou sélectionnez un produit ci-dessus pour voir stock, prix marché et lancer le lot.
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Console Radio Améliorée (117+ stations) */}
+              <div className="shrink-0">
+                <TikTokRadioConsole
+                  playing={radioPlaying}
+                  muted={radioMuted}
+                  volume={radioVolume}
+                  ducked={radioDucked}
+                  stationId={radioStationId}
+                  customUrl={radioCustomUrl}
+                  error={radioError}
+                  favorites={radioFavorites}
+                  compact
+                  onTogglePlay={() => void handleToggleRadio()}
+                  onToggleMute={() => setRadioMuted((m) => !m)}
+                  onChangeVolume={(v) => {
+                    setRadioMuted(false);
+                    setRadioVolume(v);
+                  }}
+                  onToggleDuck={() => setRadioDucked((d) => !d)}
+                  onSelectStation={(id, autoPlay) => void handleSelectRadioStation(id, autoPlay)}
+                  onChangeCustomUrl={setRadioCustomUrl}
+                  onToggleFavorite={handleToggleRadioFavorite}
+                />
+              </div>
+            </section>
+
+            {/* =============================================================== */}
+            {/* COLONNE 2 (4 cols) : LOT EN DIRECT + 15 DERNIÈRES & PAIEMENTS   */}
+            {/* =============================================================== */}
+            <section className="lg:col-span-4 flex flex-col gap-2.5 min-h-0">
+              {/* Lot EN DIRECT / File */}
+              {liveLot ? (
+                <div className="bg-slate-900 border-2 border-rose-500 rounded-xl p-3 space-y-2 shrink-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {liveLot.productImageUrl && (
+                        <img src={liveLot.productImageUrl} alt="" className="w-11 h-11 rounded-lg object-cover border border-slate-700 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-[10px]">
+                          <span className="font-black text-rose-400 tracking-wide">EN DIRECT</span>
+                          <span className="font-mono text-slate-400">{liveLot.lotNumber}</span>
+                        </div>
+                        <div className="text-xs font-bold text-white truncate">{liveLot.productTitle}</div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          Départ {liveLot.startingPriceTtc.toFixed(2)} € · +{liveLot.bidStepEur.toFixed(2)} € · Qté {liveLot.quantity}
+                        </div>
+                      </div>
+                    </div>
+                    <div
+                      className={`px-2.5 py-1 rounded-lg font-mono tabular-nums text-xl font-black shrink-0 ${
+                        liveCd.urgent ? 'bg-amber-400 text-slate-950' : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      {liveCd.text}
+                    </div>
+                  </div>
+
+                  {/* Adjudication rapide */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      value={adjHandle}
+                      onChange={(e) => setAdjHandle(e.target.value)}
+                      placeholder="@pseudo_gagnant *"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 focus:border-emerald-400 text-white text-xs font-mono font-bold outline-none"
+                    />
+                    <input
+                      type="number"
+                      step={0.5}
+                      value={adjPrice}
+                      onChange={(e) => setAdjPrice(e.target.value)}
+                      placeholder={`Prix adjugé (${liveLot.startingPriceTtc} €)`}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 focus:border-emerald-400 text-white text-xs font-mono font-bold outline-none"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdjDetails((v) => !v)}
+                      className="text-slate-300 underline cursor-pointer"
+                    >
+                      {showAdjDetails ? 'Masquer détails' : '+ Coordonnées client'}
+                    </button>
+                    <label className="inline-flex items-center gap-1 text-emerald-300 font-semibold cursor-pointer">
+                      <input type="checkbox" checked={adjAlreadyPaid} onChange={(e) => setAdjAlreadyPaid(e.target.checked)} />
+                      <span>Déjà payé</span>
+                    </label>
+                  </div>
+
+                  {showAdjDetails && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input value={adjFullName} onChange={(e) => setAdjFullName(e.target.value)} placeholder="Nom complet" className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white text-[11px]" />
+                      <input value={adjPhone} onChange={(e) => setAdjPhone(e.target.value)} placeholder="Téléphone" className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white text-[11px]" />
+                      <input value={adjEmail} onChange={(e) => setAdjEmail(e.target.value)} placeholder="Email" className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white text-[11px] col-span-2" />
+                      <input value={adjAddress} onChange={(e) => setAdjAddress(e.target.value)} placeholder="Adresse" className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white text-[11px] col-span-2" />
+                      <input value={adjZip} onChange={(e) => setAdjZip(e.target.value)} placeholder="CP" className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white text-[11px]" />
+                      <input value={adjCity} onChange={(e) => setAdjCity(e.target.value)} placeholder="Ville" className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-white text-[11px]" />
+                    </div>
+                  )}
+
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleAdjudicate(liveLot)}
+                      className="flex-1 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer"
+                    >
+                      {adjAlreadyPaid ? 'Adjuger & Créer commande payée' : `Adjuger (chrono ${lotPayTimeout}s)`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCancellingId(liveLot.id)}
+                      className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                  {cancellingId === liveLot.id && (
+                    <div className="flex items-center gap-1.5 bg-slate-950 p-1.5 rounded border border-slate-700">
+                      <input
+                        value={cancelReason}
+                        onChange={(e) => setCancelReason(e.target.value)}
+                        placeholder="Motif annulation…"
+                        className="flex-1 min-w-0 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] text-white"
+                      />
+                      <button type="button" onClick={() => void handleConfirmCancel(liveLot.id)} className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold cursor-pointer">Confirmer</button>
+                      <button type="button" onClick={() => setCancellingId(null)} className="px-1.5 py-1 bg-slate-800 text-slate-300 rounded text-[10px] cursor-pointer">Non</button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2 shrink-0">
+                  <div>
+                    <div className="text-xs font-bold text-slate-200">Aucune enchère en direct</div>
+                    <div className="text-[11px] text-slate-400">
+                      Scannez un produit à gauche ou lancez un lot de la file ({overview?.draftQueue.length || 0}).
+                    </div>
+                  </div>
+                  {(overview?.draftQueue.length || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const first = overview!.draftQueue[0];
+                        await apiFetch(`/api/tiktok/auctions/${first.id}/start`, { method: 'POST' });
+                        await loadOverview(true);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Lancer le suivant
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* 15 DERNIÈRES ENCHÈRES & ÉTAT DES PAIEMENTS */}
+              <div className="flex-1 min-h-0 bg-slate-900 border border-amber-500/35 rounded-xl flex flex-col overflow-hidden">
+                <div className="px-3 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                    <Clock className="w-4 h-4 text-amber-400" />
+                    <span>15 Dernières Enchères &amp; Paiements</span>
+                  </div>
+                  <span className="text-[10px] font-mono tabular-nums text-amber-300 font-bold">
+                    Attente : {overview?.kpis.awaitingPaymentCount || 0}
+                  </span>
+                </div>
+
+                {/* Filtres statut */}
+                <div className="px-2.5 py-1.5 border-b border-slate-800 flex flex-wrap gap-1 text-[10px] shrink-0">
+                  {[
+                    ['all', 'Toutes'],
+                    ['awaiting_payment', 'Attente'],
+                    ['paid', 'Payées'],
+                    ['expired_unpaid', 'Expirées'],
+                    ['failed_payment', 'Échouées'],
+                    ['cancelled', 'Annulées'],
+                  ].map(([id, lbl]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setFinishedFilter(id)}
+                      className={`px-2 py-0.5 rounded font-bold cursor-pointer whitespace-nowrap ${
+                        finishedFilter === id
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Liste scrollable en interne uniquement */}
+                <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800">
+                  {filteredFinished.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-500">
+                      Aucune enchère terminée pour ce filtre.
+                    </div>
+                  ) : (
+                    filteredFinished.map((a) => {
+                      const payCd = a.status === 'awaiting_payment' ? formatCountdown(a.paymentDeadlineAt, nowMs) : null;
+                      const statusText =
+                        a.status === 'paid'
+                          ? 'text-emerald-400'
+                          : a.status === 'awaiting_payment'
+                          ? 'text-amber-300'
+                          : a.status === 'failed_payment'
+                          ? 'text-rose-400'
+                          : 'text-slate-400';
+                      const sm = STATUS_META[a.status] || { label: a.status, cls: '' };
+                      return (
+                        <div key={a.id} className="p-2.5 space-y-1.5 hover:bg-slate-800/40">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-bold text-white truncate">{a.productTitle}</div>
+                              <div className="text-[10px] font-mono text-slate-400 truncate">
+                                {a.lotNumber} · <strong className="text-sky-300">{a.buyerTiktokHandle || 'Client'}</strong>
+                                {a.orderNumber ? ` · ${a.orderNumber}` : ''}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="text-xs font-black font-mono tabular-nums text-white">
+                                {(a.winningPriceTtc || a.startingPriceTtc).toFixed(2)} €
+                              </div>
+                              <div className={`text-[10px] font-bold ${statusText}`}>{sm.label}</div>
+                            </div>
+                          </div>
+
+                          {payCd && (
+                            <div
+                              className={`flex items-center justify-between px-2 py-1 rounded text-[11px] font-mono tabular-nums font-bold ${
+                                payCd.urgent
+                                  ? 'bg-rose-600/30 border border-rose-500 text-rose-200'
+                                  : 'bg-amber-500/15 border border-amber-500/40 text-amber-200'
+                              }`}
+                            >
+                              <span>Chrono paiement :</span>
+                              <span>{payCd.expired ? 'EXPIRÉ !' : payCd.text}</span>
+                            </div>
+                          )}
+
+                          {cancellingId === a.id && (
+                            <div className="flex items-center gap-1 bg-slate-950 p-1.5 rounded border border-slate-700">
+                              <input
+                                value={cancelReason}
+                                onChange={(e) => setCancelReason(e.target.value)}
+                                placeholder="Motif annulation…"
+                                className="flex-1 min-w-0 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleConfirmCancel(a.id)}
+                                className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold cursor-pointer"
+                              >
+                                OK
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCancellingId(null)}
+                                className="px-1.5 py-1 bg-slate-800 text-slate-300 rounded text-[10px] cursor-pointer"
+                              >
+                                Non
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                            {a.status === 'awaiting_payment' && canWrite && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleMarkPaid(a.id)}
+                                  className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold cursor-pointer inline-flex items-center gap-0.5"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Payé &amp; Importer</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleMarkFailed(a.id)}
+                                  className="px-2 py-0.5 rounded bg-rose-950 hover:bg-rose-900 text-rose-300 border border-rose-500/40 font-bold cursor-pointer"
+                                >
+                                  Échoué
+                                </button>
+                              </>
+                            )}
+                            {['awaiting_payment', 'paid'].includes(a.status) && canWrite && cancellingId !== a.id && (
+                              <button
+                                type="button"
+                                onClick={() => setCancellingId(a.id)}
+                                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-semibold cursor-pointer inline-flex items-center gap-0.5"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                <span>Annuler</span>
+                              </button>
+                            )}
+                            {['expired_unpaid', 'failed_payment', 'cancelled'].includes(a.status) && canWrite && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRelist(a.id, true)}
+                                className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer inline-flex items-center gap-0.5"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Remettre en vente</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* =============================================================== */}
+            {/* COLONNE 3 (4 cols) : LIVE TIKTOK & MESSAGES CLIENTS EN DIRECT   */}
+            {/* =============================================================== */}
+            <section className="lg:col-span-4 min-h-0 flex flex-col">
+              <TikTokLiveStreamPanel
+                tiktokHandle={cfgDraft?.tiktokLiveHandle || overview?.config.tiktokLiveHandle || ''}
+                overlayUrl={cfgDraft?.tiktokChatOverlayUrl || overview?.config.tiktokChatOverlayUrl || ''}
+                messages={chatMessages}
+                viewerCount={chatViewerCount}
+                lastWebhookAt={chatLastWebhookAt}
+                canWrite={canWrite}
+                darkSurface
+                onSaveConnection={handleSaveLiveConnection}
+                onSendModeratorMessage={handleSendModeratorMessage}
+                onClearMessages={handleClearChatMessages}
+                onSelectBuyerForAuction={handleSelectBuyerFromChat}
+                onToast={onToast}
+              />
+            </section>
           </div>
         </div>
       )}

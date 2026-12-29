@@ -50,7 +50,71 @@ export interface TikTokLiveConfig {
   radioDefaultVolume: number;
   radioStationId: string;
   radioCustomUrl: string;
+  radioFavorites: string[];
   webhookSecret: string;
+  tiktokLiveHandle: string;
+  tiktokChatOverlayUrl: string;
+  tiktokLivePollIntervalMs: number;
+}
+
+export interface TikTokLiveChatMessage {
+  id: string;
+  handle: string;
+  nickname: string;
+  message: string;
+  type: 'comment' | 'bid' | 'question' | 'gift' | 'join' | 'order';
+  detectedAmountEur: number | null;
+  source: 'webhook' | 'moderator';
+  createdAt: string;
+}
+
+// Flux temps réel en mémoire des 120 derniers messages Live TikTok (alimenté par webhook TikFinity / TikTok-Live-Connector ou co-animateur)
+const liveChatBuffer: TikTokLiveChatMessage[] = [];
+let liveViewerCount = 0;
+let lastChatWebhookAt: string | null = null;
+
+function extractBidAmountFromText(text: string): number | null {
+  const m = text.match(/(?:^|\s)(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:€|eur|euros)\b/i)
+    || text.match(/(?:^|\s)(?:je\s+prends?|moi|ench[eè]re|bid)\s*(?:a|à)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/i);
+  if (!m) return null;
+  const parsed = Number(String(m[1]).replace(',', '.'));
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= 50000 ? Math.round(parsed * 100) / 100 : null;
+}
+
+function pushLiveChatMessage(input: {
+  handle: string;
+  nickname?: string;
+  message: string;
+  type?: TikTokLiveChatMessage['type'];
+  amountEur?: number | null;
+  source: 'webhook' | 'moderator';
+}): TikTokLiveChatMessage {
+  const cleanHandle = input.handle.trim().replace(/^@+/, '');
+  const handle = cleanHandle ? `@${cleanHandle}` : '@spectateur';
+  const msgText = input.message.trim().slice(0, 400);
+  const detectedAmountEur =
+    typeof input.amountEur === 'number' && Number.isFinite(input.amountEur) && input.amountEur > 0
+      ? Math.round(input.amountEur * 100) / 100
+      : extractBidAmountFromText(msgText);
+  const inferredType: TikTokLiveChatMessage['type'] =
+    input.type ||
+    (detectedAmountEur ? 'bid' : msgText.includes('?') ? 'question' : 'comment');
+
+  const entry: TikTokLiveChatMessage = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    handle,
+    nickname: (input.nickname || '').trim().slice(0, 80),
+    message: msgText,
+    type: inferredType,
+    detectedAmountEur,
+    source: input.source,
+    createdAt: new Date().toISOString(),
+  };
+  liveChatBuffer.unshift(entry);
+  if (liveChatBuffer.length > 120) {
+    liveChatBuffer.length = 120;
+  }
+  return entry;
 }
 
 const DEFAULT_TIKTOK_LIVE_CONFIG: TikTokLiveConfig = {
@@ -73,13 +137,20 @@ const DEFAULT_TIKTOK_LIVE_CONFIG: TikTokLiveConfig = {
   radioDefaultVolume: 35,
   radioStationId: 'fip',
   radioCustomUrl: '',
+  radioFavorites: ['fip', 'fg_chic', 'nrj', 'nova'],
   webhookSecret: '',
+  tiktokLiveHandle: '',
+  tiktokChatOverlayUrl: '',
+  tiktokLivePollIntervalMs: 2000,
 };
 
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 
 function readTikTokLiveConfig(raw: unknown): TikTokLiveConfig {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
+  const rawFavs = Array.isArray(src.radioFavorites)
+    ? src.radioFavorites.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0).slice(0, 30)
+    : DEFAULT_TIKTOK_LIVE_CONFIG.radioFavorites;
   return {
     liveAuctionEnabled: src.liveAuctionEnabled !== false,
     auctionType:
@@ -108,7 +179,11 @@ function readTikTokLiveConfig(raw: unknown): TikTokLiveConfig {
     radioDefaultVolume: Math.max(0, Math.min(100, Number(src.radioDefaultVolume ?? 35))),
     radioStationId: typeof src.radioStationId === 'string' && src.radioStationId ? src.radioStationId : 'fip',
     radioCustomUrl: typeof src.radioCustomUrl === 'string' ? src.radioCustomUrl : '',
+    radioFavorites: rawFavs,
     webhookSecret: typeof src.webhookSecret === 'string' ? src.webhookSecret : '',
+    tiktokLiveHandle: typeof src.tiktokLiveHandle === 'string' ? src.tiktokLiveHandle.trim() : '',
+    tiktokChatOverlayUrl: typeof src.tiktokChatOverlayUrl === 'string' ? src.tiktokChatOverlayUrl.trim() : '',
+    tiktokLivePollIntervalMs: Math.max(1500, Math.min(30000, Number(src.tiktokLivePollIntervalMs) || 2000)),
   };
 }
 
@@ -566,7 +641,11 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
       radioDefaultVolume: z.number().int().min(0).max(100).optional(),
       radioStationId: z.string().max(60).optional(),
       radioCustomUrl: z.string().max(500).optional(),
+      radioFavorites: z.array(z.string().max(60)).max(30).optional(),
       webhookSecret: z.string().max(200).optional(),
+      tiktokLiveHandle: z.string().max(120).optional(),
+      tiktokChatOverlayUrl: z.string().max(600).optional(),
+      tiktokLivePollIntervalMs: z.number().int().min(1500).max(30000).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Réglages TikTok Live invalides.' });
@@ -1277,6 +1356,41 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
     }
   });
 
+  // Flux Chat & Messages Clients Live TikTok (lecture + saisie modérateur/co-animateur)
+  router.get('/tiktok/chat', async (_req, res) => {
+    const { cfg } = await getTikTokModuleAndConfig();
+    res.json({
+      messages: liveChatBuffer,
+      viewerCount: liveViewerCount,
+      connectedHandle: cfg.tiktokLiveHandle || '',
+      overlayUrl: cfg.tiktokChatOverlayUrl || '',
+      lastWebhookAt: lastChatWebhookAt,
+    });
+  });
+
+  router.post('/tiktok/chat', async (req, res) => {
+    if (!enforcePermission(req, res, 'catalog', 'write')) return;
+    if (req.body?.action === 'clear') {
+      liveChatBuffer.length = 0;
+      res.json({ ok: true, messages: [] });
+      return;
+    }
+    const schema = z.object({
+      handle: z.string().min(1).max(100),
+      nickname: z.string().max(80).optional(),
+      message: z.string().min(1).max(400),
+      type: z.enum(['comment', 'bid', 'question', 'gift', 'join', 'order']).optional(),
+      amountEur: z.number().positive().max(50000).nullable().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Message chat invalide.' });
+    const entry = pushLiveChatMessage({
+      ...parsed.data,
+      source: 'moderator',
+    });
+    res.json({ ok: true, entry, messages: liveChatBuffer });
+  });
+
   return router;
 }
 
@@ -1345,6 +1459,52 @@ export function createTikTokWebhookRouter() {
     } catch (err: any) {
       console.error('[TikTok webhook]', err);
       res.status(500).json({ error: err?.message || 'Erreur traitement webhook TikTok.' });
+    }
+  });
+
+  // Webhook temps réel des messages clients du Live TikTok (compatible TikFinity, TikTok-Live-Connector, Make, n8n)
+  router.post('/chat', async (req, res) => {
+    try {
+      const { cfg } = await getTikTokModuleAndConfig();
+      if (cfg.webhookSecret) {
+        const provided = String(req.headers['x-tiktok-webhook-secret'] || req.body?.secret || '');
+        const a = Buffer.from(provided);
+        const b = Buffer.from(cfg.webhookSecret);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          return res.status(401).json({ error: 'Signature webhook TikTok invalide.' });
+        }
+      }
+
+      const rawHandle = String(req.body?.handle || req.body?.uniqueId || req.body?.username || req.body?.user || '').trim();
+      const rawMessage = String(req.body?.message || req.body?.comment || req.body?.text || '').trim();
+      const rawNickname = String(req.body?.nickname || req.body?.displayName || '').trim();
+      const rawType = String(req.body?.type || '').toLowerCase();
+      const validTypes = new Set(['comment', 'bid', 'question', 'gift', 'join', 'order']);
+      const amountEur = req.body?.amountEur !== undefined ? Number(req.body.amountEur) : null;
+
+      if (typeof req.body?.viewerCount === 'number' && Number.isFinite(req.body.viewerCount) && req.body.viewerCount >= 0) {
+        liveViewerCount = Math.floor(req.body.viewerCount);
+      }
+
+      lastChatWebhookAt = new Date().toISOString();
+
+      if (!rawMessage && rawType !== 'join') {
+        res.json({ ok: true, viewerCount: liveViewerCount });
+        return;
+      }
+
+      const entry = pushLiveChatMessage({
+        handle: rawHandle || '@spectateur',
+        nickname: rawNickname,
+        message: rawMessage || 'a rejoint le Live',
+        type: validTypes.has(rawType) ? (rawType as TikTokLiveChatMessage['type']) : undefined,
+        amountEur: Number.isFinite(amountEur as number) ? amountEur : null,
+        source: 'webhook',
+      });
+
+      res.json({ ok: true, entry });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur réception message Live TikTok.' });
     }
   });
 
