@@ -283,10 +283,20 @@ export function getRecommendedPlacement(mod: ErpModule): RecommendedPlacement {
     };
   }
 
-  if (cat === 'marketing' || cat === 'conversion_ux') {
+  if (cat === 'marketing') {
     return {
       isNaturallyBackground: false,
-      reason: 'Acquisition & conversion : idéal en onglet dans « Promotions & Codes » ou « Marketplaces & Google ».',
+      reason: 'Module Google Ads & Acquisition : affiché automatiquement en onglet dans « Marketplaces & Google » dès qu’il est activé.',
+      suggestedTabMenuId: 'marketplaces_google',
+      suggestedGroup: 'Vendre',
+      suggestedAnchorMenuId: 'marketplaces_google',
+    };
+  }
+
+  if (cat === 'conversion_ux') {
+    return {
+      isNaturallyBackground: false,
+      reason: 'Conversion & UX : idéal en onglet dans « Promotions & Codes » ou « Marketplaces & Google ».',
       suggestedTabMenuId: 'promotions',
       suggestedGroup: 'Vendre',
       suggestedAnchorMenuId: 'promotions',
@@ -364,7 +374,7 @@ export function readModulePlacement(mod: ErpModule, uiCfg?: AdminUiConfig | null
   const rawParentKey = typeof raw?.tabParentKey === 'string' ? raw.tabParentKey.trim() : '';
   const tabParentKey = rawParentKey && menuTabs.some((t) => t.key === rawParentKey) ? rawParentKey : '';
 
-  const defaultMode: ModuleDisplayMode = catIsSeo(mod) ? 'tab' : 'background';
+  const defaultMode: ModuleDisplayMode = isDefaultMarketplacesTabModule(mod) ? 'tab' : 'background';
 
   return {
     mode: isValidMode(raw?.mode) ? raw!.mode : defaultMode,
@@ -378,8 +388,8 @@ export function readModulePlacement(mod: ErpModule, uiCfg?: AdminUiConfig | null
   };
 }
 
-function catIsSeo(mod: ErpModule): boolean {
-  return mod.category === 'seo';
+function isDefaultMarketplacesTabModule(mod: ErpModule): boolean {
+  return mod.category === 'seo' || mod.category === 'marketing';
 }
 
 export function writePlacementToConfig(

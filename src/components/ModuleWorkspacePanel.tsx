@@ -112,7 +112,7 @@ function getCompanionShortcut(mod: ErpModule): { label: string; target: AdminMen
     return { label: 'Ouvrir le Catalogue', target: 'catalog' };
   }
   if (mod.category === 'marketing') {
-    return { label: 'Ouvrir Promotions & Codes', target: 'promotions' };
+    return { label: 'Ouvrir Marketplaces & Google', target: 'marketplaces_google' };
   }
   if (mod.category === 'shipping') {
     return { label: 'Gérer les Transporteurs', target: 'settings' };
