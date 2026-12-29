@@ -205,6 +205,7 @@ export const SupplierPurchasesView: React.FC<Props> = ({
   const [productQuery, setProductQuery] = useState('');
   const [productResults, setProductResults] = useState<LookupProductResult[]>([]);
   const [searchingProducts, setSearchingProducts] = useState(false);
+  const productSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Modales statut / détail
   const [statusModalOrder, setStatusModalOrder] = useState<RestockOrder | null>(null);
@@ -258,11 +259,16 @@ export const SupplierPurchasesView: React.FC<Props> = ({
   // Recherche produit pour ajout ligne
   useEffect(() => {
     if (subTab !== 'create') return;
+    if (!productQuery.trim()) {
+      setProductResults([]);
+      setSearchingProducts(false);
+      return;
+    }
     const t = window.setTimeout(async () => {
       setSearchingProducts(true);
       try {
         const qs = new URLSearchParams();
-        if (productQuery.trim()) qs.set('q', productQuery.trim());
+        qs.set('q', productQuery.trim());
         if (selectedSupplierId) qs.set('supplierId', String(selectedSupplierId));
         const res = await apiFetch<{ items: LookupProductResult[] }>(
           `/api/supplier-restock/lookup-product?${qs.toString()}`
@@ -385,6 +391,9 @@ export const SupplierPurchasesView: React.FC<Props> = ({
           idx === existingIdx ? { ...it, quantityOrdered: it.quantityOrdered + 1 } : it
         )
       );
+      setProductQuery('');
+      setProductResults([]);
+      productSearchInputRef.current?.focus();
       onToast(`Quantité incrémentée pour « ${p.productName} ».`);
       return;
     }
@@ -415,10 +424,15 @@ export const SupplierPurchasesView: React.FC<Props> = ({
         currentInternalStock: p.internalStock,
       },
     ]);
+    setProductQuery('');
+    setProductResults([]);
+    productSearchInputRef.current?.focus();
     onToast(`Produit ajouté : ${p.productName}${p.variantLabel ? ` (${p.variantLabel})` : ''}`);
   };
 
   const addManualLine = () => {
+    setProductQuery('');
+    setProductResults([]);
     setFormItems((prev) => [
       ...prev,
       {
@@ -1198,12 +1212,27 @@ export const SupplierPurchasesView: React.FC<Props> = ({
               <div className="flex-1 min-w-[260px] relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
+                  ref={productSearchInputRef}
                   type="text"
                   value={productQuery}
                   onChange={(e) => setProductQuery(e.target.value)}
                   placeholder="Rechercher un produit du logiciel par SKU, SKU fournisseur, EAN-13, MPN ou nom..."
-                  className="w-full pl-9 pr-3 py-2 text-xs border border-blue-300 bg-blue-50/30 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full pl-9 pr-8 py-2 text-xs border border-blue-300 bg-blue-50/30 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
+                {productQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProductQuery('');
+                      setProductResults([]);
+                      productSearchInputRef.current?.focus();
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    title="Vider la recherche"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
               <button
                 type="button"

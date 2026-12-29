@@ -167,6 +167,23 @@ interface ScannedProductPayload {
   incomingRestock?: {
     totalIncomingQty: number;
     variantIncomingQty: number;
+    byCombination?: Array<{
+      variantId: number | null;
+      variantLabel: string;
+      quantityIncoming: number;
+      orders: Array<{
+        restockOrderId: number;
+        orderNumber: string;
+        supplierName: string;
+        status: string;
+        statusLabel: string;
+        orderedAt: string | null;
+        expectedDeliveryAt: string | null;
+        variantId: number | null;
+        variantLabel: string;
+        quantityIncoming: number;
+      }>;
+    }>;
     orders: Array<{
       restockOrderId: number;
       orderNumber: string;
@@ -1524,35 +1541,67 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                       </div>
                     )}
 
-                    {/* Arrivage fournisseur en cours (info vendeur Live) */}
+                    {/* Arrivage fournisseur en cours (différencié par combinaison) */}
                     {(() => {
-                      const incQty = scanned.variantId
-                        ? scanned.incomingRestock?.variantIncomingQty ?? 0
-                        : scanned.incomingRestock?.totalIncomingQty ?? 0;
-                      const ordersList = scanned.incomingRestock?.orders || [];
+                      const totalInc = scanned.incomingRestock?.totalIncomingQty ?? 0;
+                      const combos =
+                        scanned.incomingRestock?.byCombination && scanned.incomingRestock.byCombination.length > 0
+                          ? scanned.incomingRestock.byCombination
+                          : [];
                       return (
                         <div
-                          className={`text-[11px] px-2.5 py-1.5 rounded border ${
-                            incQty > 0
+                          className={`text-[11px] px-2.5 py-2 rounded border ${
+                            totalInc > 0
                               ? 'bg-sky-50 border-sky-300 text-sky-950'
                               : 'bg-slate-50 border-slate-200 text-slate-600'
                           }`}
                         >
-                          <div className="font-bold">
-                            📦 Arrivage fournisseur :{' '}
-                            <span className="font-mono">
-                              {incQty > 0 ? `${incQty} en cours d’arrivage` : '00 en cours d’arrivage'}
+                          <div className="font-bold flex items-center justify-between gap-2">
+                            <span>
+                              📦 Arrivage fournisseur :{' '}
+                              <span className="font-mono">
+                                {totalInc > 0 ? `${totalInc} en cours d’arrivage` : '00 en cours d’arrivage'}
+                              </span>
                             </span>
+                            {combos.length > 1 && (
+                              <span className="text-[10px] font-semibold text-sky-800 bg-sky-100 px-1.5 py-0.5 rounded">
+                                {combos.length} combinaisons
+                              </span>
+                            )}
                           </div>
-                          {incQty > 0 && ordersList.length > 0 && (
-                            <div className="mt-1 space-y-0.5 text-[10.5px]">
-                              {ordersList.slice(0, 3).map((ord, idx) => (
-                                <div key={`${ord.restockOrderId}_${idx}`}>
-                                  • <strong>{ord.quantityIncoming} u.</strong>{ord.variantLabel ? ` (${ord.variantLabel})` : ''} — {ord.supplierName} · <em>{ord.statusLabel}</em>
-                                  {ord.orderedAt ? ` · cmd ${new Date(ord.orderedAt).toLocaleDateString('fr-FR')}` : ''}
-                                  {ord.expectedDeliveryAt ? ` · est. ${new Date(ord.expectedDeliveryAt).toLocaleDateString('fr-FR')}` : ''}
-                                </div>
-                              ))}
+                          {totalInc > 0 && combos.length > 0 && (
+                            <div className="mt-1.5 space-y-1">
+                              {combos.map((c, idx) => {
+                                const firstOrd = c.orders[0];
+                                const isCurrent = scanned.variantId != null && c.variantId === scanned.variantId;
+                                return (
+                                  <div
+                                    key={`${c.variantId ?? 'base'}_${idx}`}
+                                    className={`flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 rounded text-[10.5px] ${
+                                      isCurrent
+                                        ? 'bg-sky-100 border border-sky-400 font-semibold'
+                                        : 'bg-white/80 border border-sky-200'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 font-bold truncate max-w-[180px]">
+                                        {c.variantLabel || 'Standard'}
+                                      </span>
+                                      <span className="font-mono font-black text-sky-950">
+                                        {c.quantityIncoming} u. en cours d’arrivage
+                                      </span>
+                                    </div>
+                                    {firstOrd && (
+                                      <span className="text-[10px] text-slate-600 truncate">
+                                        {firstOrd.supplierName} · <em>{firstOrd.statusLabel}</em>
+                                        {firstOrd.expectedDeliveryAt
+                                          ? ` · est. ${new Date(firstOrd.expectedDeliveryAt).toLocaleDateString('fr-FR')}`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
@@ -2916,7 +2965,14 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-white leading-snug line-clamp-2">{scanned.name}</div>
+                          <div className="text-xs font-bold text-white leading-snug line-clamp-2">
+                            {scanned.name}
+                            {scanned.variantLabel && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-indigo-600/40 border border-indigo-400/40 text-indigo-200 text-[10px] font-semibold">
+                                {scanned.variantLabel}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] font-mono text-slate-400 mt-0.5 truncate">
                             SKU {scanned.sku} {scanned.ean13 ? `· EAN ${scanned.ean13}` : ''}
                           </div>
@@ -2961,26 +3017,78 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                       )}
 
                       {(() => {
-                        const incQty = scanned.variantId
-                          ? scanned.incomingRestock?.variantIncomingQty ?? 0
-                          : scanned.incomingRestock?.totalIncomingQty ?? 0;
-                        const firstOrd = (scanned.incomingRestock?.orders || [])[0];
+                        const totalInc = scanned.incomingRestock?.totalIncomingQty ?? 0;
+                        const combos =
+                          scanned.incomingRestock?.byCombination && scanned.incomingRestock.byCombination.length > 0
+                            ? scanned.incomingRestock.byCombination
+                            : [];
+                        const hasScannedCombo =
+                          scanned.variantId == null ||
+                          combos.some((c) => c.variantId === scanned.variantId);
                         return (
                           <div
-                            className={`text-[10px] px-2 py-1 rounded border shrink-0 ${
-                              incQty > 0
-                                ? 'bg-sky-950/80 border-sky-500/50 text-sky-200'
+                            className={`text-[10px] px-2 py-1.5 rounded border shrink-0 ${
+                              totalInc > 0
+                                ? 'bg-sky-950/80 border-sky-500/50 text-sky-100'
                                 : 'bg-slate-950 border-slate-800 text-slate-400'
                             }`}
                           >
-                            📦 <strong>{incQty > 0 ? `${incQty} en cours d’arrivage` : '00 en cours d’arrivage'}</strong>
-                            {incQty > 0 && firstOrd && (
-                              <span className="ml-1 opacity-90">
-                                — {firstOrd.supplierName} ({firstOrd.statusLabel}
-                                {firstOrd.expectedDeliveryAt
-                                  ? `, est. ${new Date(firstOrd.expectedDeliveryAt).toLocaleDateString('fr-FR')}`
-                                  : ''})
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                📦{' '}
+                                <strong>
+                                  {totalInc > 0 ? `${totalInc} en cours d’arrivage` : '00 en cours d’arrivage'}
+                                </strong>
                               </span>
+                              {combos.length > 1 && (
+                                <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-sky-200">
+                                  {combos.length} combinaisons
+                                </span>
+                              )}
+                            </div>
+
+                            {totalInc > 0 && combos.length > 0 && (
+                              <div className="mt-1 space-y-1">
+                                {!hasScannedCombo && (
+                                  <div className="flex items-center justify-between gap-1.5 px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-slate-300">
+                                    <span className="font-semibold truncate">
+                                      {scanned.variantLabel || 'Déclinaison scannée'}
+                                    </span>
+                                    <span className="font-mono font-bold shrink-0">00 en cours d’arrivage</span>
+                                  </div>
+                                )}
+                                {combos.map((c, idx) => {
+                                  const firstOrd = c.orders[0];
+                                  const isCurrent = scanned.variantId != null && c.variantId === scanned.variantId;
+                                  return (
+                                    <div
+                                      key={`${c.variantId ?? 'base'}_${idx}`}
+                                      className={`flex items-center justify-between gap-2 px-1.5 py-0.5 rounded border ${
+                                        isCurrent
+                                          ? 'bg-sky-800/70 border-sky-400 text-white'
+                                          : 'bg-slate-950/70 border-sky-500/30 text-sky-100'
+                                      }`}
+                                    >
+                                      <div className="min-w-0 flex items-center gap-1.5">
+                                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 font-bold truncate max-w-[140px]">
+                                          {c.variantLabel || 'Standard'}
+                                        </span>
+                                        {firstOrd && (
+                                          <span className="text-[9.5px] text-sky-200/80 truncate hidden sm:inline">
+                                            {firstOrd.supplierName}
+                                            {firstOrd.expectedDeliveryAt
+                                              ? ` · est. ${new Date(firstOrd.expectedDeliveryAt).toLocaleDateString('fr-FR')}`
+                                              : ''}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className="font-mono font-black text-sky-200 whitespace-nowrap shrink-0">
+                                        {c.quantityIncoming} u. en cours d’arrivage
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             )}
                           </div>
                         );

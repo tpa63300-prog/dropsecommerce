@@ -167,6 +167,13 @@ export interface IncomingRestockDetail {
   stockApplied: boolean;
 }
 
+export interface IncomingRestockCombination {
+  variantId: number | null;
+  variantLabel: string;
+  quantityIncoming: number;
+  orders: IncomingRestockDetail[];
+}
+
 export interface IncomingRestockAggregate {
   productId: number;
   totalIncomingQty: number;
@@ -180,34 +187,49 @@ export async function getIncomingRestockForProduct(
 ): Promise<{
   totalIncomingQty: number;
   variantIncomingQty: number;
+  byCombination: IncomingRestockCombination[];
   orders: IncomingRestockDetail[];
 }> {
-  const rows = await db
-    .select({
-      item: supplierRestockOrderItems,
-      order: supplierRestockOrders,
-    })
-    .from(supplierRestockOrderItems)
-    .innerJoin(
-      supplierRestockOrders,
-      eq(supplierRestockOrderItems.restockOrderId, supplierRestockOrders.id)
-    )
-    .where(eq(supplierRestockOrderItems.productId, productId))
-    .orderBy(desc(supplierRestockOrders.createdAt));
+  const [rows, prodVarRows] = await Promise.all([
+    db
+      .select({
+        item: supplierRestockOrderItems,
+        order: supplierRestockOrders,
+      })
+      .from(supplierRestockOrderItems)
+      .innerJoin(
+        supplierRestockOrders,
+        eq(supplierRestockOrderItems.restockOrderId, supplierRestockOrders.id)
+      )
+      .where(eq(supplierRestockOrderItems.productId, productId))
+      .orderBy(desc(supplierRestockOrders.createdAt)),
+    db.select().from(productVariants).where(eq(productVariants.productId, productId)),
+  ]);
+
+  const varLabelById = new Map<number, string>(
+    prodVarRows.map((v) => [v.id, (v.label || '').trim()])
+  );
 
   let totalIncomingQty = 0;
   let variantIncomingQty = 0;
   const orders: IncomingRestockDetail[] = [];
+  const comboMap = new Map<string, IncomingRestockCombination>();
 
   for (const { item, order } of rows) {
     if (!ACTIVE_INCOMING_STATUSES.has(order.status)) continue;
     const remaining = Math.max(0, Number(item.quantityOrdered || 0) - Number(item.quantityAppliedToStock || 0));
     if (remaining <= 0) continue;
+
+    const resolvedVariantLabel =
+      (item.variantLabel || '').trim() ||
+      (item.variantId ? varLabelById.get(item.variantId) || `Déclinaison #${item.variantId}` : '');
+
     totalIncomingQty += remaining;
     if (variantId == null || item.variantId === variantId) {
       variantIncomingQty += remaining;
     }
-    orders.push({
+
+    const detail: IncomingRestockDetail = {
       restockOrderId: order.id,
       orderNumber: order.orderNumber,
       supplierId: order.supplierId,
@@ -217,16 +239,32 @@ export async function getIncomingRestockForProduct(
       orderedAt: order.orderedAt ? order.orderedAt.toISOString() : order.createdAt.toISOString(),
       expectedDeliveryAt: order.expectedDeliveryAt ? order.expectedDeliveryAt.toISOString() : null,
       variantId: item.variantId ?? null,
-      variantLabel: item.variantLabel || '',
+      variantLabel: resolvedVariantLabel,
       quantityOrdered: item.quantityOrdered,
       quantityReceived: item.quantityReceived,
       quantityAppliedToStock: item.quantityAppliedToStock,
       quantityIncoming: remaining,
       stockApplied: order.stockApplied,
-    });
+    };
+    orders.push(detail);
+
+    const comboKey = item.variantId ? `v_${item.variantId}` : `lbl_${resolvedVariantLabel.toLowerCase()}`;
+    const existingCombo = comboMap.get(comboKey);
+    if (existingCombo) {
+      existingCombo.quantityIncoming += remaining;
+      existingCombo.orders.push(detail);
+    } else {
+      comboMap.set(comboKey, {
+        variantId: item.variantId ?? null,
+        variantLabel: resolvedVariantLabel || 'Standard (sans déclinaison)',
+        quantityIncoming: remaining,
+        orders: [detail],
+      });
+    }
   }
 
-  return { totalIncomingQty, variantIncomingQty, orders };
+  const byCombination = Array.from(comboMap.values());
+  return { totalIncomingQty, variantIncomingQty, byCombination, orders };
 }
 
 const restockItemInputSchema = z.object({

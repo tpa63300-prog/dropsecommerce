@@ -1156,6 +1156,7 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
         getIncomingRestockForProduct(matchedProd.id, matchedVar?.id ?? null).catch(() => ({
           totalIncomingQty: 0,
           variantIncomingQty: 0,
+          byCombination: [],
           orders: [],
         })),
       ]);
