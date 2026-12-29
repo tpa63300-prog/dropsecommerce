@@ -67,6 +67,20 @@ interface TikTokLiveConfig {
   tiktokLiveHandle: string;
   tiktokChatOverlayUrl: string;
   tiktokLivePollIntervalMs: number;
+  orderImportTiming: 'immediate' | 'end_of_live';
+  importAllowedStatuses: string[];
+  preventOversellBeforeImport: boolean;
+  autoImportOnSessionEnd: boolean;
+  autoFillWinnerFromLive: boolean;
+}
+
+interface DetectedLiveWinner {
+  handle: string;
+  nickname: string;
+  amountEur: number | null;
+  message: string;
+  source: 'webhook_won' | 'webhook_bid' | 'chat_bid' | 'moderator';
+  detectedAt: string;
 }
 
 interface TikTokAuctionRow {
@@ -139,6 +153,9 @@ interface ScannedProductPayload {
   virtualStock: number;
   bufferStock: number;
   tiktokStock: number;
+  rawAvailableStock?: number;
+  unimportedPaidQty?: number;
+  virtualReservedQty?: number;
   totalAvailableStock: number;
   unpaidActiveAuctionCount: number;
   paidAuctionsCount: number;
@@ -170,6 +187,11 @@ interface OverviewPayload {
   sessionAuctions?: TikTokAuctionRow[];
   auctions: TikTokAuctionRow[];
   connectedEmployees?: ConnectedEmployee[];
+  detectedWinners?: DetectedLiveWinner[];
+  latestDetectedWinner?: DetectedLiveWinner | null;
+  unimportedTotalCount?: number;
+  unimportedCountByStatus?: Record<string, number>;
+  unimportedBySession?: Record<string, number>;
   globalStats?: TikTokFinancialStats;
   sessionStats?: TikTokSessionStatRow[];
   channelCounts: { both: number; shop_only: number; live_auction_only: number; disabled: number };
@@ -331,10 +353,19 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
   const [showFsQuickSettings, setShowFsQuickSettings] = useState(false);
   const [connectedEmployees, setConnectedEmployees] = useState<ConnectedEmployee[]>([]);
 
-  // Flux Live TikTok & Messages clients
+  // Flux Live TikTok, messages clients & auto-détection du gagnant
   const [chatMessages, setChatMessages] = useState<LiveChatMessageItem[]>([]);
   const [chatViewerCount, setChatViewerCount] = useState(0);
   const [chatLastWebhookAt, setChatLastWebhookAt] = useState<string | null>(null);
+  const [detectedWinners, setDetectedWinners] = useState<DetectedLiveWinner[]>([]);
+  const [autoFillWinner, setAutoFillWinner] = useState(true);
+  const lastAutoFilledKeyRef = useRef<string>('');
+
+  // Import groupé des commandes en fin de Live
+  const [batchImportOpen, setBatchImportOpen] = useState(false);
+  const [batchImportSessionId, setBatchImportSessionId] = useState<string>('all');
+  const [batchImportStatuses, setBatchImportStatuses] = useState<string[]>(['paid']);
+  const [batchImportBusy, setBatchImportBusy] = useState(false);
 
   // Lecteur Radio Live (117+ stations + favoris)
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -389,6 +420,9 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
       if (Array.isArray(res.connectedEmployees)) {
         setConnectedEmployees(res.connectedEmployees);
       }
+      if (Array.isArray(res.detectedWinners)) {
+        setDetectedWinners(res.detectedWinners);
+      }
       setCfgDraft((prev) => prev || res.config);
       if (res.autoExpiredCount > 0) {
         onToast(`${res.autoExpiredCount} enchère(s) expirée(s) non payée(s) — stock libre non réservé.`);
@@ -400,6 +434,12 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
         setRadioVolume(res.config.radioDefaultVolume);
         setRadioStationId(res.config.radioStationId || 'fip');
         setRadioCustomUrl(res.config.radioCustomUrl || '');
+        setAutoFillWinner(res.config.autoFillWinnerFromLive !== false);
+        setBatchImportStatuses(
+          Array.isArray(res.config.importAllowedStatuses) && res.config.importAllowedStatuses.length > 0
+            ? res.config.importAllowedStatuses
+            : ['paid']
+        );
         if (Array.isArray(res.config.radioFavorites) && res.config.radioFavorites.length > 0) {
           setRadioFavorites(res.config.radioFavorites);
         }
@@ -417,10 +457,14 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
         messages: LiveChatMessageItem[];
         viewerCount: number;
         lastWebhookAt: string | null;
+        detectedWinners?: DetectedLiveWinner[];
       }>('/api/tiktok/chat');
       setChatMessages(res.messages || []);
       setChatViewerCount(res.viewerCount || 0);
       setChatLastWebhookAt(res.lastWebhookAt || null);
+      if (Array.isArray(res.detectedWinners)) {
+        setDetectedWinners(res.detectedWinners);
+      }
     } catch {
       // silent chat poll failure
     }
@@ -700,10 +744,52 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
         method: 'POST',
         body: JSON.stringify({}),
       });
-      onToast(`Paiement confirmé ! Commande ${res.order?.reference || res.auction?.orderNumber || ''} créée et stock déduit.`);
+      if (res.deferredImport) {
+        onToast('Paiement confirmé ! Import commande différé en fin de Live (stock déjà protégé anti-survente).');
+      } else {
+        onToast(`Paiement confirmé ! Commande ${res.order?.reference || res.auction?.orderNumber || ''} créée et stock déduit.`);
+      }
       await Promise.all([loadOverview(true), onRefresh()]);
     } catch (e: any) {
       onToast(e?.message || 'Erreur validation paiement.', 'error');
+    }
+  };
+
+  const openBatchImportModal = (sessionId?: number | null) => {
+    setBatchImportSessionId(sessionId ? String(sessionId) : 'all');
+    const configured = cfgDraft?.importAllowedStatuses || overview?.config.importAllowedStatuses || ['paid'];
+    setBatchImportStatuses(configured.length > 0 ? configured : ['paid']);
+    setBatchImportOpen(true);
+  };
+
+  const handleExecuteBatchImport = async () => {
+    if (batchImportStatuses.length === 0) {
+      onToast('Sélectionnez au moins un statut de paiement à importer.', 'error');
+      return;
+    }
+    setBatchImportBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        importedCount: number;
+        skippedCount: number;
+        importedRefs: string[];
+        errors: Array<{ lotNumber: string; error: string }>;
+      }>(`/api/tiktok/sessions/${encodeURIComponent(batchImportSessionId)}/import-orders`, {
+        method: 'POST',
+        body: JSON.stringify({ statuses: batchImportStatuses }),
+      });
+      setBatchImportOpen(false);
+      onToast(
+        res.importedCount > 0
+          ? `${res.importedCount} commande(s) importée(s) dans l’OMS${res.errors.length > 0 ? ` (${res.errors.length} erreur(s))` : ''}.`
+          : 'Aucune commande éligible à importer pour les statuts sélectionnés.'
+      );
+      await Promise.all([loadOverview(true), onRefresh()]);
+    } catch (e: any) {
+      onToast(e?.message || 'Erreur lors de l’import groupé.', 'error');
+    } finally {
+      setBatchImportBusy(false);
     }
   };
 
@@ -901,11 +987,15 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
   const handleSessionToggle = async () => {
     try {
       if (overview?.activeSession) {
-        await apiFetch('/api/tiktok/sessions', {
+        const res = await apiFetch<{ autoImportedCount?: number }>('/api/tiktok/sessions', {
           method: 'POST',
           body: JSON.stringify({ action: 'end', sessionId: overview.activeSession.id }),
         });
-        onToast('Session Live clôturée.');
+        onToast(
+          res?.autoImportedCount
+            ? `Session Live clôturée · ${res.autoImportedCount} commande(s) importée(s) automatiquement.`
+            : 'Session Live clôturée. Vous pouvez importer les commandes de la session quand vous le souhaitez.'
+        );
       } else {
         await apiFetch('/api/tiktok/sessions', {
           method: 'POST',
@@ -917,11 +1007,45 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
         });
         onToast('Nouvelle session Live démarrée !');
       }
-      await loadOverview(true);
+      await Promise.all([loadOverview(true), onRefresh()]);
     } catch (e: any) {
       onToast(e?.message || 'Erreur session Live.', 'error');
     }
   };
+
+  // Auto-remplissage intelligent du @pseudo_gagnant depuis le webhook TikTok ou le meilleur enchérisseur détecté dans le Live
+  useEffect(() => {
+    if (!autoFillWinner) return;
+    const lot = overview?.liveAuction;
+    if (!lot) return;
+
+    // 1. Si un webhook winner/auction_won a déjà pré-renseigné le pseudo directement sur le lot
+    if (lot.buyerTiktokHandle && !adjHandle.trim()) {
+      const k = `lot:${lot.id}:${lot.buyerTiktokHandle}`;
+      if (lastAutoFilledKeyRef.current !== k) {
+        lastAutoFilledKeyRef.current = k;
+        setAdjHandle(lot.buyerTiktokHandle);
+        if (lot.winningPriceTtc > 0) setAdjPrice(String(lot.winningPriceTtc));
+      }
+      return;
+    }
+
+    // 2. Sinon, proposer automatiquement le dernier gagnant / meilleur enchérisseur détecté pendant que le lot est en cours
+    const latest = detectedWinners[0];
+    if (!latest || !latest.handle) return;
+    const lotStartMs = lot.startedAt ? new Date(lot.startedAt).getTime() : 0;
+    const detMs = new Date(latest.detectedAt).getTime();
+    if (detMs >= lotStartMs - 5000) {
+      const k = `det:${lot.id}:${latest.handle}:${latest.amountEur ?? ''}:${latest.detectedAt}`;
+      if (lastAutoFilledKeyRef.current !== k) {
+        lastAutoFilledKeyRef.current = k;
+        setAdjHandle(latest.handle);
+        if (latest.amountEur && latest.amountEur > 0) {
+          setAdjPrice(String(latest.amountEur));
+        }
+      }
+    }
+  }, [autoFillWinner, overview?.liveAuction, detectedWinners, adjHandle]);
 
   const filteredFinished = useMemo(() => {
     const list = overview?.last15Finished || [];
@@ -1218,8 +1342,22 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
 
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
               <span className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold">
-                {cfgDraft?.reserveStockOnWin ? '⚠️ Stock réservé dès adjudication' : '✓ Stock NON réservé tant que non payé'}
+                {cfgDraft?.orderImportTiming === 'end_of_live'
+                  ? '✓ Import commandes en fin de Live (anti-survente actif)'
+                  : cfgDraft?.reserveStockOnWin
+                  ? '⚠️ Stock réservé dès adjudication'
+                  : '✓ Stock NON réservé tant que non payé'}
               </span>
+              {(overview?.unimportedTotalCount || 0) > 0 && canWrite && (
+                <button
+                  type="button"
+                  onClick={() => openBatchImportModal(overview?.activeSession?.id ?? null)}
+                  className="px-2.5 py-1 rounded bg-indigo-700 hover:bg-indigo-800 text-white font-bold cursor-pointer inline-flex items-center gap-1"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Importer commandes ({overview!.unimportedTotalCount})</span>
+                </button>
+              )}
               <span className="px-2 py-1 rounded bg-blue-50 border border-blue-200 text-blue-900 font-semibold">
                 Payées : {overview?.kpis.paidCount || 0} · CA : {(overview?.kpis.totalRevenueTtc || 0).toFixed(2)} €
               </span>
@@ -1359,6 +1497,11 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                       </div>
                     </div>
 
+                    {(scanned.unimportedPaidQty || 0) > 0 && (
+                      <div className="text-[11px] bg-indigo-50 border border-indigo-200 text-indigo-950 px-2.5 py-1.5 rounded font-semibold">
+                        🛡️ Anti-survente actif : <strong>{scanned.unimportedPaidQty}</strong> vente(s) payée(s) en attente d’import fin de Live sont déjà déduites du stock disponible (brut : {scanned.rawAvailableStock ?? scanned.totalAvailableStock}).
+                      </div>
+                    )}
                     {scanned.unpaidActiveAuctionCount > 0 && (
                       <div className="text-[11px] bg-amber-50 border border-amber-200 text-amber-900 px-2.5 py-1.5 rounded font-medium">
                         ℹ️ {scanned.unpaidActiveAuctionCount} autre(s) enchère(s) active(s) ou en attente de paiement sur ce produit (non réservée(s) en stock tant que non payées).
@@ -1674,8 +1817,42 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Formulaire d'adjudication rapide */}
+                  {/* Formulaire d'adjudication rapide + Auto-détection gagnant */}
                   <div className="bg-black/25 rounded-lg p-2.5 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-amber-200 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={autoFillWinner}
+                          onChange={(e) => setAutoFillWinner(e.target.checked)}
+                        />
+                        <span>Auto-remplir @pseudo_gagnant depuis le Live / Webhook</span>
+                      </label>
+                      {detectedWinners[0] && (
+                        <span className="text-emerald-200 font-mono">
+                          Détecté : {detectedWinners[0].handle}
+                          {detectedWinners[0].amountEur ? ` (${detectedWinners[0].amountEur.toFixed(2)} €)` : ''}
+                        </span>
+                      )}
+                    </div>
+                    {detectedWinners.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                        <span className="text-rose-100/80">1-clic :</span>
+                        {detectedWinners.slice(0, 4).map((w) => (
+                          <button
+                            key={w.handle}
+                            type="button"
+                            onClick={() => {
+                              setAdjHandle(w.handle);
+                              if (w.amountEur && w.amountEur > 0) setAdjPrice(String(w.amountEur));
+                            }}
+                            className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white font-mono font-bold cursor-pointer"
+                          >
+                            {w.handle}{w.amountEur ? ` · ${w.amountEur}€` : ''}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-2">
                       <input
                         value={adjHandle}
@@ -2123,11 +2300,141 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
             </div>
           </div>
 
+          {/* Règles d'import des commandes (Immédiat ou Fin de Live) & Protection anti-survente */}
+          <div className="bg-white border-2 border-indigo-200 rounded-xl p-4 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-slate-900 text-sm">Import des commandes Live &amp; Protection anti-survente sur stock réel</h4>
+                <p className="text-slate-600 text-[11px] mt-0.5">
+                  Configurez si les commandes sont importées pendant le Live ou groupées uniquement à la fin, quels statuts de paiement importer et comment protéger le stock réel.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingCfg || !canWrite}
+                onClick={() => void handleSaveSettings()}
+                className="px-3.5 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-md font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Enregistrer
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer ${cfgDraft.orderImportTiming === 'immediate' ? 'bg-indigo-50 border-indigo-400' : 'bg-slate-50 border-slate-200'}`}>
+                <input
+                  type="radio"
+                  name="orderImportTiming"
+                  checked={cfgDraft.orderImportTiming === 'immediate'}
+                  onChange={() => setCfgDraft({ ...cfgDraft, orderImportTiming: 'immediate' })}
+                  className="mt-0.5"
+                />
+                <div>
+                  <div className="font-bold text-slate-900">Import immédiat au fil de l’eau</div>
+                  <div className="text-[11px] text-slate-600">Crée chaque commande ERP dès que le paiement client est confirmé pendant le Live.</div>
+                </div>
+              </label>
+
+              <label className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer ${cfgDraft.orderImportTiming === 'end_of_live' ? 'bg-indigo-50 border-indigo-400' : 'bg-slate-50 border-slate-200'}`}>
+                <input
+                  type="radio"
+                  name="orderImportTiming"
+                  checked={cfgDraft.orderImportTiming === 'end_of_live'}
+                  onChange={() => setCfgDraft({ ...cfgDraft, orderImportTiming: 'end_of_live' })}
+                  className="mt-0.5"
+                />
+                <div>
+                  <div className="font-bold text-slate-900">Importer toutes les commandes uniquement à la fin du Live</div>
+                  <div className="text-[11px] text-slate-600">Conserve les ventes dans la session pendant le Live, protège le stock en temps réel, puis importe tout en lot selon les statuts cochés ci-dessous.</div>
+                </div>
+              </label>
+            </div>
+
+            <div className="space-y-2">
+              <div className="font-bold text-slate-800">Statuts de paiement autorisés lors de l’import groupé :</div>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 'paid', label: 'Payées (recommandé)' },
+                  { id: 'awaiting_payment', label: 'En attente de paiement' },
+                  { id: 'failed_payment', label: 'Paiement échoué' },
+                  { id: 'expired_unpaid', label: 'Expirées non payées' },
+                  { id: 'cancelled', label: 'Annulées' },
+                ].map((st) => {
+                  const checked = (cfgDraft.importAllowedStatuses || ['paid']).includes(st.id);
+                  return (
+                    <label
+                      key={st.id}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
+                        checked ? 'bg-emerald-50 border-emerald-400 text-emerald-950' : 'bg-white border-slate-300 text-slate-600'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const curr = new Set(cfgDraft.importAllowedStatuses || ['paid']);
+                          if (e.target.checked) curr.add(st.id);
+                          else if (curr.size > 1) curr.delete(st.id);
+                          setCfgDraft({ ...cfgDraft, importAllowedStatuses: Array.from(curr) });
+                        }}
+                      />
+                      <span>{st.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
+              <label className="flex items-start gap-2 p-2.5 rounded-lg bg-emerald-50/60 border border-emerald-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cfgDraft.preventOversellBeforeImport}
+                  onChange={(e) => setCfgDraft({ ...cfgDraft, preventOversellBeforeImport: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="text-emerald-950">Bloquer la survente avant import</strong>
+                  <span className="block text-[10px] text-emerald-800">Déduit virtuellement les ventes payées non encore importées du stock réel vendable.</span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cfgDraft.autoImportOnSessionEnd}
+                  onChange={(e) => setCfgDraft({ ...cfgDraft, autoImportOnSessionEnd: e.target.checked })}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="text-slate-900">Import auto à la clôture du Live</strong>
+                  <span className="block text-[10px] text-slate-600">Importe automatiquement la session dès que vous cliquez « Clôturer Live ».</span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50/60 border border-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cfgDraft.autoFillWinnerFromLive}
+                  onChange={(e) => {
+                    setCfgDraft({ ...cfgDraft, autoFillWinnerFromLive: e.target.checked });
+                    setAutoFillWinner(e.target.checked);
+                  }}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="text-amber-950">Auto-remplir @pseudo_gagnant</strong>
+                  <span className="block text-[10px] text-amber-800">Pré-remplit le gagnant détecté par webhook ou dans les commentaires du Live.</span>
+                </span>
+              </label>
+            </div>
+          </div>
+
           {/* Webhook temps réel */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 text-xs">
             <h4 className="font-bold text-slate-900">Webhook temps réel TikTok Shop &amp; Live Events</h4>
             <p className="text-slate-600">
-              Configurez cette URL dans votre TikTok Partner Center pour synchroniser automatiquement les événements <code className="font-mono">order_paid</code>, <code className="font-mono">payment_failed</code> et <code className="font-mono">order_cancelled</code>.
+              Configurez cette URL dans votre TikTok Partner Center, TikFinity, n8n ou Make pour synchroniser automatiquement <code className="font-mono">auction_won</code> (auto-remplissage gagnant), <code className="font-mono">live_bid</code>, <code className="font-mono">order_paid</code>, <code className="font-mono">payment_failed</code> et <code className="font-mono">order_cancelled</code>.
             </p>
             <div className="flex flex-wrap gap-2">
               <input readOnly value={webhookUrl} className="flex-1 min-w-[260px] px-3 py-2 bg-slate-50 border border-slate-300 rounded font-mono" />
@@ -2204,16 +2511,28 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
           )}
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-bold text-slate-900">Historique complet des lots &amp; commandes TikTok ({overview.auctions.length})</h4>
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-md text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Exporter CSV
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(overview.unimportedTotalCount || 0) > 0 && canWrite && (
+                  <button
+                    type="button"
+                    onClick={() => openBatchImportModal(null)}
+                    className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-md text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Importer les commandes non importées ({overview.unimportedTotalCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-md text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Exporter CSV
+                </button>
+              </div>
             </div>
             <div className="overflow-x-auto max-h-[480px]">
               <table className="w-full text-left border-collapse text-xs">
@@ -2461,12 +2780,12 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
             </div>
           )}
 
-          {/* GRILLE 3 COLONNES PLEIN ÉCRAN (100% HAUTEUR SANS SCROLL PAGE) */}
+          {/* GRILLE 3 COLONNES PLEIN ÉCRAN (Gauche: Live TikTok | Milieu: Scanner + Radio | Droite: Enchère & Statuts) */}
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2.5 p-2.5 overflow-hidden">
             {/* =============================================================== */}
-            {/* COLONNE 1 (4 cols) : SCANNER PRODUIT + RADIO LIVE 117 STATIONS  */}
+            {/* COLONNE MILIEU (4 cols) : SCANNER PRODUIT + RADIO LIVE          */}
             {/* =============================================================== */}
-            <section className="lg:col-span-4 flex flex-col gap-2.5 min-h-0">
+            <section className="lg:col-span-4 lg:order-2 flex flex-col gap-2.5 min-h-0">
               {/* Scanner & Produit scanné */}
               <div className="flex-1 min-h-0 bg-slate-900 border border-indigo-500/40 rounded-xl flex flex-col overflow-hidden">
                 <div className="px-3 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
@@ -2583,6 +2902,12 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                           </div>
                         </div>
                       </div>
+
+                      {(scanned.unimportedPaidQty || 0) > 0 && (
+                        <div className="text-[10px] bg-indigo-950/70 border border-indigo-500/40 text-indigo-200 px-2 py-1 rounded shrink-0">
+                          Anti-survente : <strong>{scanned.unimportedPaidQty}</strong> payé(s) non importé(s) déduit(s) (brut {scanned.rawAvailableStock ?? scanned.totalAvailableStock}).
+                        </div>
+                      )}
 
                       {/* Liens marché compacts */}
                       <div className="flex flex-wrap gap-1 shrink-0">
@@ -2718,9 +3043,9 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
             </section>
 
             {/* =============================================================== */}
-            {/* COLONNE 2 (4 cols) : LOT EN DIRECT + 15 DERNIÈRES & PAIEMENTS   */}
+            {/* COLONNE DROITE (4 cols) : LOT EN DIRECT + ENCHÈRES DU LIVE      */}
             {/* =============================================================== */}
-            <section className="lg:col-span-4 flex flex-col gap-2.5 min-h-0">
+            <section className="lg:col-span-4 lg:order-3 flex flex-col gap-2.5 min-h-0">
               {/* Lot EN DIRECT / File */}
               {liveLot ? (
                 <div className="bg-slate-900 border-2 border-rose-500 rounded-xl p-3 space-y-2 shrink-0">
@@ -2747,6 +3072,36 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                     >
                       {liveCd.text}
                     </div>
+                  </div>
+
+                  {/* Auto-détection gagnant + 1-clic */}
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                    <label className="inline-flex items-center gap-1 text-amber-300 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoFillWinner}
+                        onChange={(e) => setAutoFillWinner(e.target.checked)}
+                      />
+                      <span>Auto @gagnant</span>
+                    </label>
+                    {detectedWinners.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {detectedWinners.slice(0, 3).map((w) => (
+                          <button
+                            key={w.handle}
+                            type="button"
+                            onClick={() => {
+                              setAdjHandle(w.handle);
+                              if (w.amountEur && w.amountEur > 0) setAdjPrice(String(w.amountEur));
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 text-emerald-200 font-mono font-bold cursor-pointer"
+                            title="Cliquer pour remplir instantanément"
+                          >
+                            {w.handle}{w.amountEur ? ` ${w.amountEur}€` : ''}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Adjudication rapide */}
@@ -2997,9 +3352,9 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
             </section>
 
             {/* =============================================================== */}
-            {/* COLONNE 3 (4 cols) : LIVE TIKTOK & MESSAGES CLIENTS EN DIRECT   */}
+            {/* COLONNE GAUCHE (4 cols) : LIVE TIKTOK & MESSAGES CLIENTS        */}
             {/* =============================================================== */}
-            <section className="lg:col-span-4 min-h-0 flex flex-col">
+            <section className="lg:col-span-4 lg:order-1 min-h-0 flex flex-col">
               <TikTokLiveStreamPanel
                 tiktokHandle={cfgDraft?.tiktokLiveHandle || overview?.config.tiktokLiveHandle || ''}
                 overlayUrl={cfgDraft?.tiktokChatOverlayUrl || overview?.config.tiktokChatOverlayUrl || ''}
@@ -3143,6 +3498,102 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                 className="px-4 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >
                 {cancelBusy ? 'Annulation…' : 'Confirmer l’annulation'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* MODALE D'IMPORT GROUPÉ DES COMMANDES DU LIVE (FIN DE SESSION) */}
+      {batchImportOpen && overview && (
+        <div className="fixed inset-0 z-[115] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white text-slate-900 rounded-xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="px-5 py-3.5 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Importer les commandes du Live vers l’OMS</h3>
+                <p className="text-[11px] text-indigo-800">Choisissez la session et les statuts de paiement à importer (sans doublon).</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !batchImportBusy && setBatchImportOpen(false)}
+                className="text-slate-500 hover:text-slate-800 text-lg leading-none cursor-pointer px-1"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">Session Live à importer</label>
+                <select
+                  value={batchImportSessionId}
+                  onChange={(e) => setBatchImportSessionId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold"
+                >
+                  <option value="all">Toutes les sessions (lots non importés : {overview.unimportedTotalCount || 0})</option>
+                  {overview.sessions.map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.title} ({new Date(s.startedAt).toLocaleDateString('fr-FR')}) — {overview.unimportedBySession?.[String(s.id)] || 0} non importé(s)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="font-bold text-slate-800">Statuts de paiement à inclure :</div>
+                <div className="space-y-1.5">
+                  {[
+                    { id: 'paid', label: 'Payées (recommandé — déduit le stock réel)' },
+                    { id: 'awaiting_payment', label: 'En attente de paiement' },
+                    { id: 'failed_payment', label: 'Paiement échoué' },
+                    { id: 'expired_unpaid', label: 'Expirées non payées' },
+                    { id: 'cancelled', label: 'Annulées' },
+                  ].map((st) => {
+                    const checked = batchImportStatuses.includes(st.id);
+                    const count = overview.unimportedCountByStatus?.[st.id] || 0;
+                    return (
+                      <label
+                        key={st.id}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border cursor-pointer ${
+                          checked ? 'bg-indigo-50 border-indigo-400 text-indigo-950 font-semibold' : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setBatchImportStatuses((prev) =>
+                                e.target.checked ? Array.from(new Set([...prev, st.id])) : prev.filter((x) => x !== st.id)
+                              );
+                            }}
+                          />
+                          <span>{st.label}</span>
+                        </span>
+                        <span className="font-mono text-[11px] font-bold">{count}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={batchImportBusy}
+                onClick={() => setBatchImportOpen(false)}
+                className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={batchImportBusy || batchImportStatuses.length === 0}
+                onClick={() => void handleExecuteBatchImport()}
+                className="px-4 py-1.5 rounded-md bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {batchImportBusy ? 'Import en cours…' : 'Lancer l’import'}
               </button>
             </div>
           </div>
