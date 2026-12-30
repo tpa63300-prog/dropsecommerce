@@ -4,7 +4,9 @@ import {
   Carrier,
   Country,
   Employee,
+  EmployeeAllowedHours,
   EmployeePermissions,
+  EmployeeTwoFactorMode,
   MarketplaceStockConfig,
   OrderLayoutBlock,
   OrderStatus,
@@ -14,6 +16,7 @@ import {
   TaxRule,
   DOCUMENT_TYPE_LABELS,
 } from '../types/erp.ts';
+import { SecurityPolicyAndSessionsPanel } from './SecurityPolicyAndSessionsPanel.tsx';
 import { apiFetch, getSimulatedEmployeeId, setSimulatedEmployeeId } from '../lib/api.ts';
 import { getMarketplaceVisualMeta, REFUND_MODE_LABELS } from '../lib/marketplaceMeta.ts';
 import { DeleteRequest } from './ConfirmDeleteModal.tsx';
@@ -101,6 +104,7 @@ import {
   ArrowRight,
   Server,
   Sliders,
+  Smartphone,
 } from 'lucide-react';
 
 export type SettingsTab =
@@ -327,6 +331,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Employees modal state
   const [empModalOpen, setEmpModalOpen] = useState(false);
   const [editingEmp, setEditingEmp] = useState<Employee | null>(null);
+  const [totpSetupEmp, setTotpSetupEmp] = useState<Employee | null>(null);
   const [empModuleSearch, setEmpModuleSearch] = useState('');
   const [showEmpPwd, setShowEmpPwd] = useState(false);
   const [empForm, setEmpForm] = useState<{
@@ -339,6 +344,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     requireLoginCredentials: boolean;
     sessionTimeoutMinutes: number;
     newPassword: string;
+    twoFactorMode: EmployeeTwoFactorMode;
+    allowedIps: string;
+    allowedHours: EmployeeAllowedHours;
     hiddenMenus: string[];
     allowAllModules: boolean;
     allowedModuleCodes: string[];
@@ -353,6 +361,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     requireLoginCredentials: false,
     sessionTimeoutMinutes: 480,
     newPassword: '',
+    twoFactorMode: 'inherit',
+    allowedIps: '',
+    allowedHours: { enabled: false, start: '07:00', end: '21:00', weekdaysOnly: false },
     hiddenMenus: [],
     allowAllModules: true,
     allowedModuleCodes: [],
@@ -723,6 +734,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       requireLoginCredentials: false,
       sessionTimeoutMinutes: 480,
       newPassword: '',
+      twoFactorMode: 'inherit',
+      allowedIps: '',
+      allowedHours: { enabled: false, start: '07:00', end: '21:00', weekdaysOnly: false },
       hiddenMenus: [],
       allowAllModules: true,
       allowedModuleCodes: [],
@@ -751,6 +765,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       requireLoginCredentials: Boolean(emp.requireLoginCredentials),
       sessionTimeoutMinutes: emp.sessionTimeoutMinutes || 480,
       newPassword: '',
+      twoFactorMode: (emp.twoFactorMode || 'inherit') as EmployeeTwoFactorMode,
+      allowedIps: emp.allowedIps || '',
+      allowedHours: {
+        enabled: Boolean(emp.allowedHours?.enabled),
+        start: emp.allowedHours?.start || '07:00',
+        end: emp.allowedHours?.end || '21:00',
+        weekdaysOnly: Boolean(emp.allowedHours?.weekdaysOnly),
+      },
       hiddenMenus: Array.isArray(emp.hiddenMenus) ? emp.hiddenMenus : [],
       allowAllModules: emp.allowAllModules !== false,
       allowedModuleCodes: Array.isArray(emp.allowedModuleCodes) ? emp.allowedModuleCodes : [],
@@ -3833,6 +3855,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </select>
           </div>
 
+          {/* Panneau Politique globale 2FA TOTP & Sessions Actives */}
+          <SecurityPolicyAndSessionsPanel
+            employees={data.employees}
+            isSuperAdmin={Boolean(data.currentEmployee?.isSuperAdmin)}
+            canWrite={canWrite}
+            onRefresh={onRefresh}
+            onToast={onToast}
+            setupTargetEmployee={totpSetupEmp}
+            onCloseSetupTarget={() => setTotpSetupEmp(null)}
+          />
+
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
@@ -3888,6 +3921,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               Identifiants requis
                             </span>
                           )}
+                          {emp.totpEnabled && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                              2FA TOTP Active
+                            </span>
+                          )}
+                          {!emp.totpEnabled && emp.twoFactorMode === 'required' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                              2FA Requise (à configurer)
+                            </span>
+                          )}
+                          {emp.twoFactorMode === 'disabled' && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">
+                              2FA Désactivée
+                            </span>
+                          )}
+                          {Boolean((emp.allowedIps || '').trim()) && (
+                            <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-200 font-semibold">
+                              IP filtrée
+                            </span>
+                          )}
+                          {emp.allowedHours?.enabled && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-semibold">
+                              Horaires {emp.allowedHours.start}–{emp.allowedHours.end}
+                            </span>
+                          )}
                           {!emp.isSuperAdmin && (emp.hiddenMenus?.length ?? 0) > 0 && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
                               {emp.hiddenMenus?.length ?? 0} menu(s) masqué(s)
@@ -3909,10 +3967,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {emp.isActive ? 'Actif' : 'Désactivé'}
                         </button>
                       </td>
-                      <td className="py-3 px-4 text-right space-x-3 text-xs">
+                      <td className="py-3 px-4 text-right space-x-2.5 text-xs whitespace-nowrap">
+                        {canWrite && (
+                          <button
+                            type="button"
+                            onClick={() => setTotpSetupEmp(emp)}
+                            className="text-emerald-700 hover:underline cursor-pointer inline-flex items-center gap-1"
+                            title="Générer le QR Code Authenticator pour cet employé"
+                          >
+                            <Smartphone className="w-3 h-3" />
+                            <span>{emp.totpEnabled ? 'Reconfig. 2FA' : 'Activer 2FA'}</span>
+                          </button>
+                        )}
+                        {canWrite && emp.totpEnabled && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              requestDelete({
+                                title: 'Réinitialiser la double authentification 2FA',
+                                itemName: `Clé Authenticator de ${emp.firstName} ${emp.lastName}`,
+                                canDelete: canWrite,
+                                roleName: data.currentEmployee?.roleName,
+                                onConfirm: async () => {
+                                  await apiFetch(`/api/settings/employees/${emp.id}/totp-disable`, { method: 'POST' });
+                                  onToast('Double authentification 2FA réinitialisée.');
+                                  await onRefresh();
+                                },
+                              })
+                            }
+                            className="text-amber-700 hover:underline cursor-pointer"
+                          >
+                            Réinit. 2FA
+                          </button>
+                        )}
                         {canWrite && (
                           <button type="button" onClick={() => openEmpEdit(emp)} className="text-blue-700 hover:underline cursor-pointer">
-                            Modifier & droits
+                            Modifier &amp; droits
                           </button>
                         )}
                         <button
@@ -4655,6 +4745,93 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       ))}
                     </div>
                   </div>
+                </div>
+              </div>
+
+              {/* Règle 2FA individuelle, IP autorisées & horaires de travail */}
+              <div className="pt-2.5 border-t border-indigo-200/70 grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                    <Smartphone className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Double authentification 2FA</span>
+                  </label>
+                  <select
+                    value={empForm.twoFactorMode}
+                    onChange={(e) => setEmpForm({ ...empForm, twoFactorMode: e.target.value as EmployeeTwoFactorMode })}
+                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                  >
+                    <option value="inherit">Suivre la politique globale</option>
+                    <option value="required">Obligatoire pour cet employé</option>
+                    <option value="optional">Optionnelle (si QR activé)</option>
+                    <option value="disabled">Désactivée pour cet employé</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Liste blanche IP (optionnelle, séparées par virgules)
+                  </label>
+                  <input
+                    type="text"
+                    value={empForm.allowedIps}
+                    onChange={(e) => setEmpForm({ ...empForm, allowedIps: e.target.value })}
+                    placeholder="Ex: 82.64.10.25, 192.168.1.*"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={empForm.allowedHours.enabled}
+                      onChange={(e) =>
+                        setEmpForm({
+                          ...empForm,
+                          allowedHours: { ...empForm.allowedHours, enabled: e.target.checked },
+                        })
+                      }
+                    />
+                    <span>Restreindre la plage horaire (Paris)</span>
+                  </label>
+                  {empForm.allowedHours.enabled && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="time"
+                        value={empForm.allowedHours.start}
+                        onChange={(e) =>
+                          setEmpForm({
+                            ...empForm,
+                            allowedHours: { ...empForm.allowedHours, start: e.target.value },
+                          })
+                        }
+                        className="px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white"
+                      />
+                      <span className="text-slate-500">→</span>
+                      <input
+                        type="time"
+                        value={empForm.allowedHours.end}
+                        onChange={(e) =>
+                          setEmpForm({
+                            ...empForm,
+                            allowedHours: { ...empForm.allowedHours, end: e.target.value },
+                          })
+                        }
+                        className="px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white"
+                      />
+                      <label className="flex items-center gap-1 text-[11px] text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(empForm.allowedHours.weekdaysOnly)}
+                          onChange={(e) =>
+                            setEmpForm({
+                              ...empForm,
+                              allowedHours: { ...empForm.allowedHours, weekdaysOnly: e.target.checked },
+                            })
+                          }
+                        />
+                        <span>Lun–Ven</span>
+                      </label>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

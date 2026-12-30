@@ -29,7 +29,11 @@ import {
   companySettings,
   modules,
   supplierRestockOrders,
+  accountingLedgerItems,
+  accountingExpenseReports,
+  accountingFixedAssets,
 } from '../db/schema.ts';
+import { calculateFrenchMileageAllowance } from './totpUtils.ts';
 import {
   enforcePermission,
   hasPermission,
@@ -2681,6 +2685,967 @@ ${lineItemsXml}
     } catch (e) {
       console.error(e);
       res.status(500).json({ error: 'Erreur journalisation export.' });
+    }
+  });
+
+  // ============================================================================
+  // ÉCHÉANCIER 411/401, LETTRAGE, RELANCES B2B & VIREMENTS SEPA XML (pain.001)
+  // ============================================================================
+  function computeLedgerStatus(total: number, paid: number, dueDate: string): 'a_ech' | 'en_retard' | 'partiel' | 'solde' {
+    if (total > 0 && paid >= total - 0.01) return 'solde';
+    if (paid > 0.01) return 'partiel';
+    const today = new Date().toISOString().slice(0, 10);
+    return dueDate && dueDate < today ? 'en_retard' : 'a_ech';
+  }
+
+  function isValidIbanBasic(ibanRaw: string): boolean {
+    const clean = ibanRaw.replace(/\s+/g, '').toUpperCase();
+    return /^[A-Z]{2}[0-9]{2}[A-Z0-9]{10,30}$/.test(clean);
+  }
+
+  async function nextEntryNumber(journalCode: string): Promise<string> {
+    const code = (journalCode || 'OD').trim().toUpperCase();
+    const stamp = new Date().toISOString().slice(2, 10).replace(/-/g, '');
+    const suffix = Math.floor(1000 + Math.random() * 9000);
+    return `${code}-${stamp}-${suffix}`;
+  }
+
+  router.get('/accounting/ledger-items', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'read')) return;
+    try {
+      const [items, comp] = await Promise.all([
+        db.select().from(accountingLedgerItems).orderBy(asc(accountingLedgerItems.dueDate), desc(accountingLedgerItems.id)),
+        db.select({ ws: companySettings.workspaceModulesConfig, name: companySettings.companyName }).from(companySettings).limit(1),
+      ]);
+      const sepaConfig = ((comp[0]?.ws as Record<string, any> | undefined)?._sepaBankConfig || {}) as {
+        iban?: string;
+        bic?: string;
+        accountHolder?: string;
+        bankName?: string;
+        defaultDueDays?: number;
+      };
+      const today = new Date().toISOString().slice(0, 10);
+      const todayMs = new Date(today).getTime();
+
+      let totalReceivable411 = 0;
+      let totalPayable401 = 0;
+      let overdueReceivable = 0;
+      let overduePayable = 0;
+      const aging = { notDue: 0, d1_30: 0, d31_60: 0, d60plus: 0 };
+
+      const refreshed = items.map((it) => {
+        const remaining = Math.max(0, Math.round((Number(it.amountTotal || 0) - Number(it.amountPaid || 0)) * 100) / 100);
+        const effStatus = computeLedgerStatus(Number(it.amountTotal || 0), Number(it.amountPaid || 0), it.dueDate);
+        if (remaining > 0) {
+          if (it.partyType === 'client_411') {
+            totalReceivable411 += remaining;
+            if (it.dueDate < today) overdueReceivable += remaining;
+          } else {
+            totalPayable401 += remaining;
+            if (it.dueDate < today) overduePayable += remaining;
+          }
+          const dueMs = new Date(it.dueDate).getTime();
+          const lateDays = Number.isFinite(dueMs) ? Math.floor((todayMs - dueMs) / 86400_000) : 0;
+          if (lateDays <= 0) aging.notDue += remaining;
+          else if (lateDays <= 30) aging.d1_30 += remaining;
+          else if (lateDays <= 60) aging.d31_60 += remaining;
+          else aging.d60plus += remaining;
+        }
+        return { ...it, status: effStatus, remainingAmount: remaining };
+      });
+
+      res.json({
+        items: refreshed,
+        sepaConfig: {
+          iban: sepaConfig.iban || '',
+          bic: sepaConfig.bic || '',
+          accountHolder: sepaConfig.accountHolder || comp[0]?.name || 'Ma Société',
+          bankName: sepaConfig.bankName || '',
+          defaultDueDays: Number(sepaConfig.defaultDueDays || 30),
+        },
+        summary: {
+          totalReceivable411: Math.round(totalReceivable411 * 100) / 100,
+          totalPayable401: Math.round(totalPayable401 * 100) / 100,
+          overdueReceivable: Math.round(overdueReceivable * 100) / 100,
+          overduePayable: Math.round(overduePayable * 100) / 100,
+          aging: {
+            notDue: Math.round(aging.notDue * 100) / 100,
+            d1_30: Math.round(aging.d1_30 * 100) / 100,
+            d31_60: Math.round(aging.d31_60 * 100) / 100,
+            d60plus: Math.round(aging.d60plus * 100) / 100,
+          },
+        },
+      });
+    } catch (e) {
+      console.error('Ledger items list error:', e);
+      res.status(500).json({ error: 'Erreur chargement de l’échéancier 411/401.' });
+    }
+  });
+
+  router.put('/accounting/sepa/company-bank', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z
+      .object({
+        iban: z.string().trim().min(14).max(40),
+        bic: z.string().trim().min(8).max(14),
+        accountHolder: z.string().trim().min(2).max(120),
+        bankName: z.string().trim().max(100).default(''),
+        defaultDueDays: z.number().int().min(0).max(120).default(30),
+      })
+      .safeParse(req.body);
+    if (!s.success || !isValidIbanBasic(s.data.iban)) {
+      return res.status(400).json({ error: 'IBAN ou BIC émetteur invalide.' });
+    }
+    try {
+      const [comp] = await db.select().from(companySettings).limit(1);
+      if (!comp) return res.status(404).json({ error: 'Société introuvable.' });
+      const cleanCfg = {
+        ...s.data,
+        iban: s.data.iban.replace(/\s+/g, '').toUpperCase(),
+        bic: s.data.bic.replace(/\s+/g, '').toUpperCase(),
+      };
+      const ws = { ...(comp.workspaceModulesConfig || {}), _sepaBankConfig: cleanCfg };
+      await db.update(companySettings).set({ workspaceModulesConfig: ws, updatedAt: new Date() }).where(eq(companySettings.id, comp.id));
+      await logEmployeeAction(req, 'update', 'sepa_company_bank', `Coordonnées bancaires SEPA société enregistrées (${cleanCfg.iban.slice(0, 8)}…)`);
+      res.json({ ok: true, sepaConfig: cleanCfg });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur sauvegarde IBAN société.' });
+    }
+  });
+
+  router.post('/accounting/ledger-items', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z
+      .object({
+        partyType: z.enum(['client_411', 'fournisseur_401']),
+        partyName: z.string().trim().min(1).max(140),
+        auxiliaryAccount: z.string().trim().max(40).default(''),
+        iban: z.string().trim().max(42).default(''),
+        bic: z.string().trim().max(16).default(''),
+        pieceRef: z.string().trim().min(1).max(80),
+        issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amountTotal: z.number().positive(),
+        amountPaid: z.number().min(0).default(0),
+        notes: z.string().max(400).default(''),
+      })
+      .safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Données échéance invalides.' });
+    const cleanIban = s.data.iban.replace(/\s+/g, '').toUpperCase();
+    if (cleanIban && !isValidIbanBasic(cleanIban)) {
+      return res.status(400).json({ error: 'Format IBAN créancier/tiers invalide.' });
+    }
+    try {
+      const status = computeLedgerStatus(s.data.amountTotal, s.data.amountPaid, s.data.dueDate);
+      const [created] = await db
+        .insert(accountingLedgerItems)
+        .values({
+          ...s.data,
+          iban: cleanIban,
+          bic: s.data.bic.replace(/\s+/g, '').toUpperCase(),
+          status,
+          createdBy: getActorName(req),
+        })
+        .returning();
+      await logEmployeeAction(req, 'create', 'accounting_ledger', `Échéance ajoutée : ${created.pieceRef} (${created.partyName})`);
+      res.status(201).json(created);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur création échéance.' });
+    }
+  });
+
+  // Synchroniser automatiquement les commandes clients (411) & réassorts fournisseurs (401)
+  router.post('/accounting/ledger-items/sync', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    try {
+      const [existing, allOrders, allCustomers, allRestocks] = await Promise.all([
+        db.select().from(accountingLedgerItems),
+        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(200),
+        db.select().from(customers),
+        db.select().from(supplierRestockOrders).orderBy(desc(supplierRestockOrders.createdAt)).limit(200),
+      ]);
+      const custById = new Map(allCustomers.map((c) => [c.id, c]));
+      const syncedOrderIds = new Set(existing.filter((x) => x.orderId).map((x) => x.orderId));
+      const syncedRestockIds = new Set(existing.filter((x) => x.restockOrderId).map((x) => x.restockOrderId));
+
+      let created411 = 0;
+      let created401 = 0;
+      const actor = getActorName(req);
+
+      for (const ord of allOrders) {
+        if (syncedOrderIds.has(ord.id)) continue;
+        if (Number(ord.totalTtc || 0) <= 0) continue;
+        const cust = ord.customerId ? custById.get(ord.customerId) : null;
+        const addr = (ord.billingAddress || ord.shippingAddress || {}) as Record<string, any>;
+        const partyName = cust
+          ? (cust.company || `${cust.firstName} ${cust.lastName}`).trim()
+          : (addr.company || `${addr.firstName || ''} ${addr.lastName || ''}`).trim() || 'Client';
+        const isPaid = /paye|payee|paid|regle/i.test(ord.paymentStatus || '');
+        const issueDate = (ord.createdAt ? new Date(ord.createdAt) : new Date()).toISOString().slice(0, 10);
+        const dueObj = new Date(issueDate);
+        dueObj.setDate(dueObj.getDate() + 30);
+        const dueDate = dueObj.toISOString().slice(0, 10);
+        const total = Number(ord.totalTtc || 0);
+        const paid = isPaid ? total : 0;
+
+        await db.insert(accountingLedgerItems).values({
+          partyType: 'client_411',
+          partyName,
+          auxiliaryAccount: `CLI-${ord.customerId || ord.id}`,
+          pieceRef: `FA-${ord.reference}`,
+          issueDate,
+          dueDate,
+          amountTotal: total,
+          amountPaid: paid,
+          status: computeLedgerStatus(total, paid, dueDate),
+          orderId: ord.id,
+          createdBy: actor,
+        });
+        created411 += 1;
+      }
+
+      for (const ro of allRestocks) {
+        if (syncedRestockIds.has(ro.id)) continue;
+        if (ro.status === 'annulee' || Number(ro.totalTtc || 0) <= 0) continue;
+        const issueDate = (ro.orderedAt || ro.createdAt ? new Date(ro.orderedAt || ro.createdAt) : new Date()).toISOString().slice(0, 10);
+        const dueObj = new Date(issueDate);
+        dueObj.setDate(dueObj.getDate() + 30);
+        const dueDate = dueObj.toISOString().slice(0, 10);
+        const total = Number(ro.totalTtc || 0);
+
+        await db.insert(accountingLedgerItems).values({
+          partyType: 'fournisseur_401',
+          partyName: ro.supplierName || 'Fournisseur',
+          auxiliaryAccount: `FRN-${ro.supplierCode || ro.supplierId || ro.id}`,
+          pieceRef: ro.supplierOrderRef || ro.orderNumber,
+          issueDate,
+          dueDate,
+          amountTotal: total,
+          amountPaid: 0,
+          status: computeLedgerStatus(total, 0, dueDate),
+          restockOrderId: ro.id,
+          createdBy: actor,
+        });
+        created401 += 1;
+      }
+
+      await logEmployeeAction(req, 'sync', 'accounting_ledger', `Synchronisation échéancier : +${created411} client(s) 411, +${created401} fournisseur(s) 401`);
+      res.json({ created411, created401 });
+    } catch (e) {
+      console.error('Ledger sync error:', e);
+      res.status(500).json({ error: 'Erreur synchronisation échéancier.' });
+    }
+  });
+
+  // Lettrage / règlement d'une ou plusieurs échéances
+  router.post('/accounting/ledger-items/lettrage', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z
+      .object({
+        itemIds: z.array(z.number().int().positive()).min(1).max(100),
+        lettrageCode: z.string().trim().max(16).optional(),
+        markAsSolde: z.boolean().default(true),
+        partialPaymentAmount: z.number().positive().optional(),
+      })
+      .safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Paramètres de lettrage invalides.' });
+    try {
+      const rows = await db.select().from(accountingLedgerItems).where(inArray(accountingLedgerItems.id, s.data.itemIds));
+      if (rows.length === 0) return res.status(404).json({ error: 'Échéances introuvables.' });
+      const code = (s.data.lettrageCode || `L${Date.now().toString(36).slice(-4)}`).toUpperCase();
+
+      for (const row of rows) {
+        const nextPaid = s.data.markAsSolde
+          ? row.amountTotal
+          : rows.length === 1 && s.data.partialPaymentAmount
+            ? Math.min(row.amountTotal, Number(row.amountPaid || 0) + s.data.partialPaymentAmount)
+            : row.amountPaid;
+        const nextStatus = computeLedgerStatus(row.amountTotal, nextPaid, row.dueDate);
+        await db
+          .update(accountingLedgerItems)
+          .set({
+            amountPaid: nextPaid,
+            status: nextStatus,
+            lettrageCode: code,
+            updatedAt: new Date(),
+          })
+          .where(eq(accountingLedgerItems.id, row.id));
+      }
+      await logEmployeeAction(req, 'update', 'accounting_lettrage', `Lettrage ${code} appliqué sur ${rows.length} échéance(s)`);
+      res.json({ ok: true, lettrageCode: code, count: rows.length });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur lors du lettrage.' });
+    }
+  });
+
+  // Relance B2B échéance client (411)
+  router.post('/accounting/ledger-items/:id/remind', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      const [item] = await db.select().from(accountingLedgerItems).where(eq(accountingLedgerItems.id, id)).limit(1);
+      if (!item) return res.status(404).json({ error: 'Échéance introuvable.' });
+      const [comp] = await db.select().from(companySettings).limit(1);
+      const remaining = Math.max(0, Math.round((item.amountTotal - item.amountPaid) * 100) / 100);
+      const nextCount = Number(item.reminderCount || 0) + 1;
+      await db
+        .update(accountingLedgerItems)
+        .set({ reminderCount: nextCount, lastReminderAt: new Date(), updatedAt: new Date() })
+        .where(eq(accountingLedgerItems.id, id));
+      const senderName = comp?.companyName || 'Notre Société';
+      const subject = `[Relance n°${nextCount}] Facture échue ${item.pieceRef} — ${remaining.toFixed(2)} €`;
+      const body = `Bonjour ${item.partyName},\n\nSauf erreur ou omission de notre part, la facture ${item.pieceRef} émise le ${item.issueDate} et arrivée à échéance le ${item.dueDate} reste impayée à hauteur de ${remaining.toFixed(2)} € TTC.\n\nNous vous remercions de bien vouloir procéder à son règlement dans les meilleurs délais par virement bancaire.\n\nRappel légal (Art. L441-10 Code de commerce) : tout retard de paiement entraîne de plein droit l'application d'une indemnité forfaitaire pour frais de recouvrement de 40 €.\n\nCordialement,\nService Comptabilité — ${senderName}`;
+      await logEmployeeAction(req, 'remind', 'accounting_ledger', `Relance n°${nextCount} générée pour ${item.pieceRef} (${item.partyName})`);
+      res.json({ ok: true, reminderCount: nextCount, subject, body });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur génération relance.' });
+    }
+  });
+
+  // Génération fichier virement SEPA XML ISO 20022 (pain.001.001.03) pour lot de factures fournisseurs
+  router.post('/accounting/sepa/generate-pain001', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z
+      .object({
+        itemIds: z.array(z.number().int().positive()).min(1).max(200),
+        executionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        markAsPaidAndBookBq: z.boolean().default(true),
+      })
+      .safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Sélection SEPA invalide.' });
+
+    const xmlEsc = (val: unknown) =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+
+    try {
+      const [comp] = await db.select().from(companySettings).limit(1);
+      const sepaCfg = ((comp?.workspaceModulesConfig as Record<string, any> | undefined)?._sepaBankConfig || {}) as {
+        iban?: string;
+        bic?: string;
+        accountHolder?: string;
+      };
+      const debtorIban = String(sepaCfg.iban || '').replace(/\s+/g, '').toUpperCase();
+      const debtorBic = String(sepaCfg.bic || '').replace(/\s+/g, '').toUpperCase();
+      const debtorName = String(sepaCfg.accountHolder || comp?.companyName || 'ENTREPRISE').trim().slice(0, 70);
+
+      if (!isValidIbanBasic(debtorIban) || debtorBic.length < 8) {
+        return res.status(400).json({
+          error: 'Configurez d’abord l’IBAN et le BIC de votre entreprise (émetteur SEPA) avant de générer un virement.',
+        });
+      }
+
+      const items = await db
+        .select()
+        .from(accountingLedgerItems)
+        .where(inArray(accountingLedgerItems.id, s.data.itemIds));
+      const payables = items.filter((it) => it.amountTotal - it.amountPaid > 0.01);
+      if (payables.length === 0) {
+        return res.status(400).json({ error: 'Aucune facture non soldée dans votre sélection.' });
+      }
+      const missingBank = payables.find((it) => !isValidIbanBasic(it.iban || '') || (it.bic || '').trim().length < 8);
+      if (missingBank) {
+        return res.status(400).json({
+          error: `IBAN/BIC manquant ou invalide pour le fournisseur « ${missingBank.partyName} » (${missingBank.pieceRef}).`,
+        });
+      }
+
+      const nowIso = new Date().toISOString().slice(0, 19);
+      const batchId = `SEPA-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const ctrlSum = payables.reduce((sum, it) => sum + Math.max(0, it.amountTotal - it.amountPaid), 0);
+
+      const txsXml = payables
+        .map((it, idx) => {
+          const amt = Math.max(0, Math.round((it.amountTotal - it.amountPaid) * 100) / 100);
+          const cleanIban = it.iban.replace(/\s+/g, '').toUpperCase();
+          const cleanBic = it.bic.replace(/\s+/g, '').toUpperCase();
+          const endToEndId = `${batchId}-${idx + 1}`.slice(0, 35);
+          return `      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>${xmlEsc(endToEndId)}</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">${amt.toFixed(2)}</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BIC>${xmlEsc(cleanBic)}</BIC>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>${xmlEsc(it.partyName.slice(0, 70))}</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>${xmlEsc(cleanIban)}</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>${xmlEsc(`Reglement ${it.pieceRef}`)}</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>`;
+        })
+        .join('\n');
+
+      const xmlContent = `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>${xmlEsc(batchId)}</MsgId>
+      <CreDtTm>${nowIso}</CreDtTm>
+      <NbOfTxs>${payables.length}</NbOfTxs>
+      <CtrlSum>${ctrlSum.toFixed(2)}</CtrlSum>
+      <InitgPty>
+        <Nm>${xmlEsc(debtorName)}</Nm>
+      </InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>${xmlEsc(`${batchId}-LOT1`)}</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <BtchBookg>true</BtchBookg>
+      <NbOfTxs>${payables.length}</NbOfTxs>
+      <CtrlSum>${ctrlSum.toFixed(2)}</CtrlSum>
+      <PmtTpInf>
+        <SvcLvl>
+          <Cd>SEPA</Cd>
+        </SvcLvl>
+      </PmtTpInf>
+      <ReqdExctnDt>${xmlEsc(s.data.executionDate)}</ReqdExctnDt>
+      <Dbtr>
+        <Nm>${xmlEsc(debtorName)}</Nm>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>${xmlEsc(debtorIban)}</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BIC>${xmlEsc(debtorBic)}</BIC>
+        </FinInstnId>
+      </DbtrAgt>
+      <ChrgBr>SLEV</ChrgBr>
+${txsXml}
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>`;
+
+      const actor = getActorName(req);
+      for (const it of payables) {
+        const amt = Math.max(0, Math.round((it.amountTotal - it.amountPaid) * 100) / 100);
+        await db
+          .update(accountingLedgerItems)
+          .set({
+            sepaBatchId: batchId,
+            ...(s.data.markAsPaidAndBookBq ? { amountPaid: it.amountTotal, status: 'solde', lettrageCode: batchId.slice(-6) } : {}),
+            updatedAt: new Date(),
+          })
+          .where(eq(accountingLedgerItems.id, it.id));
+
+        if (s.data.markAsPaidAndBookBq && amt > 0) {
+          const entryNo = await nextEntryNumber('BQ');
+          await db.insert(accountingEntries).values([
+            {
+              entryNumber: entryNo,
+              journalCode: 'BQ',
+              entryDate: s.data.executionDate,
+              accountNumber: '401000',
+              accountLabel: 'Fournisseurs',
+              auxiliaryAccount: it.auxiliaryAccount || it.partyName.slice(0, 20),
+              label: `Virement SEPA ${it.partyName} (${it.pieceRef})`,
+              pieceRef: batchId,
+              debit: amt,
+              credit: 0,
+              vatRate: 0,
+              createdBy: actor,
+            },
+            {
+              entryNumber: entryNo,
+              journalCode: 'BQ',
+              entryDate: s.data.executionDate,
+              accountNumber: '512000',
+              accountLabel: 'Banque',
+              auxiliaryAccount: '',
+              label: `Virement SEPA ${it.partyName} (${it.pieceRef})`,
+              pieceRef: batchId,
+              debit: 0,
+              credit: amt,
+              vatRate: 0,
+              createdBy: actor,
+            },
+          ]);
+        }
+      }
+
+      const fileName = `virement-${batchId.toLowerCase()}-pain001.xml`;
+      await db.insert(accountingExportLogs).values({
+        direction: 'export',
+        format: 'sepa_pain001',
+        fileName,
+        rowCount: payables.length,
+        totalDebit: Math.round(ctrlSum * 100) / 100,
+        totalCredit: Math.round(ctrlSum * 100) / 100,
+        createdBy: actor,
+        notes: `Remise SEPA pain.001.001.03 (${payables.length} virements, total ${ctrlSum.toFixed(2)} €)`,
+      });
+
+      res.json({
+        batchId,
+        fileName,
+        txCount: payables.length,
+        totalAmount: Math.round(ctrlSum * 100) / 100,
+        xmlContent,
+      });
+    } catch (e) {
+      console.error('SEPA generate error:', e);
+      res.status(500).json({ error: 'Erreur génération fichier SEPA XML.' });
+    }
+  });
+
+  router.delete('/accounting/ledger-items/:id', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'delete')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      await db.delete(accountingLedgerItems).where(eq(accountingLedgerItems.id, id));
+      res.json({ deleted: true });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur suppression échéance.' });
+    }
+  });
+
+  // ============================================================================
+  // NOTES DE FRAIS ÉQUIPE & BARÈME KILOMÉTRIQUE FISCAL (DGFiP)
+  // ============================================================================
+  const EXPENSE_ACCOUNT_BY_CAT: Record<string, string> = {
+    repas: '625600',
+    hotel: '625600',
+    carburant: '606140',
+    peage_parking: '625100',
+    materiel: '606400',
+    kilometrique: '625100',
+    autre: '625700',
+  };
+
+  router.get('/accounting/expenses', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'read')) return;
+    try {
+      const rows = await db
+        .select()
+        .from(accountingExpenseReports)
+        .orderBy(desc(accountingExpenseReports.expenseDate), desc(accountingExpenseReports.id));
+      res.json(rows);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur chargement des notes de frais.' });
+    }
+  });
+
+  router.post('/accounting/expenses', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z
+      .object({
+        employeeId: z.number().int().positive().nullable().optional(),
+        employeeName: z.string().trim().min(1).max(120),
+        expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        category: z.enum(['repas', 'hotel', 'carburant', 'peage_parking', 'materiel', 'kilometrique', 'autre']),
+        merchant: z.string().trim().max(120).default(''),
+        description: z.string().trim().min(2).max(260),
+        kmDistance: z.number().min(0).max(50000).default(0),
+        vehicleFiscalHp: z.number().int().min(3).max(7).default(5),
+        amountHt: z.number().min(0).default(0),
+        vatRate: z.number().min(0).max(30).default(20),
+        receiptFileName: z.string().max(180).default(''),
+        receiptDataUrl: z.string().default(''),
+      })
+      .safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Note de frais invalide.' });
+    if (s.data.receiptDataUrl && !isSafeDocDataUrl(s.data.receiptDataUrl)) {
+      return res.status(400).json({ error: 'Format justificatif refusé (PDF, PNG, JPG ou WebP uniquement).' });
+    }
+
+    try {
+      let amountHt = s.data.amountHt;
+      let vatRate = s.data.vatRate;
+      let amountVat = Math.round(amountHt * (vatRate / 100) * 100) / 100;
+      let amountTtc = Math.round((amountHt + amountVat) * 100) / 100;
+      let kmRateApplied = 0;
+
+      if (s.data.category === 'kilometrique') {
+        const calc = calculateFrenchMileageAllowance(s.data.kmDistance, s.data.vehicleFiscalHp);
+        kmRateApplied = calc.rateApplied;
+        amountHt = calc.amountEur;
+        vatRate = 0;
+        amountVat = 0;
+        amountTtc = calc.amountEur;
+      }
+
+      const reportNumber = `NDF-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const accountNumber = EXPENSE_ACCOUNT_BY_CAT[s.data.category] || '625600';
+      const [created] = await db
+        .insert(accountingExpenseReports)
+        .values({
+          reportNumber,
+          employeeId: s.data.employeeId ?? null,
+          employeeName: s.data.employeeName,
+          expenseDate: s.data.expenseDate,
+          category: s.data.category,
+          merchant: s.data.merchant,
+          description: s.data.description,
+          kmDistance: s.data.kmDistance,
+          vehicleFiscalHp: s.data.vehicleFiscalHp,
+          kmRateApplied,
+          amountHt,
+          vatRate,
+          amountVat,
+          amountTtc,
+          receiptFileName: s.data.receiptFileName,
+          receiptDataUrl: s.data.receiptDataUrl,
+          accountNumber,
+          status: 'soumise',
+        })
+        .returning();
+
+      await logEmployeeAction(req, 'create', 'accounting_expense', `Note de frais ${reportNumber} (${created.employeeName} — ${amountTtc.toFixed(2)} €)`);
+      res.status(201).json(created);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur création note de frais.' });
+    }
+  });
+
+  router.post('/accounting/expenses/:id/status', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    const s = z.object({ status: z.enum(['validee', 'rejetee']) }).safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Statut invalide.' });
+    try {
+      const [updated] = await db
+        .update(accountingExpenseReports)
+        .set({ status: s.data.status, reviewedBy: getActorName(req), updatedAt: new Date() })
+        .where(eq(accountingExpenseReports.id, id))
+        .returning();
+      res.json(updated);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur validation note de frais.' });
+    }
+  });
+
+  router.post('/accounting/expenses/:id/book', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      const [exp] = await db.select().from(accountingExpenseReports).where(eq(accountingExpenseReports.id, id)).limit(1);
+      if (!exp) return res.status(404).json({ error: 'Note de frais introuvable.' });
+      if (exp.status === 'comptabilisee') {
+        return res.status(409).json({ error: 'Cette note de frais est déjà comptabilisée.' });
+      }
+      const actor = getActorName(req);
+      const entryNo = await nextEntryNumber('OD');
+      const lines: Array<typeof accountingEntries.$inferInsert> = [
+        {
+          entryNumber: entryNo,
+          journalCode: 'OD',
+          entryDate: exp.expenseDate,
+          accountNumber: exp.accountNumber || '625600',
+          accountLabel: exp.category === 'kilometrique' ? 'Indemnités kilométriques' : 'Frais de déplacement / missions',
+          auxiliaryAccount: '',
+          label: `${exp.reportNumber} — ${exp.employeeName} (${exp.description})`,
+          pieceRef: exp.reportNumber,
+          debit: exp.amountHt,
+          credit: 0,
+          vatRate: exp.vatRate,
+          createdBy: actor,
+        },
+      ];
+      if (exp.amountVat > 0.005) {
+        lines.push({
+          entryNumber: entryNo,
+          journalCode: 'OD',
+          entryDate: exp.expenseDate,
+          accountNumber: '445660',
+          accountLabel: 'TVA déductible sur notes de frais',
+          auxiliaryAccount: '',
+          label: `TVA ${exp.reportNumber} — ${exp.employeeName}`,
+          pieceRef: exp.reportNumber,
+          debit: exp.amountVat,
+          credit: 0,
+          vatRate: exp.vatRate,
+          createdBy: actor,
+        });
+      }
+      lines.push({
+        entryNumber: entryNo,
+        journalCode: 'OD',
+        entryDate: exp.expenseDate,
+        accountNumber: '421000',
+        accountLabel: 'Personnel — Rémunérations & frais dus',
+        auxiliaryAccount: exp.employeeName.slice(0, 20),
+        label: `Remboursement ${exp.reportNumber} (${exp.employeeName})`,
+        pieceRef: exp.reportNumber,
+        debit: 0,
+        credit: exp.amountTtc,
+        vatRate: 0,
+        createdBy: actor,
+      });
+
+      await db.insert(accountingEntries).values(lines);
+      const [updated] = await db
+        .update(accountingExpenseReports)
+        .set({
+          status: 'comptabilisee',
+          reviewedBy: actor,
+          accountingPieceRef: entryNo,
+          updatedAt: new Date(),
+        })
+        .where(eq(accountingExpenseReports.id, id))
+        .returning();
+
+      await logEmployeeAction(req, 'book', 'accounting_expense', `Note de frais ${exp.reportNumber} comptabilisée en OD (${entryNo})`);
+      res.json(updated);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur comptabilisation note de frais.' });
+    }
+  });
+
+  router.delete('/accounting/expenses/:id', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'delete')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      await db.delete(accountingExpenseReports).where(eq(accountingExpenseReports.id, id));
+      res.json({ deleted: true });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur suppression note de frais.' });
+    }
+  });
+
+  // ============================================================================
+  // IMMOBILISATIONS CLASSE 2 & TABLEAU D'AMORTISSEMENT (DOTATIONS 681)
+  // ============================================================================
+  const ASSET_ACCOUNT_MAP: Record<string, { asset: string; amort: string; dotation: string }> = {
+    '205_logiciels': { asset: '205000', amort: '280500', dotation: '681110' },
+    '215_outillage': { asset: '215400', amort: '281540', dotation: '681120' },
+    '2181_installations': { asset: '218100', amort: '281810', dotation: '681120' },
+    '2182_vehicules': { asset: '218200', amort: '281820', dotation: '681120' },
+    '2183_materiel_info': { asset: '218300', amort: '281830', dotation: '681120' },
+    '2184_mobilier': { asset: '218400', amort: '281840', dotation: '681120' },
+  };
+
+  function computeAssetSchedule(asset: typeof accountingFixedAssets.$inferSelect) {
+    const cost = Math.max(0, Number(asset.acquisitionCostHt || 0) - Number(asset.residualValueHt || 0));
+    const years = Math.max(1, Math.min(30, Number(asset.durationYears || 3)));
+    const startDate = new Date(asset.commissioningDate || asset.acquisitionDate || new Date().toISOString().slice(0, 10));
+    const startYear = Number.isFinite(startDate.getFullYear()) ? startDate.getFullYear() : new Date().getFullYear();
+    const yearStartMs = new Date(startYear, 0, 1).getTime();
+    const daysRemainingFirstYear = Math.max(1, Math.min(365, Math.ceil((new Date(startYear, 11, 31).getTime() - startDate.getTime()) / 86400_000) + 1));
+    const firstYearRatio = yearStartMs ? Math.min(1, daysRemainingFirstYear / 365) : 1;
+
+    const linearRate = 1 / years;
+    const degressiveCoeff = years <= 4 ? 1.25 : years <= 6 ? 1.75 : 2.25;
+    const degressiveRate = linearRate * degressiveCoeff;
+
+    const rows: Array<{ year: number; base: number; annuity: number; cumulative: number; vnc: number }> = [];
+    let cumulative = 0;
+    let remaining = cost;
+
+    if (asset.depreciationMode === 'degressif') {
+      const monthsFirstYear = Math.max(1, 12 - startDate.getMonth());
+      const ratioDeg = monthsFirstYear / 12;
+      for (let idx = 0; idx < years && remaining > 0.005; idx++) {
+        const y = startYear + idx;
+        const yearsLeft = years - idx;
+        const switchLinear = remaining / yearsLeft;
+        const degAnnuity = remaining * degressiveRate * (idx === 0 ? ratioDeg : 1);
+        let annuity = idx > 0 && switchLinear >= degAnnuity ? switchLinear : degAnnuity;
+        annuity = Math.min(remaining, Math.round(annuity * 100) / 100);
+        cumulative = Math.round((cumulative + annuity) * 100) / 100;
+        remaining = Math.max(0, Math.round((cost - cumulative) * 100) / 100);
+        rows.push({ year: y, base: cost, annuity, cumulative, vnc: Math.round((remaining + Number(asset.residualValueHt || 0)) * 100) / 100 });
+      }
+      if (remaining > 0.01 && rows.length > 0) {
+        const last = rows[rows.length - 1];
+        last.annuity = Math.round((last.annuity + remaining) * 100) / 100;
+        last.cumulative = cost;
+        last.vnc = Number(asset.residualValueHt || 0);
+      }
+    } else {
+      const totalPeriods = firstYearRatio < 0.999 ? years + 1 : years;
+      for (let idx = 0; idx < totalPeriods && remaining > 0.005; idx++) {
+        const y = startYear + idx;
+        let annuity = cost * linearRate;
+        if (idx === 0) annuity *= firstYearRatio;
+        annuity = Math.min(remaining, Math.round(annuity * 100) / 100);
+        if (idx === totalPeriods - 1 && remaining - annuity < 1) {
+          annuity = remaining;
+        }
+        cumulative = Math.round((cumulative + annuity) * 100) / 100;
+        remaining = Math.max(0, Math.round((cost - cumulative) * 100) / 100);
+        rows.push({ year: y, base: cost, annuity, cumulative, vnc: Math.round((remaining + Number(asset.residualValueHt || 0)) * 100) / 100 });
+      }
+    }
+    return rows;
+  }
+
+  router.get('/accounting/fixed-assets', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'read')) return;
+    try {
+      const rows = await db
+        .select()
+        .from(accountingFixedAssets)
+        .orderBy(desc(accountingFixedAssets.commissioningDate), desc(accountingFixedAssets.id));
+      res.json(rows.map((a) => ({ ...a, schedule: computeAssetSchedule(a) })));
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur chargement immobilisations.' });
+    }
+  });
+
+  router.post('/accounting/fixed-assets', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z
+      .object({
+        name: z.string().trim().min(2).max(160),
+        category: z.enum(['205_logiciels', '2181_installations', '2182_vehicules', '2183_materiel_info', '2184_mobilier', '215_outillage']),
+        acquisitionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        commissioningDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        supplierName: z.string().trim().max(120).default(''),
+        acquisitionCostHt: z.number().positive(),
+        residualValueHt: z.number().min(0).default(0),
+        durationYears: z.number().int().min(1).max(30).default(3),
+        depreciationMode: z.enum(['lineaire', 'degressif']).default('lineaire'),
+        notes: z.string().max(400).default(''),
+      })
+      .safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Données immobilisation invalides.' });
+    if (s.data.residualValueHt >= s.data.acquisitionCostHt) {
+      return res.status(400).json({ error: 'La valeur résiduelle doit être inférieure au coût d’acquisition HT.' });
+    }
+
+    try {
+      const mapped = ASSET_ACCOUNT_MAP[s.data.category] || ASSET_ACCOUNT_MAP['2183_materiel_info'];
+      const assetCode = `IMM-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const [created] = await db
+        .insert(accountingFixedAssets)
+        .values({
+          assetCode,
+          ...s.data,
+          accountAsset: mapped.asset,
+          accountAmort: mapped.amort,
+          accountDotation: mapped.dotation,
+          status: 'en_service',
+        })
+        .returning();
+      await logEmployeeAction(req, 'create', 'accounting_fixed_asset', `Immobilisation créée : ${created.assetCode} — ${created.name} (${created.acquisitionCostHt.toFixed(2)} € HT)`);
+      res.status(201).json({ ...created, schedule: computeAssetSchedule(created) });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur création immobilisation.' });
+    }
+  });
+
+  router.post('/accounting/fixed-assets/book-depreciation', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z
+      .object({
+        year: z.number().int().min(2000).max(2100),
+        assetIds: z.array(z.number().int().positive()).optional(),
+      })
+      .safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Exercice comptable invalide.' });
+
+    try {
+      const allAssets = await db.select().from(accountingFixedAssets);
+      const targets = allAssets.filter(
+        (a) =>
+          a.status === 'en_service' &&
+          a.lastBookedYear < s.data.year &&
+          (!s.data.assetIds || s.data.assetIds.length === 0 || s.data.assetIds.includes(a.id))
+      );
+
+      let bookedCount = 0;
+      let totalDotation = 0;
+      const actor = getActorName(req);
+      const bookingDate = `${s.data.year}-12-31`;
+
+      for (const a of targets) {
+        const sched = computeAssetSchedule(a);
+        const yearRow = sched.find((r) => r.year === s.data.year);
+        if (!yearRow || yearRow.annuity <= 0.005) continue;
+
+        const entryNo = await nextEntryNumber('OD');
+        await db.insert(accountingEntries).values([
+          {
+            entryNumber: entryNo,
+            journalCode: 'OD',
+            entryDate: bookingDate,
+            accountNumber: a.accountDotation,
+            accountLabel: 'Dotations aux amortissements des immobilisations',
+            auxiliaryAccount: '',
+            label: `Dotation amortissement ${s.data.year} — ${a.name} (${a.assetCode})`,
+            pieceRef: `DOT-${s.data.year}-${a.assetCode}`,
+            debit: yearRow.annuity,
+            credit: 0,
+            vatRate: 0,
+            createdBy: actor,
+          },
+          {
+            entryNumber: entryNo,
+            journalCode: 'OD',
+            entryDate: bookingDate,
+            accountNumber: a.accountAmort,
+            accountLabel: `Amortissement ${a.name}`,
+            auxiliaryAccount: '',
+            label: `Amortissement ${s.data.year} — ${a.name} (${a.assetCode})`,
+            pieceRef: `DOT-${s.data.year}-${a.assetCode}`,
+            debit: 0,
+            credit: yearRow.annuity,
+            vatRate: 0,
+            createdBy: actor,
+          },
+        ]);
+        const nextStatus = yearRow.vnc <= a.residualValueHt + 0.01 ? 'amorti' : 'en_service';
+        await db
+          .update(accountingFixedAssets)
+          .set({ lastBookedYear: s.data.year, status: nextStatus, updatedAt: new Date() })
+          .where(eq(accountingFixedAssets.id, a.id));
+        bookedCount += 1;
+        totalDotation += yearRow.annuity;
+      }
+
+      await logEmployeeAction(req, 'book', 'accounting_depreciation', `Dotations aux amortissements ${s.data.year} : ${bookedCount} actif(s), ${totalDotation.toFixed(2)} €`);
+      res.json({ ok: true, bookedCount, totalDotation: Math.round(totalDotation * 100) / 100 });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur comptabilisation dotations aux amortissements.' });
+    }
+  });
+
+  router.delete('/accounting/fixed-assets/:id', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'delete')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    try {
+      await db.delete(accountingFixedAssets).where(eq(accountingFixedAssets.id, id));
+      res.json({ deleted: true });
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur suppression immobilisation.' });
     }
   });
 

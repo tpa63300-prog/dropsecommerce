@@ -142,6 +142,12 @@ import {
 } from './src/server/extendedRoutes.ts';
 import { createAdvancedAdminRouter } from './src/server/advancedRoutes.ts';
 import {
+  createSecurityAdminRouter,
+  extractClientIp,
+  recordTrackedEmployeeSession,
+} from './src/server/securityRoutes.ts';
+import { createWavePickingAdminRouter } from './src/server/wavePickingRoutes.ts';
+import {
   createPublicAnalyticsRouter,
   createAnalyticsAndClipperAdminRouter,
 } from './src/server/analyticsAndClipperRoutes.ts';
@@ -5109,6 +5115,16 @@ async function startServer() {
     hiddenMenus: z.array(z.string()).default([]),
     allowAllModules: z.boolean().default(true),
     allowedModuleCodes: z.array(z.string()).default([]),
+    twoFactorMode: z.enum(['inherit', 'required', 'optional', 'disabled']).default('inherit'),
+    allowedIps: z.string().max(1000).default(''),
+    allowedHours: z
+      .object({
+        enabled: z.boolean().default(false),
+        start: z.string().max(10).default('07:00'),
+        end: z.string().max(10).default('21:00'),
+        weekdaysOnly: z.boolean().default(false),
+      })
+      .default({ enabled: false, start: '07:00', end: '21:00', weekdaysOnly: false }),
   });
 
   api.post('/settings/employees', async (req: AuthRequest, res) => {
@@ -5218,7 +5234,18 @@ async function startServer() {
       const timeoutMin = Math.max(5, Math.min(43200, emp.sessionTimeoutMinutes || 480));
       const maxAgeSec = timeoutMin * 60;
       const exp = Date.now() + maxAgeSec * 1000;
-      const token = signEmployeeSession({ empId: emp.id, email: emp.email, exp });
+      const jti = await recordTrackedEmployeeSession({
+        employeeId: emp.id,
+        employeeEmail: emp.email,
+        employeeName: emp.name,
+        roleName: emp.roleName,
+        authMode: 'employee_lock',
+        ipAddress: extractClientIp(req),
+        userAgent: String(req.headers['user-agent'] || ''),
+        twoFactorVerified: Boolean(emp.totpEnabled),
+        expiresAtMs: exp,
+      });
+      const token = signEmployeeSession({ empId: emp.id, email: emp.email, exp, jti });
       res.setHeader('Set-Cookie', buildEmployeeCookieHeader(token, maxAgeSec));
       await logEmployeeAction(req, 'login_session', 'employee_session', `Session employé ouverte (${timeoutMin} min)`);
       res.json({
@@ -5432,6 +5459,8 @@ async function startServer() {
   api.use(createMpnAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createTikTokLiveAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createLogManagementAdminRouter(enforcePermission, logEmployeeAction));
+  api.use(createSecurityAdminRouter(enforcePermission, logEmployeeAction));
+  api.use(createWavePickingAdminRouter(enforcePermission, logEmployeeAction));
   registerEmailSettingsRoutes(api, enforcePermission, logEmployeeAction);
   registerPaymentWebhookRoutes(app, api, enforcePermission);
   registerAdminModulesRoutes(app, api);

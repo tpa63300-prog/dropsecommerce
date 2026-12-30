@@ -182,7 +182,8 @@ export default function App() {
       secCandidate === 'reviews' ||
       secCandidate === 'ai' ||
       secCandidate === 'abandoned_carts' ||
-      secCandidate === 'stock_alerts'
+      secCandidate === 'stock_alerts' ||
+      secCandidate === 'wave_picking'
     ) {
       return { section: 'sales_tools', orderId: null, catalogTab: secCandidate };
     }
@@ -1775,7 +1776,15 @@ export default function App() {
                 handleNavigate('settings');
                 return;
               }
-              if ((sec === 'orders' || sec === 'catalog' || sec === 'sav' || sec === 'ai' || sec === 'accounting') && sub) {
+              if (
+                (sec === 'orders' ||
+                  sec === 'catalog' ||
+                  sec === 'sav' ||
+                  sec === 'ai' ||
+                  sec === 'accounting' ||
+                  sec === 'sales_tools') &&
+                sub
+              ) {
                 setSidebarTabTarget({ menuId: sec, tabId: sub, subTabId: null, tabLabel: lnk.label });
                 handleNavigate(sec);
                 return;

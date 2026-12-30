@@ -320,9 +320,40 @@ export const employees = pgTable('employees', {
   hiddenMenus: jsonb('hidden_menus').$type<string[]>().notNull().default([]),
   allowAllModules: boolean('allow_all_modules').notNull().default(true),
   allowedModuleCodes: jsonb('allowed_module_codes').$type<string[]>().notNull().default([]),
+  twoFactorMode: text('two_factor_mode').notNull().default('inherit'), // inherit | required | optional | disabled
+  totpEnabled: boolean('totp_enabled').notNull().default(false),
+  totpSecretEnc: text('totp_secret_enc').notNull().default(''),
+  totpRecoveryHashes: jsonb('totp_recovery_hashes').$type<string[]>().notNull().default([]),
+  allowedIps: text('allowed_ips').notNull().default(''),
+  allowedHours: jsonb('allowed_hours')
+    .$type<{ enabled: boolean; start: string; end: string; weekdaysOnly?: boolean }>()
+    .notNull()
+    .default({ enabled: false, start: '07:00', end: '21:00', weekdaysOnly: false }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+export const employeeSessions = pgTable('employee_sessions', {
+  id: serial('id').primaryKey(),
+  jti: text('jti').notNull().unique(),
+  employeeId: integer('employee_id').references(() => employees.id, { onDelete: 'cascade' }),
+  employeeEmail: text('employee_email').notNull(),
+  employeeName: text('employee_name').notNull().default(''),
+  roleName: text('role_name').notNull().default(''),
+  authMode: text('auth_mode').notNull().default('native_admin'), // native_admin | employee_lock | firebase
+  ipAddress: text('ip_address').notNull().default(''),
+  userAgent: text('user_agent').notNull().default(''),
+  deviceLabel: text('device_label').notNull().default(''),
+  twoFactorVerified: boolean('two_factor_verified').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+  revokedAt: timestamp('revoked_at'),
+  revokedBy: text('revoked_by').notNull().default(''),
+}, (t) => [
+  index('idx_emp_sessions_emp').on(t.employeeId, t.revokedAt),
+  index('idx_emp_sessions_expires').on(t.expiresAt),
+]);
 
 export const employeeLogs = pgTable('employee_logs', {
   id: serial('id').primaryKey(),
@@ -2266,6 +2297,156 @@ export const supplierRestockDocuments = pgTable('supplier_restock_documents', {
   index('idx_restock_docs_order').on(t.restockOrderId, t.createdAt),
   index('idx_restock_docs_type').on(t.docType),
   index('idx_restock_docs_acc').on(t.accountingDocumentId),
+]);
+
+// ============================================================================
+// PRÉPARATION GROUPÉE PAR CHARIOT (WAVE PICKING / PICK-TO-CART)
+// ============================================================================
+export interface WaveCartSlot {
+  slotIndex: number; // Bac #1..#50
+  orderId: number;
+  orderRef: string;
+  customerName: string;
+  carrierName: string;
+  shippingMethod: string;
+  itemsCount: number;
+  pickedCount: number;
+  status: 'en_attente' | 'en_cours' | 'pret' | 'anomalie';
+}
+
+export interface WavePickLineSlotAllocation {
+  slotIndex: number;
+  orderId: number;
+  orderRef: string;
+  qtyNeeded: number;
+  qtyPicked: number;
+}
+
+export interface WavePickLine {
+  lineKey: string;
+  productId: number | null;
+  variantId: number | null;
+  sku: string;
+  supplierSku: string;
+  ean13: string;
+  mpn: string;
+  productName: string;
+  variantLabel: string;
+  depotLocation: string;
+  imageUrl: string;
+  stockInternal: number;
+  totalQty: number;
+  pickedQty: number;
+  shortageQty: number;
+  shortageReason: string;
+  slots: WavePickLineSlotAllocation[];
+}
+
+export const pickingWaves = pgTable('picking_waves', {
+  id: serial('id').primaryKey(),
+  waveNumber: text('wave_number').notNull().unique(),
+  status: text('status').notNull().default('en_cours'), // en_cours | tri_termine | expediee | annulee
+  assignedPicker: text('assigned_picker').notNull().default('Magasinier'),
+  cartName: text('cart_name').notNull().default('Chariot #1'),
+  totalOrders: integer('total_orders').notNull().default(0),
+  totalUnits: integer('total_units').notNull().default(0),
+  pickedUnits: integer('picked_units').notNull().default(0),
+  orderIds: jsonb('order_ids').$type<number[]>().notNull().default([]),
+  cartSlots: jsonb('cart_slots').$type<WaveCartSlot[]>().notNull().default([]),
+  pickLines: jsonb('pick_lines').$type<WavePickLine[]>().notNull().default([]),
+  notes: text('notes').notNull().default(''),
+  startedAt: timestamp('started_at').defaultNow().notNull(),
+  completedAt: timestamp('completed_at'),
+  createdBy: text('created_by').notNull().default('Admin'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_picking_waves_status').on(t.status, t.createdAt),
+]);
+
+// ============================================================================
+// COMPTA EBP : ÉCHÉANCIER 411/401 & SEPA, NOTES DE FRAIS / IK, IMMOBILISATIONS
+// ============================================================================
+export const accountingLedgerItems = pgTable('accounting_ledger_items', {
+  id: serial('id').primaryKey(),
+  partyType: text('party_type').notNull().default('fournisseur_401'), // client_411 | fournisseur_401
+  partyName: text('party_name').notNull(),
+  auxiliaryAccount: text('auxiliary_account').notNull().default(''),
+  iban: text('iban').notNull().default(''),
+  bic: text('bic').notNull().default(''),
+  pieceRef: text('piece_ref').notNull(),
+  issueDate: text('issue_date').notNull(),
+  dueDate: text('due_date').notNull(),
+  amountTotal: doublePrecision('amount_total').notNull().default(0),
+  amountPaid: doublePrecision('amount_paid').notNull().default(0),
+  status: text('status').notNull().default('a_ech'), // a_ech | en_retard | partiel | solde
+  lettrageCode: text('lettrage_code').notNull().default(''),
+  reminderCount: integer('reminder_count').notNull().default(0),
+  lastReminderAt: timestamp('last_reminder_at'),
+  sepaBatchId: text('sepa_batch_id').notNull().default(''),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+  restockOrderId: integer('restock_order_id').references(() => supplierRestockOrders.id, { onDelete: 'set null' }),
+  accountingEntryId: integer('accounting_entry_id').references(() => accountingEntries.id, { onDelete: 'set null' }),
+  notes: text('notes').notNull().default(''),
+  createdBy: text('created_by').notNull().default('Comptable'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_acc_ledger_party_due').on(t.partyType, t.dueDate),
+  index('idx_acc_ledger_status').on(t.status),
+]);
+
+export const accountingExpenseReports = pgTable('accounting_expense_reports', {
+  id: serial('id').primaryKey(),
+  reportNumber: text('report_number').notNull().unique(),
+  employeeId: integer('employee_id').references(() => employees.id, { onDelete: 'set null' }),
+  employeeName: text('employee_name').notNull(),
+  expenseDate: text('expense_date').notNull(),
+  category: text('category').notNull().default('repas'), // repas | hotel | carburant | peage_parking | materiel | kilometrique | autre
+  merchant: text('merchant').notNull().default(''),
+  description: text('description').notNull(),
+  kmDistance: doublePrecision('km_distance').notNull().default(0),
+  vehicleFiscalHp: integer('vehicle_fiscal_hp').notNull().default(5),
+  kmRateApplied: doublePrecision('km_rate_applied').notNull().default(0),
+  amountHt: doublePrecision('amount_ht').notNull().default(0),
+  vatRate: doublePrecision('vat_rate').notNull().default(20),
+  amountVat: doublePrecision('amount_vat').notNull().default(0),
+  amountTtc: doublePrecision('amount_ttc').notNull().default(0),
+  receiptFileName: text('receipt_file_name').notNull().default(''),
+  receiptDataUrl: text('receipt_data_url').notNull().default(''),
+  accountNumber: text('account_number').notNull().default('625600'),
+  status: text('status').notNull().default('soumise'), // brouillon | soumise | validee | comptabilisee | rejetee
+  reviewedBy: text('reviewed_by').notNull().default(''),
+  accountingPieceRef: text('accounting_piece_ref').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_acc_expense_date').on(t.expenseDate),
+  index('idx_acc_expense_status').on(t.status),
+]);
+
+export const accountingFixedAssets = pgTable('accounting_fixed_assets', {
+  id: serial('id').primaryKey(),
+  assetCode: text('asset_code').notNull().unique(),
+  name: text('name').notNull(),
+  category: text('category').notNull().default('2183_materiel_info'), // 205_logiciels | 2181_installations | 2182_vehicules | 2183_materiel_info | 2184_mobilier | 215_outillage
+  accountAsset: text('account_asset').notNull().default('218300'),
+  accountAmort: text('account_amort').notNull().default('281830'),
+  accountDotation: text('account_dotation').notNull().default('681120'),
+  acquisitionDate: text('acquisition_date').notNull(),
+  commissioningDate: text('commissioning_date').notNull(),
+  supplierName: text('supplier_name').notNull().default(''),
+  acquisitionCostHt: doublePrecision('acquisition_cost_ht').notNull().default(0),
+  residualValueHt: doublePrecision('residual_value_ht').notNull().default(0),
+  durationYears: integer('duration_years').notNull().default(3),
+  depreciationMode: text('depreciation_mode').notNull().default('lineaire'), // lineaire | degressif
+  status: text('status').notNull().default('en_service'), // en_service | cede | amorti
+  lastBookedYear: integer('last_booked_year').notNull().default(0),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_acc_fixed_assets_status').on(t.status),
 ]);
 
 // Relations

@@ -131,6 +131,7 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
     { id: 'ai', label: 'IA / SEO', order: 4, visible: true, isNative: true, subTabs: [] },
     { id: 'abandoned_carts', label: 'Paniers abandonnés', order: 5, visible: true, isNative: true, subTabs: [] },
     { id: 'stock_alerts', label: 'Alertes retour en stock', order: 6, visible: true, isNative: true, subTabs: [] },
+    { id: 'wave_picking', label: 'Préparation Chariot (Wave Picking)', order: 7, visible: true, isNative: true, subTabs: [] },
   ],
   sav: [
     { id: 'inbox', label: 'Boîte SAV unifiée', order: 1, visible: true, isNative: true, subTabs: [] },
@@ -160,8 +161,11 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
     { id: 'pcg', label: 'Plan comptable', order: 6, visible: true, isNative: true, subTabs: [] },
     { id: 'inventory', label: 'Inventaire Stock PDF', order: 7, visible: true, isNative: true, subTabs: [] },
     { id: 'facturx', label: 'Factur-X & e-Invoicing B2B', order: 8, visible: true, isNative: true, subTabs: [] },
-    { id: 'corporate_docs', label: 'Gestion Société & Contrats', order: 9, visible: true, isNative: true, subTabs: [] },
-    { id: 'exports', label: 'Matching & Exports EBP/FEC', order: 10, visible: true, isNative: true, subTabs: [] },
+    { id: 'ledger_sepa', label: 'Échéancier 411/401 & SEPA', order: 9, visible: true, isNative: true, subTabs: [] },
+    { id: 'expense_reports', label: 'Notes de frais & IK', order: 10, visible: true, isNative: true, subTabs: [] },
+    { id: 'fixed_assets', label: 'Immobilisations & Amort.', order: 11, visible: true, isNative: true, subTabs: [] },
+    { id: 'corporate_docs', label: 'Gestion Société & Contrats', order: 12, visible: true, isNative: true, subTabs: [] },
+    { id: 'exports', label: 'Matching & Exports EBP/FEC', order: 13, visible: true, isNative: true, subTabs: [] },
   ],
   settings: [
     {

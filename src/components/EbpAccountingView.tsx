@@ -23,6 +23,7 @@ import {
 import { findCurrency, formatMoney } from '../lib/currency.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { EbpCorporateAndAiTab } from './EbpCorporateAndAiTab.tsx';
+import { EbpLedgerSepaTab, EbpExpenseReportsTab, EbpFixedAssetsTab } from './EbpAdvancedTabs.tsx';
 import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 import {
   Landmark,
@@ -49,6 +50,9 @@ import {
   Unlock,
   Wand2,
   Layers,
+  CalendarClock,
+  Receipt,
+  Building2,
 } from 'lucide-react';
 
 interface AccountingOverview {
@@ -98,7 +102,10 @@ type EbpTab =
   | 'inventory'
   | 'facturx'
   | 'exports'
-  | 'corporate_docs';
+  | 'corporate_docs'
+  | 'ledger_sepa'
+  | 'expense_reports'
+  | 'fixed_assets';
 
 interface Props {
   data: BootstrapData;
@@ -158,7 +165,21 @@ export function EbpAccountingView({
 
   useEffect(() => {
     if (!externalTabId) return;
-    const nativeIds: EbpTab[] = ['overview', 'documents', 'entries', 'bank', 'vat', 'pcg', 'inventory', 'facturx', 'exports', 'corporate_docs'];
+    const nativeIds: EbpTab[] = [
+      'overview',
+      'documents',
+      'entries',
+      'bank',
+      'vat',
+      'pcg',
+      'inventory',
+      'facturx',
+      'exports',
+      'corporate_docs',
+      'ledger_sepa',
+      'expense_reports',
+      'fixed_assets',
+    ];
     if (nativeIds.includes(externalTabId as EbpTab)) {
       setInlineExtraTabId(null);
       setTab(externalTabId as EbpTab);
@@ -875,6 +896,9 @@ export function EbpAccountingView({
       { id: 'facturx' as EbpTab, label: 'Factur-X & e-Invoicing B2B', icon: <FileSpreadsheet className="w-3.5 h-3.5" /> },
       { id: 'exports' as EbpTab, label: 'Matching & Exports EBP/FEC', icon: <Download className="w-3.5 h-3.5" /> },
       { id: 'corporate_docs' as EbpTab, label: 'Gestion Société, OSS & IA', icon: <Sparkles className="w-3.5 h-3.5" /> },
+      { id: 'ledger_sepa' as EbpTab, label: 'Échéancier 411/401 & SEPA', icon: <CalendarClock className="w-3.5 h-3.5" /> },
+      { id: 'expense_reports' as EbpTab, label: 'Notes de frais & IK', icon: <Receipt className="w-3.5 h-3.5" /> },
+      { id: 'fixed_assets' as EbpTab, label: 'Immobilisations & Dotations', icon: <Building2 className="w-3.5 h-3.5" /> },
     ],
     uiCfg,
     getAttachedTabModules(data.modules || [], 'accounting', uiCfg)
@@ -2833,6 +2857,40 @@ export function EbpAccountingView({
           entries={overview?.entries || []}
           canWrite={canWrite}
           onToast={onToast}
+        />
+      )}
+
+      {/* ONGLET ÉCHÉANCIER 411/401 & VIREMENTS SEPA XML */}
+      {tab === 'ledger_sepa' && (
+        <EbpLedgerSepaTab
+          canWrite={canWrite}
+          canDelete={canDelete}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          onAccountingChanged={loadOverview}
+        />
+      )}
+
+      {/* ONGLET NOTES DE FRAIS & BARÈME KILOMÉTRIQUE DGFiP */}
+      {tab === 'expense_reports' && (
+        <EbpExpenseReportsTab
+          data={data}
+          canWrite={canWrite}
+          canDelete={canDelete}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          onAccountingChanged={loadOverview}
+        />
+      )}
+
+      {/* ONGLET IMMOBILISATIONS CLASSE 2 & DOTATIONS 681 */}
+      {tab === 'fixed_assets' && (
+        <EbpFixedAssetsTab
+          canWrite={canWrite}
+          canDelete={canDelete}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          onAccountingChanged={loadOverview}
         />
       )}
 

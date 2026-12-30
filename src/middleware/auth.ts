@@ -5,6 +5,11 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { users, employees, employeeLogs, type EmployeePermissions } from '../db/schema.ts';
 import { parseCookies, verifyEmployeeSession } from '../server/passwordUtils.ts';
+import {
+  checkEmployeeIpAndSchedule,
+  extractClientIp,
+  isTrackedSessionActive,
+} from '../server/securityRoutes.ts';
 
 export const NATIVE_ADMIN_BEARER_PREFIX = 'erp_sess_';
 
@@ -32,6 +37,8 @@ export interface EffectiveEmployee {
   hiddenMenus: string[];
   allowAllModules: boolean;
   allowedModuleCodes: string[];
+  twoFactorMode?: string;
+  totpEnabled?: boolean;
 }
 
 export interface AuthRequest extends Request {
@@ -121,6 +128,8 @@ async function applySimulationHeaderIfAllowed(req: AuthRequest, realEmp: Effecti
         hiddenMenus: s.isSuperAdmin ? [] : (Array.isArray(s.hiddenMenus) ? s.hiddenMenus : []),
         allowAllModules: s.isSuperAdmin ? true : (s.allowAllModules ?? true),
         allowedModuleCodes: Array.isArray(s.allowedModuleCodes) ? s.allowedModuleCodes : [],
+        twoFactorMode: s.twoFactorMode || 'inherit',
+        totpEnabled: Boolean(s.totpEnabled),
       };
     }
   }
@@ -148,9 +157,13 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     if (authenticatedViaCookieOnly && !isSameOriginMutation(req)) {
       return res.status(403).json({ error: 'Requête refusée : origine non autorisée.' });
     }
-    const payload = verifyEmployeeSession(nativeRawToken);
+      const payload = verifyEmployeeSession(nativeRawToken);
     if (!payload || !payload.email) {
       return res.status(401).json({ error: 'Session administrateur expirée ou invalide. Veuillez vous reconnecter.' });
+    }
+    const sessionActive = await isTrackedSessionActive(payload.jti);
+    if (!sessionActive) {
+      return res.status(401).json({ error: 'Votre session a été révoquée à distance par un administrateur. Veuillez vous reconnecter.' });
     }
     try {
       const empRows = payload.empId
@@ -162,6 +175,10 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
       const e = empRows[0];
       if (!e.isActive) {
         return res.status(403).json({ error: 'Votre compte employé est désactivé. Contactez un administrateur.' });
+      }
+      const guard = checkEmployeeIpAndSchedule(e, extractClientIp(req));
+      if (!guard.allowed) {
+        return res.status(403).json({ error: guard.reason || 'Accès restreint.' });
       }
       const displayName = `${e.firstName} ${e.lastName}`.trim() || e.email;
       const dbUser = await getOrCreateUser(`native_emp_${e.id}`, e.email, displayName);
@@ -181,6 +198,8 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
         hiddenMenus: e.isSuperAdmin ? [] : (Array.isArray(e.hiddenMenus) ? e.hiddenMenus : []),
         allowAllModules: e.isSuperAdmin ? true : (e.allowAllModules ?? true),
         allowedModuleCodes: Array.isArray(e.allowedModuleCodes) ? e.allowedModuleCodes : [],
+        twoFactorMode: e.twoFactorMode || 'inherit',
+        totpEnabled: Boolean(e.totpEnabled),
       };
       req.employee = await applySimulationHeaderIfAllowed(req, realEmp);
       return next();
@@ -209,6 +228,10 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     let realEmp: EffectiveEmployee;
     if (empRows.length > 0) {
       const e = empRows[0];
+      const guard = checkEmployeeIpAndSchedule(e, extractClientIp(req));
+      if (!guard.allowed) {
+        return res.status(403).json({ error: guard.reason || 'Accès restreint.' });
+      }
       realEmp = {
         id: e.id,
         email: e.email,
@@ -222,6 +245,8 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
         hiddenMenus: e.isSuperAdmin ? [] : (Array.isArray(e.hiddenMenus) ? e.hiddenMenus : []),
         allowAllModules: e.isSuperAdmin ? true : (e.allowAllModules ?? true),
         allowedModuleCodes: Array.isArray(e.allowedModuleCodes) ? e.allowedModuleCodes : [],
+        twoFactorMode: e.twoFactorMode || 'inherit',
+        totpEnabled: Boolean(e.totpEnabled),
       };
     } else {
       // Unlisted signed-in Google owner defaults to Super Admin

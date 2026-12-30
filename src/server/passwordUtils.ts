@@ -64,6 +64,7 @@ export interface EmployeeSessionPayload {
   empId: number | null;
   email: string;
   exp: number; // unix timestamp ms
+  jti?: string;
 }
 
 export function signEmployeeSession(payload: EmployeeSessionPayload): string {
@@ -116,10 +117,16 @@ export function sanitizeCustomerRow<T extends { passwordHash?: string | null }>(
   };
 }
 
-export function sanitizeEmployeeRow<T extends { passwordHash?: string | null }>(
+export function sanitizeEmployeeRow<
+  T extends {
+    passwordHash?: string | null;
+    totpSecretEnc?: string | null;
+    totpRecoveryHashes?: unknown;
+  },
+>(
   row: T
-): Omit<T, 'passwordHash'> & { hasPassword: boolean } {
-  const { passwordHash, ...rest } = row;
+): Omit<T, 'passwordHash' | 'totpSecretEnc' | 'totpRecoveryHashes'> & { hasPassword: boolean } {
+  const { passwordHash, totpSecretEnc: _sec, totpRecoveryHashes: _rec, ...rest } = row;
   return {
     ...rest,
     hasPassword: Boolean(passwordHash && passwordHash.length > 0),

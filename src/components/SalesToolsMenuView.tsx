@@ -7,6 +7,7 @@ import {
   ShoppingCart,
   BellRing,
   Blocks,
+  PackageCheck,
 } from 'lucide-react';
 import type { BootstrapData } from '../types/erp.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
@@ -15,6 +16,7 @@ import { ProductReviewsView } from './ProductReviewsView.tsx';
 import { AiAssistantView } from './AiAssistantView.tsx';
 import { AbandonedCartsAdminPanel } from './AbandonedCartsAdminPanel.tsx';
 import { StockAlertsAdminPanel } from './StockAlertsAdminPanel.tsx';
+import { WavePickingTab } from './WavePickingTab.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { getAttachedTabModules, type AdminMenuId } from '../lib/modulePlacement.ts';
 import { buildUnifiedMenuTabs, getTabButtonPresentation } from '../lib/adminMenus.ts';
@@ -25,7 +27,8 @@ export type SalesToolsTab =
   | 'reviews'
   | 'ai'
   | 'abandoned_carts'
-  | 'stock_alerts';
+  | 'stock_alerts'
+  | 'wave_picking';
 
 interface Props {
   data: BootstrapData;
@@ -47,6 +50,7 @@ const NATIVE_SALES_TOOL_IDS = new Set<string>([
   'ai',
   'abandoned_carts',
   'stock_alerts',
+  'wave_picking',
 ]);
 
 export const SalesToolsMenuView: React.FC<Props> = ({
@@ -109,6 +113,11 @@ export const SalesToolsMenuView: React.FC<Props> = ({
             id: 'stock_alerts' as const,
             label: 'Alertes retour en stock',
             icon: <BellRing className="w-3.5 h-3.5" />,
+          },
+          {
+            id: 'wave_picking' as const,
+            label: 'Préparation Chariot (Wave Picking)',
+            icon: <PackageCheck className="w-3.5 h-3.5" />,
           },
         ],
         uiCfg,
@@ -240,6 +249,15 @@ export const SalesToolsMenuView: React.FC<Props> = ({
           canDelete={canDelete}
           onToast={onToast}
           requestDelete={requestDelete}
+        />
+      ) : activeTabItem?.id === 'wave_picking' ? (
+        <WavePickingTab
+          data={data}
+          onRefresh={onRefresh}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canWrite={canWrite}
+          canDelete={canDelete}
         />
       ) : null}
     </div>

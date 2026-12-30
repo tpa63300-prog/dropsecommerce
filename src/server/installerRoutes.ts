@@ -24,6 +24,27 @@ import {
   getLastMigrationError,
   runProductionMigrations,
 } from '../db/migrateProduction.ts';
+import { employeeSessions } from '../db/schema.ts';
+import {
+  checkEmployeeIpAndSchedule,
+  extractClientIp,
+  getSecurity2faPolicy,
+  invalidateCachedSessionJti,
+  isTrackedSessionActive,
+  recordTrackedEmployeeSession,
+  resolveEmployeeTwoFactorNeed,
+} from './securityRoutes.ts';
+import {
+  buildOtpAuthUri,
+  decryptTotpSecret,
+  encryptTotpSecret,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  signTwoFactorChallenge,
+  verifyAndConsumeRecoveryCode,
+  verifyTotpCode,
+  verifyTwoFactorChallenge,
+} from './totpUtils.ts';
 
 // Anti-brute-force léger en mémoire sur /api/auth/admin-login
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -68,8 +89,11 @@ const installCompleteSchema = z.object({
 });
 
 const adminLoginSchema = z.object({
-  email: z.string().trim().email('Adresse email invalide'),
-  password: z.string().min(1, 'Mot de passe requis').max(128),
+  email: z.string().trim().email('Adresse email invalide').optional(),
+  password: z.string().max(128).optional(),
+  challengeToken: z.string().min(10).optional(),
+  totpCode: z.string().max(24).optional(),
+  recoveryCode: z.string().max(24).optional(),
 });
 
 let installInFlight = false;
@@ -283,47 +307,180 @@ export function createPublicPlatformRouter() {
     }
   });
 
-  // 5. Connexion Administrateur native (Email + Mot de passe haché scrypt)
+  // 5. Connexion Administrateur native (Email + Mot de passe haché scrypt + 2FA TOTP optionnelle/obligatoire)
   r.post('/auth/admin-login', async (req, res) => {
     try {
       const parsed = adminLoginSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Identifiants invalides.' });
       }
-      const email = parsed.data.email.trim().toLowerCase();
-      const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
-      const rateKey = `${ip}:${email}`;
-      if (!checkLoginRateLimit(rateKey)) {
-        return res.status(429).json({
-          error: 'Trop de tentatives de connexion. Veuillez patienter 15 minutes avant de réessayer.',
-        });
+      const clientIp = extractClientIp(req);
+      let emp: typeof employees.$inferSelect | null = null;
+      let challengePayload: ReturnType<typeof verifyTwoFactorChallenge> = null;
+      let rateKey = clientIp;
+
+      if (parsed.data.challengeToken) {
+        challengePayload = verifyTwoFactorChallenge(parsed.data.challengeToken);
+        if (!challengePayload) {
+          return res.status(401).json({ error: 'Jeton 2FA expiré. Veuillez saisir de nouveau vos identifiants.' });
+        }
+        rateKey = `${clientIp}:${challengePayload.email.toLowerCase()}`;
+        if (!checkLoginRateLimit(rateKey)) {
+          return res.status(429).json({
+            error: 'Trop de tentatives 2FA. Veuillez patienter 15 minutes avant de réessayer.',
+          });
+        }
+        const rows = await db
+          .select()
+          .from(employees)
+          .where(eq(employees.id, challengePayload.empId))
+          .limit(1);
+        emp = rows[0] || null;
+        if (!emp || !emp.isActive) {
+          return res.status(401).json({ error: 'Compte introuvable ou désactivé.' });
+        }
+      } else {
+        const email = (parsed.data.email || '').trim().toLowerCase();
+        const password = parsed.data.password || '';
+        if (!email || !password) {
+          return res.status(400).json({ error: 'Email et mot de passe requis.' });
+        }
+        rateKey = `${clientIp}:${email}`;
+        if (!checkLoginRateLimit(rateKey)) {
+          return res.status(429).json({
+            error: 'Trop de tentatives de connexion. Veuillez patienter 15 minutes avant de réessayer.',
+          });
+        }
+        const rows = await db
+          .select()
+          .from(employees)
+          .where(sql`LOWER(${employees.email}) = ${email}`)
+          .limit(1);
+
+        if (rows.length === 0) {
+          return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
+        }
+        emp = rows[0];
+        if (!emp.isActive) {
+          return res.status(403).json({ error: 'Ce compte administrateur est désactivé.' });
+        }
+        if (!emp.passwordHash || !verifyPassword(password, emp.passwordHash)) {
+          return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
+        }
       }
 
-      const rows = await db
-        .select()
-        .from(employees)
-        .where(sql`LOWER(${employees.email}) = ${email}`)
-        .limit(1);
+      const guard = checkEmployeeIpAndSchedule(emp, clientIp);
+      if (!guard.allowed) {
+        return res.status(403).json({ error: guard.reason || 'Accès restreint pour ce compte.' });
+      }
 
-      if (rows.length === 0) {
-        return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
-      }
-      const emp = rows[0];
-      if (!emp.isActive) {
-        return res.status(403).json({ error: 'Ce compte administrateur est désactivé.' });
-      }
-      if (!emp.passwordHash || !verifyPassword(parsed.data.password, emp.passwordHash)) {
-        return res.status(401).json({ error: 'Email ou mot de passe incorrect.' });
+      const policy = await getSecurity2faPolicy();
+      const twoFactorNeed = resolveEmployeeTwoFactorNeed(emp, policy);
+      let twoFactorVerified = false;
+      let issuedRecoveryCodes: string[] | undefined;
+
+      if (twoFactorNeed.promptIfEnrolled) {
+        if (emp.totpEnabled && emp.totpSecretEnc) {
+          const codeInput = (parsed.data.totpCode || '').trim();
+          const recoveryInput = (parsed.data.recoveryCode || '').trim();
+          if (codeInput) {
+            const secret = decryptTotpSecret(emp.totpSecretEnc);
+            if (!secret || !verifyTotpCode(secret, codeInput, 1)) {
+              return res.status(401).json({ error: 'Code d’authentification à 6 chiffres invalide.' });
+            }
+            twoFactorVerified = true;
+          } else if (recoveryInput) {
+            const check = verifyAndConsumeRecoveryCode(recoveryInput, emp.totpRecoveryHashes || []);
+            if (!check.valid) {
+              return res.status(401).json({ error: 'Code de secours invalide ou déjà utilisé.' });
+            }
+            await db
+              .update(employees)
+              .set({ totpRecoveryHashes: check.remainingHashes, updatedAt: new Date() })
+              .where(eq(employees.id, emp.id));
+            twoFactorVerified = true;
+          } else {
+            const challengeToken = signTwoFactorChallenge({
+              empId: emp.id,
+              email: emp.email,
+              mode: 'verify',
+              exp: Date.now() + 5 * 60_000,
+            });
+            return res.json({
+              ok: false,
+              requires2fa: true,
+              enrollmentRequired: false,
+              challengeToken,
+              employeeName: `${emp.firstName} ${emp.lastName}`.trim(),
+            });
+          }
+        } else if (twoFactorNeed.requiredOnLogin) {
+          if (challengePayload?.mode === 'enroll' && challengePayload.tempSecretEnc && parsed.data.totpCode) {
+            const plainSecret = decryptTotpSecret(challengePayload.tempSecretEnc);
+            if (!plainSecret || !verifyTotpCode(plainSecret, parsed.data.totpCode, 1)) {
+              return res.status(401).json({ error: 'Code à 6 chiffres invalide. Vérifiez votre application Authenticator.' });
+            }
+            const { plain, hashes } = generateRecoveryCodes(8);
+            issuedRecoveryCodes = plain;
+            await db
+              .update(employees)
+              .set({
+                totpEnabled: true,
+                totpSecretEnc: challengePayload.tempSecretEnc,
+                totpRecoveryHashes: hashes,
+                updatedAt: new Date(),
+              })
+              .where(eq(employees.id, emp.id));
+            emp = { ...emp, totpEnabled: true };
+            twoFactorVerified = true;
+          } else {
+            const secret = generateTotpSecret(20);
+            const otpauthUri = buildOtpAuthUri({
+              secret,
+              accountEmail: emp.email,
+              issuer: policy.issuerName,
+            });
+            const challengeToken = signTwoFactorChallenge({
+              empId: emp.id,
+              email: emp.email,
+              mode: 'enroll',
+              tempSecretEnc: encryptTotpSecret(secret),
+              exp: Date.now() + 10 * 60_000,
+            });
+            return res.json({
+              ok: false,
+              requires2fa: true,
+              enrollmentRequired: true,
+              challengeToken,
+              secret,
+              otpauthUri,
+              issuerName: policy.issuerName,
+              employeeName: `${emp.firstName} ${emp.lastName}`.trim(),
+            });
+          }
+        }
       }
 
       clearLoginRateLimit(rateKey);
       const timeoutMin = Math.max(15, Math.min(43200, emp.sessionTimeoutMinutes || 480));
       const timeoutSec = timeoutMin * 60;
       const exp = Date.now() + timeoutSec * 1000;
+      const jti = await recordTrackedEmployeeSession({
+        employeeId: emp.id,
+        employeeEmail: emp.email,
+        employeeName: `${emp.firstName} ${emp.lastName}`.trim() || emp.email,
+        roleName: emp.roleName,
+        authMode: 'native_admin',
+        ipAddress: clientIp,
+        userAgent: String(req.headers['user-agent'] || ''),
+        twoFactorVerified,
+        expiresAtMs: exp,
+      });
       const rawToken = signEmployeeSession({
         empId: emp.id,
         email: emp.email,
         exp,
+        jti,
       });
 
       res.setHeader('Set-Cookie', buildAdminCookieHeader(rawToken, timeoutSec));
@@ -332,6 +489,7 @@ export function createPublicPlatformRouter() {
         token: `${NATIVE_ADMIN_BEARER_PREFIX}${rawToken}`,
         expiresAt: exp,
         employee: sanitizeEmployeeRow(emp),
+        ...(issuedRecoveryCodes ? { recoveryCodes: issuedRecoveryCodes } : {}),
       });
     } catch (err: any) {
       console.error('Native admin login error:', err);
@@ -359,10 +517,17 @@ export function createPublicPlatformRouter() {
       if (!payload || !payload.email) {
         return res.json({ authenticated: false, employee: null, token: null });
       }
+      if (!(await isTrackedSessionActive(payload.jti))) {
+        return res.json({ authenticated: false, employee: null, token: null });
+      }
       const empRows = payload.empId
         ? await db.select().from(employees).where(eq(employees.id, payload.empId)).limit(1)
         : await db.select().from(employees).where(eq(employees.email, payload.email)).limit(1);
       if (empRows.length === 0 || !empRows[0].isActive) {
+        return res.json({ authenticated: false, employee: null, token: null });
+      }
+      const guard = checkEmployeeIpAndSchedule(empRows[0], extractClientIp(req));
+      if (!guard.allowed) {
         return res.json({ authenticated: false, employee: null, token: null });
       }
       return res.json({
@@ -377,7 +542,25 @@ export function createPublicPlatformRouter() {
   });
 
   // 7. Déconnexion administrateur native
-  r.post('/auth/admin-logout', (_req, res) => {
+  r.post('/auth/admin-logout', async (req, res) => {
+    try {
+      const cookies = parseCookies(req.headers.cookie);
+      const authHeader = req.headers.authorization || '';
+      const rawToken = authHeader.startsWith(`Bearer ${NATIVE_ADMIN_BEARER_PREFIX}`)
+        ? authHeader.slice(`Bearer ${NATIVE_ADMIN_BEARER_PREFIX}`.length).trim()
+        : cookies.erp_admin_session || '';
+      const payload = verifyEmployeeSession(rawToken);
+      if (payload?.jti) {
+        await db
+          .update(employeeSessions)
+          .set({ revokedAt: new Date(), revokedBy: 'Déconnexion utilisateur' })
+          .where(eq(employeeSessions.jti, payload.jti))
+          .catch(() => {});
+        invalidateCachedSessionJti(payload.jti);
+      }
+    } catch {
+      // ignore cleanup error
+    }
     res.setHeader('Set-Cookie', buildAdminCookieHeader('', 0));
     res.json({ ok: true });
   });

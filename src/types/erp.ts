@@ -9,6 +9,22 @@ export interface ModulePermission {
 
 export type EmployeePermissions = Record<string, ModulePermission>;
 
+export type EmployeeTwoFactorMode = 'inherit' | 'required' | 'optional' | 'disabled';
+export type GlobalTwoFactorPolicyMode = 'disabled' | 'super_admin_only' | 'sensitive_roles' | 'all_employees' | 'per_employee';
+
+export interface Security2faPolicyConfig {
+  mode: GlobalTwoFactorPolicyMode;
+  issuerName: string;
+  enforceOnEmployeeUnlock: boolean;
+}
+
+export interface EmployeeAllowedHours {
+  enabled: boolean;
+  start: string;
+  end: string;
+  weekdaysOnly?: boolean;
+}
+
 export interface EffectiveEmployee {
   id: number | null;
   email: string;
@@ -22,6 +38,8 @@ export interface EffectiveEmployee {
   hiddenMenus?: string[];
   allowAllModules?: boolean;
   allowedModuleCodes?: string[];
+  twoFactorMode?: EmployeeTwoFactorMode;
+  totpEnabled?: boolean;
 }
 
 export interface Employee {
@@ -39,7 +57,30 @@ export interface Employee {
   hiddenMenus?: string[];
   allowAllModules?: boolean;
   allowedModuleCodes?: string[];
+  twoFactorMode?: EmployeeTwoFactorMode;
+  totpEnabled?: boolean;
+  allowedIps?: string;
+  allowedHours?: EmployeeAllowedHours;
   createdAt: string;
+}
+
+export interface EmployeeSessionRecord {
+  id: number;
+  jti: string;
+  employeeId: number | null;
+  employeeEmail: string;
+  employeeName: string;
+  roleName: string;
+  authMode: string;
+  ipAddress: string;
+  userAgent: string;
+  deviceLabel: string;
+  twoFactorVerified: boolean;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  revokedBy: string;
 }
 
 export interface EmployeeLog {
@@ -2196,6 +2237,149 @@ export const WAREHOUSE_FLAGS: Record<string, string> = {
   GB: '🇬🇧',
   US: '🇺🇸',
 };
+
+export interface WaveCartSlot {
+  slotIndex: number;
+  orderId: number;
+  orderRef: string;
+  customerName: string;
+  carrierName: string;
+  shippingMethod: string;
+  itemsCount: number;
+  pickedCount: number;
+  status: 'en_attente' | 'en_cours' | 'pret' | 'anomalie';
+}
+
+export interface WavePickLineSlotAllocation {
+  slotIndex: number;
+  orderId: number;
+  orderRef: string;
+  qtyNeeded: number;
+  qtyPicked: number;
+}
+
+export interface WavePickLine {
+  lineKey: string;
+  productId: number | null;
+  variantId: number | null;
+  sku: string;
+  supplierSku: string;
+  ean13: string;
+  mpn: string;
+  productName: string;
+  variantLabel: string;
+  depotLocation: string;
+  imageUrl: string;
+  stockInternal: number;
+  totalQty: number;
+  pickedQty: number;
+  shortageQty: number;
+  shortageReason: string;
+  slots: WavePickLineSlotAllocation[];
+}
+
+export interface PickingWave {
+  id: number;
+  waveNumber: string;
+  status: 'en_cours' | 'tri_termine' | 'expediee' | 'annulee';
+  assignedPicker: string;
+  cartName: string;
+  totalOrders: number;
+  totalUnits: number;
+  pickedUnits: number;
+  orderIds: number[];
+  cartSlots: WaveCartSlot[];
+  pickLines: WavePickLine[];
+  notes: string;
+  startedAt: string;
+  completedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccountingLedgerItem {
+  id: number;
+  partyType: 'client_411' | 'fournisseur_401';
+  partyName: string;
+  auxiliaryAccount: string;
+  iban: string;
+  bic: string;
+  pieceRef: string;
+  issueDate: string;
+  dueDate: string;
+  amountTotal: number;
+  amountPaid: number;
+  status: 'a_ech' | 'en_retard' | 'partiel' | 'solde';
+  lettrageCode: string;
+  reminderCount: number;
+  lastReminderAt: string | null;
+  sepaBatchId: string;
+  orderId: number | null;
+  restockOrderId: number | null;
+  accountingEntryId: number | null;
+  notes: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccountingExpenseReport {
+  id: number;
+  reportNumber: string;
+  employeeId: number | null;
+  employeeName: string;
+  expenseDate: string;
+  category: 'repas' | 'hotel' | 'carburant' | 'peage_parking' | 'materiel' | 'kilometrique' | 'autre';
+  merchant: string;
+  description: string;
+  kmDistance: number;
+  vehicleFiscalHp: number;
+  kmRateApplied: number;
+  amountHt: number;
+  vatRate: number;
+  amountVat: number;
+  amountTtc: number;
+  receiptFileName: string;
+  receiptDataUrl: string;
+  accountNumber: string;
+  status: 'brouillon' | 'soumise' | 'validee' | 'comptabilisee' | 'rejetee';
+  reviewedBy: string;
+  accountingPieceRef: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DepreciationYearRow {
+  year: number;
+  base: number;
+  annuity: number;
+  cumulative: number;
+  vnc: number;
+}
+
+export interface AccountingFixedAsset {
+  id: number;
+  assetCode: string;
+  name: string;
+  category: '205_logiciels' | '2181_installations' | '2182_vehicules' | '2183_materiel_info' | '2184_mobilier' | '215_outillage';
+  accountAsset: string;
+  accountAmort: string;
+  accountDotation: string;
+  acquisitionDate: string;
+  commissioningDate: string;
+  supplierName: string;
+  acquisitionCostHt: number;
+  residualValueHt: number;
+  durationYears: number;
+  depreciationMode: 'lineaire' | 'degressif';
+  status: 'en_service' | 'cede' | 'amorti';
+  lastBookedYear: number;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  schedule?: DepreciationYearRow[];
+}
 
 export function formatEur(amount: number): string {
   return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(amount || 0);
