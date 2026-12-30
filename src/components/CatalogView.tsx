@@ -70,7 +70,12 @@ import {
   FolderTree,
   Eye,
   RotateCcw,
+  Lock,
 } from 'lucide-react';
+import {
+  canEditSupplierIdentifier,
+  getSupplierIdentifiersPolicyFromAdminUi,
+} from '../lib/supplierIdentifiersPolicy.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { SearchableSelect } from './SearchableSelect.tsx';
 import { ListColumnsConfigModal } from './ListColumnsConfigModal.tsx';
@@ -100,13 +105,17 @@ import {
   findCatalogEanDuplicate,
   findCatalogMpnDuplicate,
   findCatalogSupplierIdentifierDuplicate,
-  getMatchedSupplierIdentifiers,
   evaluateSupplierImportBlockRules,
   extractSupplierBlacklistConfig,
   type SingleApiImportOptions,
 } from '../lib/skuDuplicateCheck.ts';
 import type { SupplierHubConfig, SupplierCreationRule } from '../lib/supplierRules.ts';
-import { HighlightText } from './HighlightText.tsx';
+import {
+  HighlightText,
+  matchesSearchTokens,
+  getMatchedSnippet,
+} from './HighlightText.tsx';
+import { ProductIdentifiersStack } from './ProductIdentifiersStack.tsx';
 import {
   normalizeProductRequiredFieldsConfig,
   resolveProductCategoryClassification,
@@ -638,27 +647,50 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   // Liste Catalogue principal : AUCUN brouillon (les brouillons sont strictement dans Outils Admin)
   const filteredProducts = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const q = deferredSearch.trim();
     return publishedProducts.filter((p) => {
-      const matchesSearch =
-        !q ||
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        p.ean13.toLowerCase().includes(q) ||
-        (p.manufacturerCode || '').toLowerCase().includes(q) ||
-        (p.supplierSku || '').toLowerCase().includes(q) ||
-        (p.supplierEan13 || '').toLowerCase().includes(q) ||
-        (p.supplierMpn || '').toLowerCase().includes(q) ||
-        (p.supplierLinks || []).some((sl) => (sl.supplierSku || '').toLowerCase().includes(q)) ||
-        (p.variants || []).some(
-          (v) =>
-            (v.sku || '').toLowerCase().includes(q) ||
-            (v.ean13 || '').toLowerCase().includes(q) ||
-            (v.manufacturerCode || '').toLowerCase().includes(q) ||
-            (v.supplierSku || '').toLowerCase().includes(q) ||
-            (v.supplierEan13 || '').toLowerCase().includes(q) ||
-            (v.supplierMpn || '').toLowerCase().includes(q)
-        );
+      let matchesSearch = true;
+      if (q) {
+        const cat = p.categoryId ? categoryMap.get(p.categoryId) : undefined;
+        const subCat = p.subCategoryId ? categoryMap.get(p.subCategoryId) : undefined;
+        const defaultCat = p.defaultCategoryId ? categoryMap.get(p.defaultCategoryId) : undefined;
+        const brand = p.brandId ? brandMap.get(p.brandId) : undefined;
+        const supplier = p.defaultSupplierId ? supplierMap.get(p.defaultSupplierId) : undefined;
+        const extraCatNames = (p.categoryIds || [])
+          .map((cid) => categoryMap.get(cid)?.name || '')
+          .filter(Boolean)
+          .join(' ');
+        const linkedSupText = (p.supplierLinks || [])
+          .map((sl) => `${supplierMap.get(sl.supplierId)?.name || ''} ${sl.supplierSku || ''}`)
+          .join(' ');
+        const variantText = (p.variants || [])
+          .map(
+            (v) =>
+              `${v.label || ''} ${v.sku || ''} ${v.ean13 || ''} ${v.manufacturerCode || ''} ${v.supplierSku || ''} ${v.supplierEan13 || ''} ${v.supplierMpn || ''}`
+          )
+          .join(' ');
+        const descPlain = `${p.shortDescription || ''} ${p.description || ''}`.replace(/<[^>]+>/g, ' ');
+        const hay = [
+          p.name,
+          p.sku,
+          p.ean13,
+          p.manufacturerCode || '',
+          p.supplierSku || '',
+          p.supplierEan13 || '',
+          p.supplierMpn || '',
+          cat?.name || '',
+          subCat?.name || '',
+          defaultCat?.name || '',
+          extraCatNames,
+          brand?.name || '',
+          supplier?.name || '',
+          p.depotLocation || '',
+          linkedSupText,
+          variantText,
+          descPlain,
+        ].join(' ');
+        matchesSearch = matchesSearchTokens(hay, q);
+      }
       if (!matchesSearch) return false;
 
       const matchesCat =
@@ -703,6 +735,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     categoryFilter,
     statusFilter,
     supplierFilter,
+    categoryMap,
+    brandMap,
+    supplierMap,
     manualsIndex,
     finalizedAiVideosByProduct,
   ]);
@@ -1873,38 +1908,66 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                           </span>
                                         )}
                                       </div>
-                                      <div className="text-[11px] font-mono text-slate-500 flex flex-wrap items-center gap-1.5">
-                                        <span className="font-semibold text-slate-700">
-                                          <HighlightText text={p.sku} query={deferredSearch} />
-                                        </span>
-                                        {det && p.ean13 && (
-                                          <span>
-                                            · <HighlightText text={p.ean13} query={deferredSearch} />
-                                          </span>
-                                        )}
-                                        {det && p.manufacturerCode && (
-                                          <span className="text-indigo-700">
-                                            · MPN <HighlightText text={p.manufacturerCode} query={deferredSearch} />
-                                          </span>
-                                        )}
-                                        {det && p.variants.length > 0 && (
-                                          <span className="font-sans text-slate-400">· {p.variants.length} décl.</span>
-                                        )}
-                                      </div>
+                                      <ProductIdentifiersStack
+                                        sku={p.sku}
+                                        supplierSku={p.supplierSku || p.supplierLinks?.[0]?.supplierSku || ''}
+                                        ean13={p.ean13}
+                                        supplierEan13={p.supplierEan13}
+                                        mpn={p.manufacturerCode}
+                                        supplierMpn={p.supplierMpn}
+                                        query={deferredSearch}
+                                        variantsCount={det ? p.variants.length : undefined}
+                                      />
                                       {deferredSearch.trim() && (() => {
-                                        const supMatches = getMatchedSupplierIdentifiers(p, deferredSearch);
-                                        if (supMatches.length === 0) return null;
+                                        const extraHits: Array<{ label: string; value: string; isSupplier?: boolean }> = [];
+                                        const qToks = deferredSearch
+                                          .trim()
+                                          .toLowerCase()
+                                          .split(/\s+/)
+                                          .filter(Boolean);
+                                        const hitsValue = (val?: string | null) => {
+                                          const low = (val || '').trim().toLowerCase();
+                                          return Boolean(low && qToks.some((t) => low.includes(t)));
+                                        };
+                                        for (const l of (p.supplierLinks || []).slice(1)) {
+                                          if (hitsValue(l.supplierSku)) {
+                                            extraHits.push({ label: 'SKU Fourn.', value: l.supplierSku, isSupplier: true });
+                                          }
+                                        }
+                                        for (const v of p.variants || []) {
+                                          if (hitsValue(v.sku)) extraHits.push({ label: `Décl. SKU (${v.label})`, value: v.sku });
+                                          if (hitsValue(v.ean13)) extraHits.push({ label: `Décl. EAN (${v.label})`, value: v.ean13 });
+                                          if (hitsValue(v.manufacturerCode)) extraHits.push({ label: `Décl. MPN (${v.label})`, value: v.manufacturerCode || '' });
+                                          if (hitsValue(v.supplierSku)) extraHits.push({ label: `Décl. SKU Fourn. (${v.label})`, value: v.supplierSku!, isSupplier: true });
+                                          if (hitsValue(v.supplierEan13)) extraHits.push({ label: `Décl. EAN Fourn. (${v.label})`, value: v.supplierEan13!, isSupplier: true });
+                                          if (hitsValue(v.supplierMpn)) extraHits.push({ label: `Décl. MPN Fourn. (${v.label})`, value: v.supplierMpn!, isSupplier: true });
+                                        }
+                                        const descSnippet = getMatchedSnippet(p.shortDescription || p.description, deferredSearch);
+                                        if (extraHits.length === 0 && !descSnippet) return null;
                                         return (
-                                          <div className="flex flex-wrap gap-1 mt-0.5">
-                                            {supMatches.slice(0, 3).map((m, mi) => (
-                                              <span
-                                                key={mi}
-                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-yellow-100 border border-yellow-300 text-[10px] font-mono text-slate-900"
-                                              >
-                                                <span className="font-sans font-semibold text-slate-700">{m.label} :</span>
-                                                <HighlightText text={m.value} query={deferredSearch} />
-                                              </span>
-                                            ))}
+                                          <div className="flex flex-col gap-0.5 mt-1">
+                                            {extraHits.length > 0 && (
+                                              <div className="flex flex-wrap gap-1">
+                                                {extraHits.slice(0, 4).map((m, mi) => (
+                                                  <span
+                                                    key={mi}
+                                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono ${
+                                                      m.isSupplier
+                                                        ? 'bg-slate-200/90 border-slate-300 text-slate-700 text-[9.5px]'
+                                                        : 'bg-yellow-50 border-yellow-300 text-slate-900 text-[10px]'
+                                                    }`}
+                                                  >
+                                                    <span className="font-sans font-semibold text-slate-600">{m.label} :</span>
+                                                    <HighlightText text={m.value} query={deferredSearch} />
+                                                  </span>
+                                                ))}
+                                              </div>
+                                            )}
+                                            {descSnippet && (
+                                              <div className="text-[10px] text-slate-600 line-clamp-1">
+                                                <HighlightText text={descSnippet} query={deferredSearch} />
+                                              </div>
+                                            )}
                                           </div>
                                         );
                                       })()}
@@ -1977,8 +2040,13 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                   }}
                                 >
                                   <div className={`font-medium text-slate-800 ${act !== 'none' ? 'cursor-pointer hover:text-blue-700' : ''}`}>
-                                    {cat?.name || 'Sans catégorie'}
-                                    {det && subCat ? ` › ${subCat.name}` : ''}
+                                    {cat?.name ? <HighlightText text={cat.name} query={deferredSearch} /> : 'Sans catégorie'}
+                                    {det && subCat && (
+                                      <>
+                                        {' › '}
+                                        <HighlightText text={subCat.name} query={deferredSearch} />
+                                      </>
+                                    )}
                                     {extraCount > 0 && (
                                       <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
                                         +{extraCount}
@@ -1987,10 +2055,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                   </div>
                                   {det && defaultCat && (
                                     <div className="text-[10px] text-emerald-700 font-semibold">
-                                      Par défaut : {defaultCat.name}
+                                      Par défaut : <HighlightText text={defaultCat.name} query={deferredSearch} />
                                     </div>
                                   )}
-                                  {det && brand && <div className="text-[11px] text-slate-500">Marque : {brand.name}</div>}
+                                  {det && brand && (
+                                    <div className="text-[11px] text-slate-500">
+                                      Marque : <HighlightText text={brand.name} query={deferredSearch} />
+                                    </div>
+                                  )}
                                 </td>
                               );
                             }
@@ -2003,11 +2075,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                   onClick={() => act === 'open_product_modal' && setEditingProduct(p)}
                                 >
                                   <div className="font-medium text-slate-800">
-                                    {supplier?.name || 'Stock interne'}
+                                    {supplier?.name ? <HighlightText text={supplier.name} query={deferredSearch} /> : 'Stock interne'}
                                   </div>
                                   {det && (
                                     <div className="text-[11px] text-slate-500">
-                                      {p.depotLocation ? `Rayon : ${p.depotLocation}` : badge?.label || 'Standard'}
+                                      {p.depotLocation ? (
+                                        <>
+                                          Rayon : <HighlightText text={p.depotLocation} query={deferredSearch} />
+                                        </>
+                                      ) : (
+                                        <HighlightText text={badge?.label || 'Standard'} query={deferredSearch} />
+                                      )}
                                     </div>
                                   )}
                                 </td>
@@ -2082,7 +2160,13 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                   })()}
                                   {det && (
                                     <div className="text-[11px] text-slate-500 font-sans whitespace-nowrap">
-                                      {p.depotLocation ? `Dépôt: ${p.depotLocation}` : `Tampon: ${p.bufferStock}`}
+                                      {p.depotLocation ? (
+                                        <>
+                                          Dépôt: <HighlightText text={p.depotLocation} query={deferredSearch} />
+                                        </>
+                                      ) : (
+                                        `Tampon: ${p.bufferStock}`
+                                      )}
                                       {p.supplierWarehouseStocks && p.supplierWarehouseStocks.length > 0 && (
                                         <span className="ml-1.5">
                                           {p.supplierWarehouseStocks
@@ -2103,10 +2187,12 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                   className="py-3 px-4 text-xs"
                                   onClick={() => act === 'open_product_modal' && setEditingProduct(p)}
                                 >
-                                  <div className="font-medium text-slate-800">{condition?.name || 'Neuf'}</div>
+                                  <div className="font-medium text-slate-800">
+                                    <HighlightText text={condition?.name || 'Neuf'} query={deferredSearch} />
+                                  </div>
                                   {det && (
                                     <div className="text-[11px] text-slate-500">
-                                      {warranty?.name || 'Garantie par défaut'}
+                                      <HighlightText text={warranty?.name || 'Garantie par défaut'} query={deferredSearch} />
                                     </div>
                                   )}
                                 </td>
@@ -2991,14 +3077,26 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
       {/* TAB BROUILLONS FOURNISSEURS (affiché dans Outils Admin → Brouillons Fournisseurs) */}
       {activeTab === 'supplier_drafts' && (() => {
-        const dq = draftSearch.trim().toLowerCase();
+        const dq = draftSearch.trim();
         const filteredSupImportDrafts = supplierDrafts.filter((dr) => {
           const matchSup = draftSupplierFilter === 'all' || String(dr.supplierId) === draftSupplierFilter;
-          const matchQ =
-            !dq ||
-            (dr.title || '').toLowerCase().includes(dq) ||
-            (dr.supplierSku || '').toLowerCase().includes(dq);
-          return matchSup && matchQ;
+          if (!matchSup) return false;
+          if (!dq) return true;
+          const pl = (dr.payload || {}) as Record<string, any>;
+          const sup = supplierMap.get(dr.supplierId);
+          const hay = [
+            dr.title || '',
+            dr.supplierSku || '',
+            pl.sku || '',
+            pl.realSupplierSku || '',
+            pl.ean13 || '',
+            pl.supplierEan13 || '',
+            pl.mpn || '',
+            pl.manufacturerCode || '',
+            pl.supplierMpn || '',
+            sup?.name || '',
+          ].join(' ');
+          return matchesSearchTokens(hay, dq);
         });
         const filteredSupProdDrafts = supplierDraftProducts.filter((p) => {
           const linkedSupIds = [
@@ -3007,12 +3105,26 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           ];
           const matchSup =
             draftSupplierFilter === 'all' || linkedSupIds.some((sid) => String(sid) === draftSupplierFilter);
-          const matchQ =
-            !dq ||
-            p.name.toLowerCase().includes(dq) ||
-            p.sku.toLowerCase().includes(dq) ||
-            p.ean13.toLowerCase().includes(dq);
-          return matchSup && matchQ;
+          if (!matchSup) return false;
+          if (!dq) return true;
+          const supNames = linkedSupIds.map((sid) => supplierMap.get(sid)?.name || '').join(' ');
+          const linkSkus = (p.supplierLinks || []).map((l) => l.supplierSku || '').join(' ');
+          const varHay = (p.variants || [])
+            .map((v) => `${v.sku || ''} ${v.ean13 || ''} ${v.manufacturerCode || ''} ${v.supplierSku || ''} ${v.supplierEan13 || ''} ${v.supplierMpn || ''}`)
+            .join(' ');
+          const hay = [
+            p.name,
+            p.sku,
+            p.ean13,
+            p.manufacturerCode || '',
+            p.supplierSku || '',
+            p.supplierEan13 || '',
+            p.supplierMpn || '',
+            supNames,
+            linkSkus,
+            varHay,
+          ].join(' ');
+          return matchesSearchTokens(hay, dq);
         });
 
         // Fournisseurs ayant au moins un brouillon (triés en tête)
@@ -3035,7 +3147,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   type="text"
                   value={draftSearch}
                   onChange={(e) => setDraftSearch(e.target.value)}
-                  placeholder="Rechercher un brouillon par nom ou SKU..."
+                  placeholder="Rechercher un brouillon par nom, SKU, EAN, MPN (boutique ou fournisseur)..."
                   className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-md"
                 />
               </div>
@@ -3114,7 +3226,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           <ProductThumb url={firstImg} alt={dr.title || 'Brouillon'} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-semibold text-sm text-slate-900">{dr.title || 'Brouillon sans titre'}</span>
+                              <span className="font-semibold text-sm text-slate-900">
+                                <HighlightText text={dr.title || 'Brouillon sans titre'} query={draftSearch} />
+                              </span>
                               <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 rounded">
                                 BROUILLON STUDIO
                               </span>
@@ -3129,9 +3243,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                 </span>
                               )}
                             </div>
+                            <ProductIdentifiersStack
+                              sku={pl.sku ? String(pl.sku) : ''}
+                              supplierSku={String(pl.realSupplierSku || dr.supplierSku || '')}
+                              ean13={pl.ean13 ? String(pl.ean13) : ''}
+                              supplierEan13={pl.supplierEan13 ? String(pl.supplierEan13) : ''}
+                              mpn={String(pl.mpn || pl.manufacturerCode || '')}
+                              supplierMpn={pl.supplierMpn ? String(pl.supplierMpn) : ''}
+                              query={draftSearch}
+                            />
                             <p className="text-xs text-slate-500 mt-0.5">
-                              Fournisseur : <strong>{sup?.name || `#${dr.supplierId}`}</strong>
-                              {dr.supplierSku ? ` · SKU : ${dr.supplierSku}` : ''}
+                              Fournisseur : <strong><HighlightText text={sup?.name || `#${dr.supplierId}`} query={draftSearch} /></strong>
                               {pl.salePriceTtc ? ` · Vente est. : ${formatEur(Number(pl.salePriceTtc))}` : ''}
                               {dr.updatedAt ? ` · Modifié le ${new Date(dr.updatedAt).toLocaleDateString('fr-FR')}` : ''}
                             </p>
@@ -3203,14 +3325,25 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           <ProductThumb url={cover} alt={p.name} />
                           <div>
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-semibold text-sm text-slate-900">{p.name}</span>
-                              <span className="font-mono text-xs text-slate-500">{p.sku}</span>
+                              <span className="font-semibold text-sm text-slate-900">
+                                <HighlightText text={p.name} query={draftSearch} />
+                              </span>
                               {sup && (
                                 <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 rounded">
-                                  {sup.name}
+                                  <HighlightText text={sup.name} query={draftSearch} />
                                 </span>
                               )}
                             </div>
+                            <ProductIdentifiersStack
+                              sku={p.sku}
+                              supplierSku={p.supplierSku || p.supplierLinks?.[0]?.supplierSku || ''}
+                              ean13={p.ean13}
+                              supplierEan13={p.supplierEan13}
+                              mpn={p.manufacturerCode}
+                              supplierMpn={p.supplierMpn}
+                              query={draftSearch}
+                              variantsCount={p.variants?.length}
+                            />
                             <p className="text-xs text-slate-500 mt-0.5">
                               Prix TTC : <strong>{formatEur(p.salePriceTtc)}</strong> · Marge : {p.marginPercent.toFixed(1)} %
                             </p>
@@ -3279,14 +3412,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
       {/* TAB PRODUITS BROUILLONS CRÉÉS MANUELLEMENT (affiché dans Outils Admin) */}
       {activeTab === 'manual_drafts' && (() => {
-        const dq = draftSearch.trim().toLowerCase();
-        const filteredManual = manualDraftProducts.filter(
-          (p) =>
-            !dq ||
-            p.name.toLowerCase().includes(dq) ||
-            p.sku.toLowerCase().includes(dq) ||
-            p.ean13.toLowerCase().includes(dq)
-        );
+        const dq = draftSearch.trim();
+        const filteredManual = manualDraftProducts.filter((p) => {
+          if (!dq) return true;
+          const varHay = (p.variants || [])
+            .map((v) => `${v.sku || ''} ${v.ean13 || ''} ${v.manufacturerCode || ''} ${v.supplierSku || ''} ${v.supplierEan13 || ''} ${v.supplierMpn || ''}`)
+            .join(' ');
+          return matchesSearchTokens(
+            `${p.name} ${p.sku} ${p.ean13} ${p.manufacturerCode || ''} ${p.supplierSku || ''} ${p.supplierEan13 || ''} ${p.supplierMpn || ''} ${varHay}`,
+            dq
+          );
+        });
         return (
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
@@ -3304,7 +3440,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   type="text"
                   value={draftSearch}
                   onChange={(e) => setDraftSearch(e.target.value)}
-                  placeholder="Rechercher par nom, SKU..."
+                  placeholder="Rechercher par nom, SKU, EAN, MPN..."
                   className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
                 />
               </div>
@@ -3323,8 +3459,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         <ProductThumb url={cover} alt={p.name} />
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-semibold text-sm text-slate-900">{p.name}</span>
-                            <span className="font-mono text-xs text-slate-500">{p.sku}</span>
+                            <span className="font-semibold text-sm text-slate-900">
+                              <HighlightText text={p.name} query={draftSearch} />
+                            </span>
                             {p.isPack && (
                               <span className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded">
                                 PACK
@@ -3334,6 +3471,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                               MANUEL
                             </span>
                           </div>
+                          <ProductIdentifiersStack
+                            sku={p.sku}
+                            supplierSku={p.supplierSku}
+                            ean13={p.ean13}
+                            supplierEan13={p.supplierEan13}
+                            mpn={p.manufacturerCode}
+                            supplierMpn={p.supplierMpn}
+                            query={draftSearch}
+                            variantsCount={p.variants?.length}
+                          />
                           <p className="text-xs text-slate-500 mt-0.5">
                             Prix TTC : <strong>{formatEur(p.salePriceTtc)}</strong> · Marge : {p.marginPercent.toFixed(1)} % · Stock interne : {p.internalStock}
                           </p>
@@ -4637,6 +4784,15 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     }
   };
 
+  const supIdPolicy = useMemo(
+    () => getSupplierIdentifiersPolicyFromAdminUi(data.company?.adminUiConfig as Record<string, any> | undefined),
+    [data.company?.adminUiConfig]
+  );
+  const isExistingProduct = Boolean(persistedProductId);
+  const canEditSupSku = !isExistingProduct || canEditSupplierIdentifier(supIdPolicy, 'supplierSku', data.currentEmployee);
+  const canEditSupEan = !isExistingProduct || canEditSupplierIdentifier(supIdPolicy, 'supplierEan13', data.currentEmployee);
+  const canEditSupMpn = !isExistingProduct || canEditSupplierIdentifier(supIdPolicy, 'supplierMpn', data.currentEmployee);
+
   const editorSkuDuplicate = useMemo(
     () =>
       findBatchSkuDuplicates(
@@ -5439,20 +5595,37 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   </p>
                 )}
                 <div className="mt-1.5 pl-2 border-l-2 border-slate-300">
-                  <label className="block text-[9px] font-medium text-slate-500 mb-0.5">
-                    SKU Fournisseur (réel — usage interne employé uniquement)
+                  <label className="flex items-center gap-1 text-[9px] font-medium text-slate-500 mb-0.5">
+                    {!canEditSupSku && <Lock className="w-2.5 h-2.5 text-slate-500" />}
+                    <span>
+                      SKU Fournisseur (réel — {canEditSupSku ? 'usage interne employé uniquement' : 'lecture seule'})
+                    </span>
                   </label>
-                  <input
-                    type="text"
-                    value={form.supplierSku}
-                    onChange={(e) => setForm({ ...form, supplierSku: e.target.value })}
-                    placeholder="Référence SKU d’origine chez le fournisseur"
-                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
-                      editorSupSkuDuplicate
-                        ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
-                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                    }`}
-                  />
+                  {canEditSupSku ? (
+                    <input
+                      type="text"
+                      value={form.supplierSku}
+                      onChange={(e) => setForm({ ...form, supplierSku: e.target.value })}
+                      placeholder="Référence SKU d’origine chez le fournisseur"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
+                        editorSupSkuDuplicate
+                          ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      title="Champ verrouillé en lecture seule selon Paramétrage > Produits & Stocks > Références SKU"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono flex items-center justify-between gap-1.5 select-text cursor-not-allowed ${
+                        editorSupSkuDuplicate
+                          ? 'border-red-400 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                      }`}
+                    >
+                      <span className="truncate">{form.supplierSku || '—'}</span>
+                      <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                    </div>
+                  )}
                   {editorSupSkuDuplicate && (
                     <p className="mt-0.5 text-[10px] font-semibold text-red-700">
                       Doublon SKU fournisseur : déjà présent sur « {editorSupSkuDuplicate.matchedProductName} » ({editorSupSkuDuplicate.matchedProductSku}).
@@ -5493,20 +5666,37 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   </p>
                 )}
                 <div className="mt-1.5 pl-2 border-l-2 border-slate-300">
-                  <label className="block text-[9px] font-medium text-slate-500 mb-0.5">
-                    EAN Fournisseur (réel — jamais affiché sur la vitrine)
+                  <label className="flex items-center gap-1 text-[9px] font-medium text-slate-500 mb-0.5">
+                    {!canEditSupEan && <Lock className="w-2.5 h-2.5 text-slate-500" />}
+                    <span>
+                      EAN Fournisseur (réel — {canEditSupEan ? 'jamais affiché sur la vitrine' : 'lecture seule'})
+                    </span>
                   </label>
-                  <input
-                    type="text"
-                    value={form.supplierEan13}
-                    onChange={(e) => setForm({ ...form, supplierEan13: e.target.value })}
-                    placeholder="EAN d’origine du fournisseur"
-                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
-                      editorSupEanDuplicate
-                        ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
-                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                    }`}
-                  />
+                  {canEditSupEan ? (
+                    <input
+                      type="text"
+                      value={form.supplierEan13}
+                      onChange={(e) => setForm({ ...form, supplierEan13: e.target.value })}
+                      placeholder="EAN d’origine du fournisseur"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
+                        editorSupEanDuplicate
+                          ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      title="Champ verrouillé en lecture seule selon Paramétrage > Produits & Stocks > Codes EAN-13"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono flex items-center justify-between gap-1.5 select-text cursor-not-allowed ${
+                        editorSupEanDuplicate
+                          ? 'border-red-400 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                      }`}
+                    >
+                      <span className="truncate">{form.supplierEan13 || '—'}</span>
+                      <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                    </div>
+                  )}
                   {editorSupEanDuplicate && (
                     <p className="mt-0.5 text-[10px] font-semibold text-red-700">
                       Doublon EAN fournisseur : déjà présent sur « {editorSupEanDuplicate.matchedProductName} » ({editorSupEanDuplicate.matchedProductSku}).
@@ -5556,20 +5746,37 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                       </p>
                     )}
                     <div className="mt-1.5 pl-2 border-l-2 border-slate-300">
-                      <label className="block text-[9px] font-medium text-slate-500 mb-0.5">
-                        MPN Fournisseur (réel — usage interne uniquement)
+                      <label className="flex items-center gap-1 text-[9px] font-medium text-slate-500 mb-0.5">
+                        {!canEditSupMpn && <Lock className="w-2.5 h-2.5 text-slate-500" />}
+                        <span>
+                          MPN Fournisseur (réel — {canEditSupMpn ? 'usage interne uniquement' : 'lecture seule'})
+                        </span>
                       </label>
-                      <input
-                        type="text"
-                        value={form.supplierMpn}
-                        onChange={(e) => setForm({ ...form, supplierMpn: e.target.value })}
-                        placeholder="MPN d’origine du fournisseur"
-                        className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
-                          editorSupMpnDuplicate
-                            ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
-                            : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                        }`}
-                      />
+                      {canEditSupMpn ? (
+                        <input
+                          type="text"
+                          value={form.supplierMpn}
+                          onChange={(e) => setForm({ ...form, supplierMpn: e.target.value })}
+                          placeholder="MPN d’origine du fournisseur"
+                          className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
+                            editorSupMpnDuplicate
+                              ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                              : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                          }`}
+                        />
+                      ) : (
+                        <div
+                          title="Champ verrouillé en lecture seule selon Paramétrage > Produits & Stocks > MPN"
+                          className={`w-full px-2 py-1 text-[10px] border rounded font-mono flex items-center justify-between gap-1.5 select-text cursor-not-allowed ${
+                            editorSupMpnDuplicate
+                              ? 'border-red-400 bg-red-100 text-red-900'
+                              : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                          }`}
+                        >
+                          <span className="truncate">{form.supplierMpn || '—'}</span>
+                          <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                        </div>
+                      )}
                       {editorSupMpnDuplicate && (
                         <p className="mt-0.5 text-[10px] font-semibold text-red-700">
                           Doublon MPN fournisseur : déjà présent sur « {editorSupMpnDuplicate.matchedProductName} » ({editorSupMpnDuplicate.matchedProductSku}).
@@ -7380,42 +7587,84 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                             }`}
                           />
                           <div className="pt-1 border-t border-slate-200 space-y-0.5">
-                            <input
-                              type="text"
-                              value={v.supplierSku || ''}
-                              placeholder="SKU Fourn."
-                              title="SKU réel fournisseur (interne uniquement)"
-                              onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x)))}
-                              className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
-                                vDup.supSkuDup
-                                  ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
-                                  : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                              }`}
-                            />
-                            <input
-                              type="text"
-                              value={v.supplierEan13 || ''}
-                              placeholder="EAN Fourn."
-                              title="EAN réel fournisseur (interne uniquement)"
-                              onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierEan13: e.target.value } : x)))}
-                              className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
-                                vDup.supEanDup
-                                  ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
-                                  : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                              }`}
-                            />
-                            <input
-                              type="text"
-                              value={v.supplierMpn || ''}
-                              placeholder="MPN Fourn."
-                              title="MPN réel fournisseur (interne uniquement)"
-                              onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierMpn: e.target.value } : x)))}
-                              className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
-                                vDup.supMpnDup
-                                  ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
-                                  : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                              }`}
-                            />
+                            {canEditSupSku ? (
+                              <input
+                                type="text"
+                                value={v.supplierSku || ''}
+                                placeholder="SKU Fourn."
+                                title="SKU réel fournisseur (interne uniquement)"
+                                onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x)))}
+                                className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
+                                  vDup.supSkuDup
+                                    ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                                    : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                                }`}
+                              />
+                            ) : (
+                              <div
+                                title="SKU fournisseur verrouillé en lecture seule"
+                                className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] flex items-center justify-between gap-1 select-text cursor-not-allowed ${
+                                  vDup.supSkuDup
+                                    ? 'border-red-400 bg-red-100 text-red-900'
+                                    : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                                }`}
+                              >
+                                <span className="truncate">{v.supplierSku || '—'}</span>
+                                <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                              </div>
+                            )}
+                            {canEditSupEan ? (
+                              <input
+                                type="text"
+                                value={v.supplierEan13 || ''}
+                                placeholder="EAN Fourn."
+                                title="EAN réel fournisseur (interne uniquement)"
+                                onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierEan13: e.target.value } : x)))}
+                                className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
+                                  vDup.supEanDup
+                                    ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                                    : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                                }`}
+                              />
+                            ) : (
+                              <div
+                                title="EAN fournisseur verrouillé en lecture seule"
+                                className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] flex items-center justify-between gap-1 select-text cursor-not-allowed ${
+                                  vDup.supEanDup
+                                    ? 'border-red-400 bg-red-100 text-red-900'
+                                    : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                                }`}
+                              >
+                                <span className="truncate">{v.supplierEan13 || '—'}</span>
+                                <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                              </div>
+                            )}
+                            {canEditSupMpn ? (
+                              <input
+                                type="text"
+                                value={v.supplierMpn || ''}
+                                placeholder="MPN Fourn."
+                                title="MPN réel fournisseur (interne uniquement)"
+                                onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierMpn: e.target.value } : x)))}
+                                className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
+                                  vDup.supMpnDup
+                                    ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                                    : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                                }`}
+                              />
+                            ) : (
+                              <div
+                                title="MPN fournisseur verrouillé en lecture seule"
+                                className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] flex items-center justify-between gap-1 select-text cursor-not-allowed ${
+                                  vDup.supMpnDup
+                                    ? 'border-red-400 bg-red-100 text-red-900'
+                                    : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                                }`}
+                              >
+                                <span className="truncate">{v.supplierMpn || '—'}</span>
+                                <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                              </div>
+                            )}
                           </div>
                           {(vDup.skuDup || vDup.eanDup || vDup.mpnDup || vDup.supSkuDup || vDup.supEanDup || vDup.supMpnDup) && (
                             <p className="text-[10px] font-semibold text-red-700">Doublon détecté sur cette déclinaison</p>
@@ -8150,8 +8399,21 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[10px] text-slate-500 mb-1">SKU Fournisseur</label>
-                      <input type="text" value={link.supplierSku} onChange={(e) => setSupplierLinks((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x)))} className="w-full px-2 py-1 text-[10px] border border-slate-300 bg-slate-200/80 text-slate-700 rounded font-mono" />
+                      <label className="flex items-center gap-1 text-[10px] text-slate-500 mb-1">
+                        {!canEditSupSku && Boolean((link as any).id) && <Lock className="w-2.5 h-2.5 text-slate-500" />}
+                        <span>SKU Fournisseur</span>
+                      </label>
+                      {canEditSupSku || !((link as any).id) ? (
+                        <input type="text" value={link.supplierSku} onChange={(e) => setSupplierLinks((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x)))} className="w-full px-2 py-1 text-[10px] border border-slate-300 bg-slate-200/80 text-slate-700 rounded font-mono" />
+                      ) : (
+                        <div
+                          title="SKU fournisseur verrouillé en lecture seule"
+                          className="w-full px-2 py-1 text-[10px] border border-slate-300 bg-slate-200/90 text-slate-700 rounded font-mono flex items-center justify-between gap-1 select-text cursor-not-allowed"
+                        >
+                          <span className="truncate">{link.supplierSku || '—'}</span>
+                          <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                        </div>
+                      )}
                     </div>
                     <div>
                       <label className="block text-slate-500 mb-1">Achat HT (€)</label>

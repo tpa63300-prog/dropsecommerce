@@ -23,7 +23,12 @@ import {
   Upload,
   Sparkles,
   BookOpen,
+  Lock,
 } from 'lucide-react';
+import {
+  canEditSupplierIdentifier,
+  getSupplierIdentifiersPolicyFromAdminUi,
+} from '../lib/supplierIdentifiersPolicy.ts';
 import { apiFetch } from '../lib/api';
 import type { BootstrapData, SupplierRestockDocumentMeta } from '../types/erp';
 import { downloadSupplierRestockPdf, type RestockPdfOrder } from '../lib/supplierRestockPdf';
@@ -203,6 +208,12 @@ export const SupplierPurchasesView: React.FC<Props> = ({
   canWrite,
   canDelete,
 }) => {
+  const supIdPolicy = useMemo(
+    () => getSupplierIdentifiersPolicyFromAdminUi(data.company?.adminUiConfig as Record<string, any> | undefined),
+    [data.company?.adminUiConfig]
+  );
+  const canEditSupSku = canEditSupplierIdentifier(supIdPolicy, 'supplierSku', data.currentEmployee);
+
   const [subTab, setSubTab] = useState<'list' | 'create' | 'reception'>('list');
   const [loading, setLoading] = useState(false);
   const [orders, setOrders] = useState<RestockOrder[]>([]);
@@ -1524,16 +1535,26 @@ export const SupplierPurchasesView: React.FC<Props> = ({
                             />
                           </td>
                           <td className="py-2 px-2">
-                            <input
-                              type="text"
-                              value={it.supplierSku}
-                              onChange={(e) =>
-                                setFormItems((prev) =>
-                                  prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x))
-                                )
-                              }
-                              className="w-full px-1.5 py-1 border border-slate-300 rounded font-mono text-[11px]"
-                            />
+                            {it.productId != null && !canEditSupSku ? (
+                              <div
+                                title="SKU fournisseur verrouillé en lecture seule selon Paramétrage > Produits & Stocks > Références SKU"
+                                className="w-full px-1.5 py-1 border border-slate-300 bg-slate-200/90 text-slate-700 rounded font-mono text-[11px] flex items-center justify-between gap-1 cursor-not-allowed"
+                              >
+                                <span className="truncate">{it.supplierSku || '—'}</span>
+                                <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                              </div>
+                            ) : (
+                              <input
+                                type="text"
+                                value={it.supplierSku}
+                                onChange={(e) =>
+                                  setFormItems((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x))
+                                  )
+                                }
+                                className="w-full px-1.5 py-1 border border-slate-300 rounded font-mono text-[11px]"
+                              />
+                            )}
                           </td>
                           <td className="py-2 px-2 space-y-1">
                             <input

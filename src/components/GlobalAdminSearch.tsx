@@ -20,12 +20,15 @@ import {
 import type { BootstrapData } from '../types/erp.ts';
 import type { SettingsTab } from './SettingsView.tsx';
 import { getActiveDropshipSuppliers } from '../lib/activeSuppliers.ts';
+import { HighlightText, getMatchedSnippet } from './HighlightText.tsx';
+import { ProductIdentifiersStack } from './ProductIdentifiersStack.tsx';
 
 interface SearchResultItem {
   id: string;
   group: string;
   title: string;
   subtitle: string;
+  extraContent?: React.ReactNode;
   badge?: string;
   icon: React.ReactNode;
   onSelect: () => void;
@@ -48,12 +51,23 @@ function HighlightMatch({ text, query }: { text: string; query: string }) {
   const raw = text || '';
   const q = query.trim();
   if (!q) return <>{raw}</>;
-  const tokens = q
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
+  const lowerRaw = raw.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  if (lowerRaw.includes(lowerQ)) {
+    return <HighlightText text={raw} query={q} />;
+  }
+  const tokens = Array.from(
+    new Set(
+      q
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 1)
+    )
+  ).sort((a, b) => b.length - a.length);
   if (tokens.length === 0) return <>{raw}</>;
-  const re = new RegExp(`(${tokens.map(escapeRegExp).join('|')})`, 'gi');
+  const matchingTokens = tokens.filter((t) => lowerRaw.includes(t.toLowerCase()));
+  if (matchingTokens.length === 0) return <>{raw}</>;
+  const re = new RegExp(`(${matchingTokens.map(escapeRegExp).join('|')})`, 'gi');
   const parts = raw.split(re);
   return (
     <>
@@ -96,6 +110,7 @@ const SETTINGS_DIRECTORY: Array<{ tab: SettingsTab; title: string; keywords: str
   { tab: 'logs_management', title: 'Gestion des Logs (Purge globale & périodes)', keywords: 'log logs gestion suppression vider periode audit cron module' },
   { tab: 'ai', title: 'Paramétrage IA (Gemini)', keywords: 'ia gemini prompt modele' },
   { tab: 'marketplace_stock', title: 'Stock Marketplaces', keywords: 'stock marketplace amazon cdiscount' },
+  { tab: 'sku_settings', title: 'Références SKU & SKU Fournisseur', keywords: 'sku reference fournisseur protection verrouillage modification employe' },
   { tab: 'ean13', title: 'Codes EAN-13 & GS1', keywords: 'ean13 code barre gs1' },
 ];
 
@@ -146,37 +161,94 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
 
     const items: SearchResultItem[] = [];
 
-    // 1. Produits publiés & brouillons
+    const catById = new Map((data.categories || []).map((c) => [c.id, c.name]));
+    const brandById = new Map((data.brands || []).map((b) => [b.id, b.name]));
+    const supById = new Map((data.suppliers || []).map((s) => [s.id, s.name]));
+
+    // 1. Produits publiés & fiches brouillons
+    let prodHits = 0;
     for (const p of data.products || []) {
-      const linkSkus = (p.supplierLinks || []).map((l) => l.supplierSku || '').join(' ');
+      const catName = p.categoryId ? catById.get(p.categoryId) || '' : '';
+      const subCatName = p.subCategoryId ? catById.get(p.subCategoryId) || '' : '';
+      const brandName = p.brandId ? brandById.get(p.brandId) || '' : '';
+      const supName = p.defaultSupplierId ? supById.get(p.defaultSupplierId) || '' : '';
+      const linkSkus = (p.supplierLinks || [])
+        .map((l) => `${supById.get(l.supplierId) || ''} ${l.supplierSku || ''}`)
+        .join(' ');
       const varHay = (p.variants || [])
         .map(
           (v) =>
-            `${v.sku || ''} ${v.ean13 || ''} ${v.manufacturerCode || ''} ${v.supplierSku || ''} ${v.supplierEan13 || ''} ${v.supplierMpn || ''}`
+            `${v.label || ''} ${v.sku || ''} ${v.ean13 || ''} ${v.manufacturerCode || ''} ${v.supplierSku || ''} ${v.supplierEan13 || ''} ${v.supplierMpn || ''}`
         )
         .join(' ');
-      const hay = `${p.name} ${p.sku} ${p.ean13} ${p.manufacturerCode || ''} ${p.supplierSku || ''} ${p.supplierEan13 || ''} ${p.supplierMpn || ''} ${linkSkus} ${varHay} ${p.shortDescription || ''}`;
+      const descPlain = `${p.shortDescription || ''} ${p.description || ''}`.replace(/<[^>]+>/g, ' ');
+      const hay = `${p.name} ${p.sku} ${p.ean13} ${p.manufacturerCode || ''} ${p.supplierSku || ''} ${p.supplierEan13 || ''} ${p.supplierMpn || ''} ${catName} ${subCatName} ${brandName} ${supName} ${p.depotLocation || ''} ${linkSkus} ${varHay} ${descPlain}`;
       if (matches(hay)) {
-        const supMatchParts: string[] = [];
-        const addSup = (lbl: string, val?: string | null) => {
-          const vv = (val || '').trim();
-          if (vv && tokens.some((t) => vv.toLowerCase().includes(t))) supMatchParts.push(`${lbl}: ${vv}`);
+        const extraVarMatches: Array<{ label: string; value: string; isSupplier?: boolean }> = [];
+        const hitsVal = (val?: string | null) => {
+          const v = (val || '').trim().toLowerCase();
+          return Boolean(v && tokens.some((t) => v.includes(t)));
         };
-        addSup('SKU Fourn.', p.supplierSku);
-        addSup('EAN Fourn.', p.supplierEan13);
-        addSup('MPN Fourn.', p.supplierMpn);
-        for (const l of p.supplierLinks || []) addSup('SKU Fourn.', l.supplierSku);
-        for (const v of p.variants || []) {
-          addSup('SKU Fourn.', v.supplierSku);
-          addSup('EAN Fourn.', v.supplierEan13);
-          addSup('MPN Fourn.', v.supplierMpn);
+        for (const l of (p.supplierLinks || []).slice(1)) {
+          if (hitsVal(l.supplierSku)) extraVarMatches.push({ label: 'SKU Fourn.', value: l.supplierSku, isSupplier: true });
         }
-        const uniqueSup = Array.from(new Set(supMatchParts)).slice(0, 2);
+        for (const v of p.variants || []) {
+          if (hitsVal(v.sku)) extraVarMatches.push({ label: `Décl. SKU (${v.label})`, value: v.sku });
+          if (hitsVal(v.ean13)) extraVarMatches.push({ label: `Décl. EAN (${v.label})`, value: v.ean13 });
+          if (hitsVal(v.manufacturerCode)) extraVarMatches.push({ label: `Décl. MPN (${v.label})`, value: v.manufacturerCode || '' });
+          if (hitsVal(v.supplierSku)) extraVarMatches.push({ label: `Décl. SKU Fourn. (${v.label})`, value: v.supplierSku!, isSupplier: true });
+          if (hitsVal(v.supplierEan13)) extraVarMatches.push({ label: `Décl. EAN Fourn. (${v.label})`, value: v.supplierEan13!, isSupplier: true });
+          if (hitsVal(v.supplierMpn)) extraVarMatches.push({ label: `Décl. MPN Fourn. (${v.label})`, value: v.supplierMpn!, isSupplier: true });
+        }
+        const descSnippet = getMatchedSnippet(p.shortDescription || p.description, query);
+        const subMetaParts = [
+          supName || 'Stock interne',
+          catName ? (subCatName ? `${catName} › ${subCatName}` : catName) : '',
+          brandName,
+          p.depotLocation ? `Rayon : ${p.depotLocation}` : '',
+          `${p.salePriceTtc.toFixed(2)} € TTC`,
+        ].filter(Boolean);
+
         items.push({
           id: `prod-${p.id}`,
           group: p.isDraft ? 'Brouillons Produits' : 'Catalogue Produits',
           title: p.name,
-          subtitle: `SKU: ${p.sku}${p.ean13 ? ` · EAN: ${p.ean13}` : ''}${uniqueSup.length ? ` · ${uniqueSup.join(' · ')}` : ''} · ${p.salePriceTtc.toFixed(2)} € TTC`,
+          subtitle: subMetaParts.join(' · '),
+          extraContent: (
+            <div className="my-0.5">
+              <ProductIdentifiersStack
+                sku={p.sku}
+                supplierSku={p.supplierSku || p.supplierLinks?.[0]?.supplierSku || ''}
+                ean13={p.ean13}
+                supplierEan13={p.supplierEan13}
+                mpn={p.manufacturerCode}
+                supplierMpn={p.supplierMpn}
+                query={query}
+              />
+              {extraVarMatches.length > 0 && (
+                <div className="flex flex-wrap gap-1 mt-0.5">
+                  {extraVarMatches.slice(0, 3).map((m, mi) => (
+                    <span
+                      key={mi}
+                      className={`inline-flex items-center gap-1 px-1 py-0.5 rounded border font-mono ${
+                        m.isSupplier
+                          ? 'bg-slate-200/90 border-slate-300 text-slate-700 text-[9px]'
+                          : 'bg-yellow-50 border-yellow-300 text-slate-900 text-[9.5px]'
+                      }`}
+                    >
+                      <span className="font-sans font-semibold text-slate-600">{m.label}:</span>
+                      <HighlightMatch text={m.value} query={query} />
+                    </span>
+                  ))}
+                </div>
+              )}
+              {descSnippet && (
+                <div className="text-[10px] text-slate-600 truncate mt-0.5">
+                  <HighlightMatch text={descSnippet} query={query} />
+                </div>
+              )}
+            </div>
+          ),
           badge: p.isDraft ? 'Brouillon' : p.isActive ? 'Actif' : 'Inactif',
           icon: p.isDraft ? <FileEdit className="w-3.5 h-3.5 text-amber-600" /> : <Package className="w-3.5 h-3.5 text-blue-600" />,
           onSelect: () => {
@@ -184,8 +256,81 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
             setOpen(false);
           },
         });
+        prodHits++;
       }
-      if (items.length >= 12) break;
+      if (prodHits >= 12) break;
+    }
+
+    // 1b. Brouillons Pré-import API / Clipper & Scraping externe
+    let draftHits = 0;
+    for (const d of data.importDrafts || []) {
+      if (d.status !== 'draft') continue;
+      const supName = supById.get(d.supplierId) || `#${d.supplierId}`;
+      const pl = (d.payload || {}) as Record<string, any>;
+      const storeSku = String(pl.sku || '');
+      const supSku = String(pl.realSupplierSku || d.supplierSku || '');
+      const ean = String(pl.ean13 || '');
+      const supEan = String(pl.supplierEan13 || '');
+      const mpn = String(pl.mpn || pl.manufacturerCode || '');
+      const supMpn = String(pl.supplierMpn || '');
+      const hay = `${d.title || ''} ${storeSku} ${supSku} ${ean} ${supEan} ${mpn} ${supMpn} ${supName}`;
+      if (matches(hay)) {
+        items.push({
+          id: `impdraft-${d.id}`,
+          group: 'Brouillons Produits',
+          title: d.title || supSku || storeSku || `Pré-import #${d.id}`,
+          subtitle: `Pré-import API · ${supName}`,
+          extraContent: (
+            <ProductIdentifiersStack
+              sku={storeSku}
+              supplierSku={supSku}
+              ean13={ean}
+              supplierEan13={supEan}
+              mpn={mpn}
+              supplierMpn={supMpn}
+              query={query}
+            />
+          ),
+          badge: 'Brouillon API',
+          icon: <FileEdit className="w-3.5 h-3.5 text-amber-600" />,
+          onSelect: () => {
+            onNavigate('catalog:all_drafts');
+            setOpen(false);
+          },
+        });
+        draftHits++;
+        if (draftHits >= 5) break;
+      }
+    }
+    for (const ext of data.externalScrapeDrafts || []) {
+      if (ext.status !== 'draft') continue;
+      const extAny = ext as any;
+      const hay = `${ext.name} ${ext.sku} ${ext.ean13 || ''} ${extAny.supplierSku || ''} ${extAny.supplierEan13 || ''} ${extAny.manufacturerCode || extAny.mpn || ''} ${extAny.supplierMpn || ''} ${ext.siteDomain} ${ext.brandName || ''}`;
+      if (matches(hay)) {
+        items.push({
+          id: `extdraft-${ext.id}`,
+          group: 'Brouillons Produits',
+          title: ext.name,
+          subtitle: `Scraping externe · ${ext.siteName || ext.siteDomain}${ext.brandName ? ` · ${ext.brandName}` : ''}`,
+          extraContent: (
+            <ProductIdentifiersStack
+              sku={ext.sku}
+              supplierSku={String(extAny.supplierSku || '')}
+              ean13={ext.ean13 || ''}
+              supplierEan13={String(extAny.supplierEan13 || '')}
+              mpn={String(extAny.manufacturerCode || extAny.mpn || '')}
+              supplierMpn={String(extAny.supplierMpn || '')}
+              query={query}
+            />
+          ),
+          badge: 'Brouillon Scraping',
+          icon: <FileEdit className="w-3.5 h-3.5 text-cyan-600" />,
+          onSelect: () => {
+            onNavigate('catalog:all_drafts');
+            setOpen(false);
+          },
+        });
+      }
     }
 
     // 2. Commandes
@@ -475,9 +620,12 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
                           <div className="text-xs font-semibold text-slate-900 truncate">
                             <HighlightMatch text={item.title} query={query} />
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate">
-                            <HighlightMatch text={item.subtitle} query={query} />
-                          </div>
+                          {item.extraContent}
+                          {item.subtitle && (
+                            <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                              <HighlightMatch text={item.subtitle} query={query} />
+                            </div>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">

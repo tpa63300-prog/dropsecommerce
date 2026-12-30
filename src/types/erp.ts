@@ -1,4 +1,5 @@
 import type { ProductRequiredFieldsConfig } from '../lib/productRequiredFields.ts';
+import type { SupplierIdentifiersEditPolicy } from '../lib/supplierIdentifiersPolicy.ts';
 
 export interface ModulePermission {
   read: boolean;
@@ -448,6 +449,7 @@ export interface AdminUiConfig {
   currencyLastSyncedAt?: string;
   orderGridConfig?: { cols: number; rows: number; useGridLayout?: boolean };
   shopUrlsConfig?: ShopUrlsConfig;
+  supplierIdentifiersPolicy?: SupplierIdentifiersEditPolicy;
 }
 
 export interface PdfTemplate {

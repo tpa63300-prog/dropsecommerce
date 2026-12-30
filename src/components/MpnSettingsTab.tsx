@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
+import { SupplierFieldPermissionCard } from './SupplierFieldPermissionCard.tsx';
 import { apiFetch } from '../lib/api.ts';
 import { BootstrapData } from '../types/erp.ts';
 import {
@@ -470,6 +471,14 @@ export const MpnSettingsTab: React.FC<Props> = ({ data, onRefresh, onToast, canW
           <span>{bulkBusy ? 'Génération en cours...' : 'Lancer la génération MPN en masse'}</span>
         </button>
       </div>
+
+      <SupplierFieldPermissionCard
+        data={data}
+        field="supplierMpn"
+        sectionTitle="4. Droit de modification du MPN fournisseur (manuels & dropshipping API / scraper / auto)"
+        onRefresh={onRefresh}
+        onToast={onToast}
+      />
 
       <AdminStickyActionBar
         title="Règles Code Fabricant (MPN)"

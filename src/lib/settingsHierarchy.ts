@@ -65,6 +65,7 @@ export const SETTINGS_PILLARS: SettingsPillarDef[] = [
       'warranties_settings',
       'conditions_settings',
       'required_product_fields',
+      'sku_settings',
       'ean13',
       'mpn',
       'marketplace_stock',
@@ -253,8 +254,22 @@ export const SETTINGS_SUBTAB_META: Record<SettingsTab, SettingsSubTabMeta> = {
       'Définit les champs minimums obligatoires avant toute création ou import de produit (manuel, import en masse, fournisseur, CSV ou API).',
     relatedLinks: [
       { label: 'Catalogue Produits', workspaceTarget: 'catalog' },
+      { label: 'Références SKU', targetTab: 'sku_settings' },
       { label: 'Codes EAN-13', targetTab: 'ean13' },
       { label: 'Stocks & Marketplaces', targetTab: 'marketplace_stock' },
+    ],
+  },
+  sku_settings: {
+    id: 'sku_settings',
+    pillarId: 'catalog_products_group',
+    defaultLabel: 'Références SKU',
+    scope: 'admin',
+    impactSummary:
+      'Contrôle qui peut modifier les SKU fournisseurs (fournisseurs manuels & dropshipping API / scraper / auto) dans les listes, la fiche produit et les achats.',
+    relatedLinks: [
+      { label: 'Codes EAN-13', targetTab: 'ean13' },
+      { label: 'MPN', targetTab: 'mpn' },
+      { label: 'Catalogue Produits', workspaceTarget: 'catalog' },
     ],
   },
   ean13: {

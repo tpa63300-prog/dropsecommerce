@@ -58,7 +58,8 @@ import {
   type DetectedSupplierMediaItem,
 } from '../lib/supplierMediaDetector.ts';
 import { SupplierMediaDetectionModal } from './SupplierMediaDetectionModal.tsx';
-import { HighlightText } from './HighlightText.tsx';
+import { HighlightText, matchesSearchTokens, getMatchedSnippet } from './HighlightText.tsx';
+import { ProductIdentifiersStack } from './ProductIdentifiersStack.tsx';
 
 type DraftSourceFilter =
   | 'all'
@@ -273,7 +274,12 @@ export const CentralDraftsView: React.FC<Props> = ({
     meta: string;
     thumb?: string;
     sku?: string;
+    supplierSku?: string;
     ean13?: string;
+    supplierEan13?: string;
+    mpn?: string;
+    supplierMpn?: string;
+    brandName?: string;
     supplierId?: number | null;
     supplierName?: string;
     siteDomain?: string;
@@ -307,7 +313,16 @@ export const CentralDraftsView: React.FC<Props> = ({
       const imgs = Array.isArray(d.payload?.images) ? d.payload.images : [];
       const catId = d.payload?.categoryId ? Number(d.payload.categoryId) : null;
       const catObj = catId ? categoryMap.get(catId) : null;
+      const storeSku = String(d.payload?.sku || '');
+      const supSku = String(d.payload?.realSupplierSku || d.supplierSku || '');
       const ean = String(d.payload?.ean13 || '');
+      const supEan = String(d.payload?.supplierEan13 || '');
+      const storeMpn = String(d.payload?.mpn || d.payload?.manufacturerCode || '');
+      const supMpn = String(d.payload?.supplierMpn || '');
+      const brandIdVal = d.payload?.brandId ? Number(d.payload.brandId) : null;
+      const brandNameVal =
+        String(d.payload?.brandName || '') ||
+        (brandIdVal ? (data.brands || []).find((b) => b.id === brandIdVal)?.name || '' : '');
       const missingFlags: string[] = [];
       if (imgs.length === 0) missingFlags.push('Sans photo');
       if (!ean) missingFlags.push('Sans EAN');
@@ -318,12 +333,17 @@ export const CentralDraftsView: React.FC<Props> = ({
         kind: 'supplier_api',
         badgeLabel: isClipper ? 'Site fournisseur (Clipper)' : 'API Fournisseur (Pré-import)',
         badgeClass: 'bg-amber-100 text-amber-800 border-amber-200',
-        title: d.title || d.supplierSku || `Pré-import #${d.id}`,
-        subtitle: `Fournisseur : ${sup?.name || `#${d.supplierId}`} · SKU : ${d.supplierSku || '—'}`,
+        title: d.title || supSku || storeSku || `Pré-import #${d.id}`,
+        subtitle: `Fournisseur : ${sup?.name || `#${d.supplierId}`} · SKU : ${storeSku || supSku || '—'}`,
         meta: `Achat HT : ${formatEur(pHt)} · PV TTC : ${formatEur(pvTtc)}`,
         thumb: imgs[0]?.url || (typeof imgs[0] === 'string' ? imgs[0] : undefined),
-        sku: d.supplierSku || '',
+        sku: storeSku,
+        supplierSku: supSku,
         ean13: ean,
+        supplierEan13: supEan,
+        mpn: storeMpn,
+        supplierMpn: supMpn,
+        brandName: brandNameVal,
         supplierId: d.supplierId,
         supplierName: sup?.name || `#${d.supplierId}`,
         categoryId: catId,
@@ -344,6 +364,7 @@ export const CentralDraftsView: React.FC<Props> = ({
       const sup = supId ? data.suppliers.find((s) => s.id === supId) : null;
       const cover = p.images.find((i) => i.isCover)?.url || p.images[0]?.url;
       const catObj = p.categoryId ? categoryMap.get(p.categoryId) : null;
+      const brandObj = p.brandId ? (data.brands || []).find((b) => b.id === p.brandId) : null;
       const missingFlags: string[] = [];
       if (p.images.length === 0) missingFlags.push('Sans photo');
       if (!p.ean13) missingFlags.push('Sans EAN');
@@ -359,7 +380,12 @@ export const CentralDraftsView: React.FC<Props> = ({
         meta: `PV TTC : ${formatEur(p.salePriceTtc)} · Marge : ${p.marginPercent.toFixed(1)}% · ${p.variants?.length || 0} décl.`,
         thumb: cover,
         sku: p.sku,
+        supplierSku: p.supplierSku || p.supplierLinks?.[0]?.supplierSku || '',
         ean13: p.ean13,
+        supplierEan13: p.supplierEan13 || '',
+        mpn: p.manufacturerCode || '',
+        supplierMpn: p.supplierMpn || '',
+        brandName: brandObj?.name || '',
         supplierId: supId,
         supplierName: sup?.name || 'Fournisseur',
         categoryId: p.categoryId,
@@ -377,6 +403,7 @@ export const CentralDraftsView: React.FC<Props> = ({
 
     for (const ext of externalScrapeDrafts) {
       const catObj = ext.categoryId ? categoryMap.get(ext.categoryId) : null;
+      const extAny = ext as any;
       const missingFlags: string[] = [];
       if (!ext.images || ext.images.length === 0) missingFlags.push('Sans photo');
       if (!ext.ean13) missingFlags.push('Sans EAN');
@@ -392,7 +419,12 @@ export const CentralDraftsView: React.FC<Props> = ({
         meta: `Scrapé : ${formatEur(ext.priceTtcScraped)} TTC → PV : ${formatEur(ext.salePriceTtc)} TTC · ${ext.images?.length || 0} photo(s) · ${ext.variants?.length || 0} décl.`,
         thumb: ext.images?.[0],
         sku: ext.sku,
+        supplierSku: String(extAny.supplierSku || ''),
         ean13: ext.ean13 || '',
+        supplierEan13: String(extAny.supplierEan13 || ''),
+        mpn: String(extAny.manufacturerCode || extAny.mpn || ''),
+        supplierMpn: String(extAny.supplierMpn || ''),
+        brandName: ext.brandName || '',
         siteDomain: ext.siteDomain,
         supplierName: ext.siteName || ext.siteDomain,
         categoryId: ext.categoryId,
@@ -410,6 +442,7 @@ export const CentralDraftsView: React.FC<Props> = ({
     for (const p of manualDraftProducts) {
       const cover = p.images.find((i) => i.isCover)?.url || p.images[0]?.url;
       const catObj = p.categoryId ? categoryMap.get(p.categoryId) : null;
+      const brandObj = p.brandId ? (data.brands || []).find((b) => b.id === p.brandId) : null;
       const missingFlags: string[] = [];
       if (p.images.length === 0) missingFlags.push('Sans photo');
       if (!p.ean13) missingFlags.push('Sans EAN');
@@ -425,7 +458,12 @@ export const CentralDraftsView: React.FC<Props> = ({
         meta: `PV TTC : ${formatEur(p.salePriceTtc)} · Stock interne : ${p.internalStock}`,
         thumb: cover,
         sku: p.sku,
+        supplierSku: p.supplierSku || '',
         ean13: p.ean13,
+        supplierEan13: p.supplierEan13 || '',
+        mpn: p.manufacturerCode || '',
+        supplierMpn: p.supplierMpn || '',
+        brandName: brandObj?.name || '',
         supplierName: 'Manuel interne',
         categoryId: p.categoryId,
         categoryLabel: catObj?.name || '',
@@ -454,6 +492,11 @@ export const CentralDraftsView: React.FC<Props> = ({
         meta: `${v.scenes?.length || 0} scène(s) · Hook : ${(v.hookText || '—').slice(0, 60)}`,
         thumb: v.thumbnailUrl || linkedProd?.images?.[0]?.url || undefined,
         sku: v.productSku || linkedProd?.sku || '',
+        supplierSku: linkedProd?.supplierSku || linkedProd?.supplierLinks?.[0]?.supplierSku || '',
+        ean13: linkedProd?.ean13 || '',
+        supplierEan13: linkedProd?.supplierEan13 || '',
+        mpn: linkedProd?.manufacturerCode || '',
+        supplierMpn: linkedProd?.supplierMpn || '',
         supplierName: `${v.platform.toUpperCase()} (${v.aspectRatio})`,
         photosCount: v.scenes?.length || 0,
         variantsCount: 0,
@@ -483,6 +526,11 @@ export const CentralDraftsView: React.FC<Props> = ({
         meta: `Langues : ${langs.length ? langs.map((l) => l.toUpperCase()).join(', ') : 'FR'} · ${m.schematized ? 'Schématisé' : 'Standard'}`,
         thumb: m.sourceImages?.[0] || linkedProd?.images?.[0]?.url || undefined,
         sku: linkedProd?.sku || '',
+        supplierSku: linkedProd?.supplierSku || linkedProd?.supplierLinks?.[0]?.supplierSku || '',
+        ean13: linkedProd?.ean13 || '',
+        supplierEan13: linkedProd?.supplierEan13 || '',
+        mpn: linkedProd?.manufacturerCode || '',
+        supplierMpn: linkedProd?.supplierMpn || '',
         supplierName: langs.length ? langs.map((l) => l.toUpperCase()).join(', ') : 'FR',
         photosCount: m.sourceImages?.length || 0,
         variantsCount: 0,
@@ -495,7 +543,7 @@ export const CentralDraftsView: React.FC<Props> = ({
       });
     }
 
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     const nowMs = Date.now();
     return rows.filter((r) => {
       if (sourceFilter !== 'all' && r.kind !== sourceFilter) return false;
@@ -522,36 +570,49 @@ export const CentralDraftsView: React.FC<Props> = ({
       }
 
       if (!q) return true;
-      const impSupSku = String(r.rawImportDraft?.supplierSku || r.rawImportDraft?.payload?.realSupplierSku || '').toLowerCase();
-      const impSupEan = String(r.rawImportDraft?.payload?.supplierEan13 || '').toLowerCase();
-      const impSupMpn = String(r.rawImportDraft?.payload?.supplierMpn || '').toLowerCase();
-      const prodSupHit = r.rawProduct
-        ? (r.rawProduct.supplierSku || '').toLowerCase().includes(q) ||
-          (r.rawProduct.supplierEan13 || '').toLowerCase().includes(q) ||
-          (r.rawProduct.supplierMpn || '').toLowerCase().includes(q) ||
-          (r.rawProduct.supplierLinks || []).some((l) => (l.supplierSku || '').toLowerCase().includes(q)) ||
-          (r.rawProduct.variants || []).some(
-            (v) =>
-              (v.supplierSku || '').toLowerCase().includes(q) ||
-              (v.supplierEan13 || '').toLowerCase().includes(q) ||
-              (v.supplierMpn || '').toLowerCase().includes(q)
-          )
-        : false;
-      return (
-        r.title.toLowerCase().includes(q) ||
-        r.subtitle.toLowerCase().includes(q) ||
-        r.meta.toLowerCase().includes(q) ||
-        r.badgeLabel.toLowerCase().includes(q) ||
-        (r.sku || '').toLowerCase().includes(q) ||
-        (r.ean13 || '').toLowerCase().includes(q) ||
-        (r.supplierName || '').toLowerCase().includes(q) ||
-        (r.categoryLabel || '').toLowerCase().includes(q) ||
-        (r.linkedProductName || '').toLowerCase().includes(q) ||
-        impSupSku.includes(q) ||
-        impSupEan.includes(q) ||
-        impSupMpn.includes(q) ||
-        prodSupHit
-      );
+      const impVariants = Array.isArray(r.rawImportDraft?.payload?.variants)
+        ? (r.rawImportDraft!.payload!.variants as any[])
+            .map((v) => `${v?.sku || ''} ${v?.ean13 || ''} ${v?.mpn || ''} ${v?.supplierSku || ''} ${v?.supplierEan13 || ''} ${v?.supplierMpn || ''} ${v?.label || ''}`)
+            .join(' ')
+        : '';
+      const prodExtras = r.rawProduct
+        ? [
+            ...(r.rawProduct.supplierLinks || []).map((l) => l.supplierSku || ''),
+            ...(r.rawProduct.variants || []).map(
+              (v) => `${v.label || ''} ${v.sku || ''} ${v.ean13 || ''} ${v.manufacturerCode || ''} ${v.supplierSku || ''} ${v.supplierEan13 || ''} ${v.supplierMpn || ''}`
+            ),
+            (r.rawProduct.shortDescription || '').replace(/<[^>]+>/g, ' '),
+            (r.rawProduct.description || '').replace(/<[^>]+>/g, ' '),
+          ].join(' ')
+        : '';
+      const extExtras = r.rawExternalDraft
+        ? [
+            ...(r.rawExternalDraft.variants || []).map((v: any) => `${v?.sku || ''} ${v?.ean13 || ''} ${v?.mpn || ''} ${v?.supplierSku || ''} ${v?.label || ''}`),
+            (r.rawExternalDraft.description || '').replace(/<[^>]+>/g, ' '),
+          ].join(' ')
+        : '';
+      const hay = [
+        r.title,
+        r.subtitle,
+        r.meta,
+        r.badgeLabel,
+        r.sku || '',
+        r.supplierSku || '',
+        r.ean13 || '',
+        r.supplierEan13 || '',
+        r.mpn || '',
+        r.supplierMpn || '',
+        r.brandName || '',
+        r.supplierName || '',
+        r.siteDomain || '',
+        r.categoryLabel || '',
+        r.linkedProductName || '',
+        r.linkedProductSku || '',
+        impVariants,
+        prodExtras,
+        extExtras,
+      ].join(' ');
+      return matchesSearchTokens(hay, q);
     });
   }, [
     importDrafts,
@@ -562,6 +623,7 @@ export const CentralDraftsView: React.FC<Props> = ({
     manualPdfDrafts,
     data.suppliers,
     data.products,
+    data.brands,
     categoryMap,
     sourceFilter,
     supplierFilter,
@@ -1159,7 +1221,7 @@ export const CentralDraftsView: React.FC<Props> = ({
                                       onClick={() => {
                                         if (act === 'open_draft_modal') openDraftRow(row);
                                         else if (act === 'copy_value') {
-                                          const val = row.sku || row.title;
+                                          const val = row.sku || row.supplierSku || row.title;
                                           navigator.clipboard?.writeText(val);
                                           onToast(`Copié : ${val}`);
                                         }
@@ -1170,13 +1232,74 @@ export const CentralDraftsView: React.FC<Props> = ({
                                     >
                                       <HighlightText text={row.title} query={search} />
                                     </button>
-                                    {det && (
-                                      <div className="text-[11px] font-mono text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
-                                        {row.sku && <span className="font-semibold text-slate-700"><HighlightText text={row.sku} query={search} /></span>}
-                                        {row.ean13 && <span>· <HighlightText text={row.ean13} query={search} /></span>}
-                                        {!row.sku && !row.ean13 && <span className="font-sans truncate max-w-[240px]"><HighlightText text={row.subtitle} query={search} /></span>}
+                                    {(row.sku || row.supplierSku || row.ean13 || row.supplierEan13 || row.mpn || row.supplierMpn) ? (
+                                      <ProductIdentifiersStack
+                                        sku={row.sku}
+                                        supplierSku={row.supplierSku}
+                                        ean13={row.ean13}
+                                        supplierEan13={row.supplierEan13}
+                                        mpn={row.mpn}
+                                        supplierMpn={row.supplierMpn}
+                                        query={search}
+                                        variantsCount={det ? row.variantsCount : undefined}
+                                      />
+                                    ) : det ? (
+                                      <div className="text-[11px] font-sans text-slate-500 truncate max-w-[240px] mt-0.5">
+                                        <HighlightText text={row.subtitle} query={search} />
                                       </div>
-                                    )}
+                                    ) : null}
+                                    {search.trim() && (() => {
+                                      const qToks = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+                                      const hitsValue = (val?: string | null) => {
+                                        const low = (val || '').trim().toLowerCase();
+                                        return Boolean(low && qToks.some((t) => low.includes(t)));
+                                      };
+                                      const extraHits: Array<{ label: string; value: string; isSupplier?: boolean }> = [];
+                                      if (row.rawProduct) {
+                                        for (const l of (row.rawProduct.supplierLinks || []).slice(1)) {
+                                          if (hitsValue(l.supplierSku)) extraHits.push({ label: 'SKU Fourn.', value: l.supplierSku, isSupplier: true });
+                                        }
+                                        for (const v of row.rawProduct.variants || []) {
+                                          if (hitsValue(v.sku)) extraHits.push({ label: `Décl. SKU (${v.label})`, value: v.sku });
+                                          if (hitsValue(v.ean13)) extraHits.push({ label: `Décl. EAN (${v.label})`, value: v.ean13 });
+                                          if (hitsValue(v.manufacturerCode)) extraHits.push({ label: `Décl. MPN (${v.label})`, value: v.manufacturerCode || '' });
+                                          if (hitsValue(v.supplierSku)) extraHits.push({ label: `Décl. SKU Fourn. (${v.label})`, value: v.supplierSku!, isSupplier: true });
+                                          if (hitsValue(v.supplierEan13)) extraHits.push({ label: `Décl. EAN Fourn. (${v.label})`, value: v.supplierEan13!, isSupplier: true });
+                                          if (hitsValue(v.supplierMpn)) extraHits.push({ label: `Décl. MPN Fourn. (${v.label})`, value: v.supplierMpn!, isSupplier: true });
+                                        }
+                                      }
+                                      const descRaw = row.rawProduct
+                                        ? `${row.rawProduct.shortDescription || ''} ${row.rawProduct.description || ''}`
+                                        : row.rawExternalDraft?.description || '';
+                                      const descSnippet = getMatchedSnippet(descRaw, search);
+                                      if (extraHits.length === 0 && !descSnippet) return null;
+                                      return (
+                                        <div className="flex flex-col gap-0.5 mt-1">
+                                          {extraHits.length > 0 && (
+                                            <div className="flex flex-wrap gap-1">
+                                              {extraHits.slice(0, 4).map((m, mi) => (
+                                                <span
+                                                  key={mi}
+                                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono ${
+                                                    m.isSupplier
+                                                      ? 'bg-slate-200/90 border-slate-300 text-slate-700 text-[9.5px]'
+                                                      : 'bg-yellow-50 border-yellow-300 text-slate-900 text-[10px]'
+                                                  }`}
+                                                >
+                                                  <span className="font-sans font-semibold text-slate-600">{m.label} :</span>
+                                                  <HighlightText text={m.value} query={search} />
+                                                </span>
+                                              ))}
+                                            </div>
+                                          )}
+                                          {descSnippet && (
+                                            <div className="text-[10px] text-slate-600 line-clamp-1">
+                                              <HighlightText text={descSnippet} query={search} />
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
                               </td>
@@ -1197,10 +1320,12 @@ export const CentralDraftsView: React.FC<Props> = ({
                                     act !== 'none' ? 'cursor-pointer hover:opacity-85' : ''
                                   }`}
                                 >
-                                  {row.badgeLabel}
+                                  <HighlightText text={row.badgeLabel} query={search} />
                                 </span>
                                 {det && row.siteDomain && (
-                                  <div className="text-[11px] text-cyan-700 font-mono mt-0.5">{row.siteDomain}</div>
+                                  <div className="text-[11px] text-cyan-700 font-mono mt-0.5">
+                                    <HighlightText text={row.siteDomain} query={search} />
+                                  </div>
                                 )}
                               </td>
                             );
@@ -1214,17 +1339,30 @@ export const CentralDraftsView: React.FC<Props> = ({
                                   if (act === 'filter_by_value') {
                                     if (row.supplierId) setSupplierFilter(String(row.supplierId));
                                     else if (row.siteDomain) setExternalSiteFilter(row.siteDomain);
-                                  } else if (act === 'copy_value' && row.sku) {
-                                    navigator.clipboard?.writeText(row.sku);
-                                    onToast(`SKU copié : ${row.sku}`);
+                                  } else if (act === 'copy_value' && (row.sku || row.supplierSku)) {
+                                    const val = row.sku || row.supplierSku || '';
+                                    navigator.clipboard?.writeText(val);
+                                    onToast(`SKU copié : ${val}`);
                                   }
                                 }}
                               >
                                 <div className={`font-medium text-slate-800 ${act !== 'none' ? 'cursor-pointer hover:text-blue-700' : ''}`}>
-                                  {row.supplierName || '—'}
+                                  {row.supplierName ? <HighlightText text={row.supplierName} query={search} /> : '—'}
                                 </div>
-                                {det && row.sku && (
-                                  <div className="text-[11px] font-mono text-slate-500">SKU : {row.sku}</div>
+                                {det && (row.sku || row.supplierSku) && (
+                                  <div className="flex flex-wrap items-center gap-1 mt-0.5 font-mono text-[10.5px] text-slate-500">
+                                    <span>
+                                      SKU : <HighlightText text={row.sku || '—'} query={search} />
+                                    </span>
+                                    {row.supplierSku && (
+                                      <>
+                                        <span className="font-sans">.</span>
+                                        <span className="px-1 py-0.5 rounded bg-slate-200/90 border border-slate-300/80 text-slate-700 text-[9px] leading-none">
+                                          <HighlightText text={row.supplierSku} query={search} />
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
                                 )}
                               </td>
                             );
@@ -1240,16 +1378,21 @@ export const CentralDraftsView: React.FC<Props> = ({
                                   >
                                     <Package className="w-3 h-3 shrink-0" />
                                     <span className="truncate max-w-[180px]">
-                                      {row.linkedProductName} ({row.linkedProductSku})
+                                      <HighlightText text={row.linkedProductName} query={search} /> (<HighlightText text={row.linkedProductSku} query={search} />)
                                     </span>
                                   </button>
                                 ) : (
                                   <div>
                                     <span className="font-medium text-slate-800">
-                                      {row.categoryLabel || (row.kind === 'ai_video' || row.kind === 'manual_pdf' ? 'Non associée' : 'Sans catégorie')}
+                                      <HighlightText
+                                        text={row.categoryLabel || (row.kind === 'ai_video' || row.kind === 'manual_pdf' ? 'Non associée' : 'Sans catégorie')}
+                                        query={search}
+                                      />
                                     </span>
-                                    {det && row.rawExternalDraft?.brandName && (
-                                      <div className="text-[11px] text-slate-500">Marque : {row.rawExternalDraft.brandName}</div>
+                                    {det && row.brandName && (
+                                      <div className="text-[11px] text-slate-500">
+                                        Marque : <HighlightText text={row.brandName} query={search} />
+                                      </div>
                                     )}
                                   </div>
                                 )}
@@ -1276,7 +1419,9 @@ export const CentralDraftsView: React.FC<Props> = ({
                                     )}
                                   </>
                                 ) : (
-                                  <div className="text-slate-600 text-right">{row.meta}</div>
+                                  <div className="text-slate-600 text-right">
+                                    <HighlightText text={row.meta} query={search} />
+                                  </div>
                                 )}
                               </td>
                             );

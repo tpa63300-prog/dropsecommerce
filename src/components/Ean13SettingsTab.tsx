@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
+import { SupplierFieldPermissionCard } from './SupplierFieldPermissionCard.tsx';
 import { BootstrapData, EanSettings, EanRegistryItem, SupplierEanPolicy } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
 import { getActiveDropshipSuppliers } from '../lib/activeSuppliers.ts';
@@ -225,7 +226,7 @@ export const Ean13SettingsTab: React.FC<Props> = ({ data, onRefresh, onToast, ca
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-20">
       {/* En-tête */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3">
@@ -658,6 +659,14 @@ export const Ean13SettingsTab: React.FC<Props> = ({ data, onRefresh, onToast, ca
           </table>
         </div>
       </div>
+
+      <SupplierFieldPermissionCard
+        data={data}
+        field="supplierEan13"
+        sectionTitle="5. Droit de modification de l’EAN fournisseur (manuels & dropshipping API / scraper / auto)"
+        onRefresh={onRefresh}
+        onToast={onToast}
+      />
 
       <AdminStickyActionBar
         title="Codes EAN-13 Anti-Concurrence"

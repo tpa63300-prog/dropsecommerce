@@ -25,7 +25,12 @@ import {
   Barcode,
   Tag,
   FileText,
+  Lock,
 } from 'lucide-react';
+import {
+  canEditSupplierIdentifier,
+  getSupplierIdentifiersPolicyFromAdminUi,
+} from '../lib/supplierIdentifiersPolicy.ts';
 import { apiFetch } from '../lib/api.ts';
 import {
   GOOGLE_META_DESC_MAX,
@@ -182,6 +187,14 @@ export function SupplierImportWorkbench({
   notify,
 }: Props) {
   const p = (initialDraft?.payload || {}) as Record<string, any>;
+
+  const supIdPolicy = useMemo(
+    () => getSupplierIdentifiersPolicyFromAdminUi(data.company?.adminUiConfig as Record<string, any> | undefined),
+    [data.company?.adminUiConfig]
+  );
+  const canEditSupSku = canEditSupplierIdentifier(supIdPolicy, 'supplierSku', data.currentEmployee);
+  const canEditSupEan = canEditSupplierIdentifier(supIdPolicy, 'supplierEan13', data.currentEmployee);
+  const canEditSupMpn = canEditSupplierIdentifier(supIdPolicy, 'supplierMpn', data.currentEmployee);
 
   const activeSupplierModule = useMemo(() => {
     const mods = (data.modules || []).filter((m) => m.category === 'supplier_connector' && m.isEnabled);
@@ -1709,43 +1722,94 @@ export function SupplierImportWorkbench({
                   Identifiants fournisseur réels (usage interne uniquement — masqués sur la vitrine)
                 </div>
                 <div>
-                  <label className="block text-[9px] text-slate-500 mb-0.5">SKU Fournisseur</label>
-                  <input
-                    value={realSupplierSku}
-                    onChange={(e) => setRealSupplierSku(e.target.value)}
-                    placeholder="Réf. brute fournisseur"
-                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
-                      workbenchSupSkuDuplicate
-                        ? 'border-red-500 bg-red-100 text-red-900'
-                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                    }`}
-                  />
+                  <label className="flex items-center gap-1 text-[9px] text-slate-500 mb-0.5">
+                    {!canEditSupSku && <Lock className="w-2.5 h-2.5 text-slate-500" />}
+                    <span>SKU Fournisseur{!canEditSupSku ? ' (lecture seule)' : ''}</span>
+                  </label>
+                  {canEditSupSku ? (
+                    <input
+                      value={realSupplierSku}
+                      onChange={(e) => setRealSupplierSku(e.target.value)}
+                      placeholder="Réf. brute fournisseur"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
+                        workbenchSupSkuDuplicate
+                          ? 'border-red-500 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      title="Champ verrouillé en lecture seule selon Paramétrage > Produits & Stocks > Références SKU"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono flex items-center justify-between gap-1 select-text cursor-not-allowed ${
+                        workbenchSupSkuDuplicate
+                          ? 'border-red-400 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                      }`}
+                    >
+                      <span className="truncate">{realSupplierSku || '—'}</span>
+                      <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                    </div>
+                  )}
                 </div>
                 <div>
-                  <label className="block text-[9px] text-slate-500 mb-0.5">EAN Fournisseur</label>
-                  <input
-                    value={supplierEan13}
-                    onChange={(e) => setSupplierEan13(e.target.value)}
-                    placeholder="Code-barres fournisseur"
-                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
-                      workbenchSupEanDuplicate
-                        ? 'border-red-500 bg-red-100 text-red-900'
-                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                    }`}
-                  />
+                  <label className="flex items-center gap-1 text-[9px] text-slate-500 mb-0.5">
+                    {!canEditSupEan && <Lock className="w-2.5 h-2.5 text-slate-500" />}
+                    <span>EAN Fournisseur{!canEditSupEan ? ' (lecture seule)' : ''}</span>
+                  </label>
+                  {canEditSupEan ? (
+                    <input
+                      value={supplierEan13}
+                      onChange={(e) => setSupplierEan13(e.target.value)}
+                      placeholder="Code-barres fournisseur"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
+                        workbenchSupEanDuplicate
+                          ? 'border-red-500 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      title="Champ verrouillé en lecture seule selon Paramétrage > Produits & Stocks > Codes EAN-13"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono flex items-center justify-between gap-1 select-text cursor-not-allowed ${
+                        workbenchSupEanDuplicate
+                          ? 'border-red-400 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                      }`}
+                    >
+                      <span className="truncate">{supplierEan13 || '—'}</span>
+                      <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                    </div>
+                  )}
                 </div>
                 <div>
-                  <label className="block text-[9px] text-slate-500 mb-0.5">MPN Fournisseur</label>
-                  <input
-                    value={supplierMpn}
-                    onChange={(e) => setSupplierMpn(e.target.value)}
-                    placeholder="MPN fabricant d’origine"
-                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
-                      workbenchSupMpnDuplicate
-                        ? 'border-red-500 bg-red-100 text-red-900'
-                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
-                    }`}
-                  />
+                  <label className="flex items-center gap-1 text-[9px] text-slate-500 mb-0.5">
+                    {!canEditSupMpn && <Lock className="w-2.5 h-2.5 text-slate-500" />}
+                    <span>MPN Fournisseur{!canEditSupMpn ? ' (lecture seule)' : ''}</span>
+                  </label>
+                  {canEditSupMpn ? (
+                    <input
+                      value={supplierMpn}
+                      onChange={(e) => setSupplierMpn(e.target.value)}
+                      placeholder="MPN fabricant d’origine"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
+                        workbenchSupMpnDuplicate
+                          ? 'border-red-500 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      title="Champ verrouillé en lecture seule selon Paramétrage > Produits & Stocks > MPN"
+                      className={`w-full px-2 py-1 text-[10px] border rounded font-mono flex items-center justify-between gap-1 select-text cursor-not-allowed ${
+                        workbenchSupMpnDuplicate
+                          ? 'border-red-400 bg-red-100 text-red-900'
+                          : 'border-slate-300 bg-slate-200/90 text-slate-700'
+                      }`}
+                    >
+                      <span className="truncate">{supplierMpn || '—'}</span>
+                      <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                    </div>
+                  )}
                 </div>
               </div>
               <div>
@@ -2904,9 +2968,30 @@ export function SupplierImportWorkbench({
                       </div>
                       <div className="grid grid-cols-12 gap-2 items-center">
                         <span className="col-span-3 text-[9px] text-slate-500 text-right pr-1">Fourn. (interne) :</span>
-                        <input value={v.supplierSku || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierSku: e.target.value } : x))} placeholder="SKU Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
-                        <input value={v.supplierEan13 || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierEan13: e.target.value } : x))} placeholder="EAN Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
-                        <input value={v.supplierMpn || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierMpn: e.target.value } : x))} placeholder="MPN Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
+                        {canEditSupSku ? (
+                          <input value={v.supplierSku || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierSku: e.target.value } : x))} placeholder="SKU Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
+                        ) : (
+                          <div title="SKU fournisseur verrouillé en lecture seule" className="col-span-3 px-2 py-0.5 bg-slate-200/90 border border-slate-300 text-slate-700 rounded font-mono text-[10px] flex items-center justify-between gap-1 cursor-not-allowed">
+                            <span className="truncate">{v.supplierSku || '—'}</span>
+                            <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                          </div>
+                        )}
+                        {canEditSupEan ? (
+                          <input value={v.supplierEan13 || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierEan13: e.target.value } : x))} placeholder="EAN Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
+                        ) : (
+                          <div title="EAN fournisseur verrouillé en lecture seule" className="col-span-3 px-2 py-0.5 bg-slate-200/90 border border-slate-300 text-slate-700 rounded font-mono text-[10px] flex items-center justify-between gap-1 cursor-not-allowed">
+                            <span className="truncate">{v.supplierEan13 || '—'}</span>
+                            <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                          </div>
+                        )}
+                        {canEditSupMpn ? (
+                          <input value={v.supplierMpn || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierMpn: e.target.value } : x))} placeholder="MPN Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
+                        ) : (
+                          <div title="MPN fournisseur verrouillé en lecture seule" className="col-span-3 px-2 py-0.5 bg-slate-200/90 border border-slate-300 text-slate-700 rounded font-mono text-[10px] flex items-center justify-between gap-1 cursor-not-allowed">
+                            <span className="truncate">{v.supplierMpn || '—'}</span>
+                            <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}

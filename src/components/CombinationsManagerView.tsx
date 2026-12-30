@@ -26,7 +26,8 @@ import {
   Edit3,
 } from 'lucide-react';
 import { FeaturesManagerTab } from './FeaturesManagerTab.tsx';
-import { HighlightText } from './HighlightText.tsx';
+import { HighlightText, matchesSearchTokens } from './HighlightText.tsx';
+import { ProductIdentifiersStack } from './ProductIdentifiersStack.tsx';
 
 interface Props {
   data: BootstrapData;
@@ -285,21 +286,25 @@ export function CombinationsManagerView({
       }
 
       if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.ean13 || '').toLowerCase().includes(q) ||
-        (p.supplierSku || '').toLowerCase().includes(q) ||
-        (p.supplierEan13 || '').toLowerCase().includes(q) ||
-        (p.supplierMpn || '').toLowerCase().includes(q) ||
-        v.sku.toLowerCase().includes(q) ||
-        (v.ean13 || '').toLowerCase().includes(q) ||
-        (v.manufacturerCode || '').toLowerCase().includes(q) ||
-        (v.supplierSku || '').toLowerCase().includes(q) ||
-        (v.supplierEan13 || '').toLowerCase().includes(q) ||
-        (v.supplierMpn || '').toLowerCase().includes(q) ||
-        row.attrSummary.toLowerCase().includes(q)
-      );
+      const hay = [
+        p.name,
+        p.sku,
+        p.ean13 || '',
+        p.manufacturerCode || '',
+        p.supplierSku || '',
+        p.supplierEan13 || '',
+        p.supplierMpn || '',
+        v.sku,
+        v.ean13 || '',
+        v.manufacturerCode || '',
+        v.supplierSku || '',
+        v.supplierEan13 || '',
+        v.supplierMpn || '',
+        row.attrSummary,
+        row.categoryName,
+        row.supplierName,
+      ].join(' ');
+      return matchesSearchTokens(hay, variantSearch);
     });
   }, [
     flattenedVariants,
@@ -811,28 +816,25 @@ export function CombinationsManagerView({
                                     >
                                       <HighlightText text={p.name} query={variantSearch} />
                                     </button>
+                                    <ProductIdentifiersStack
+                                      sku={v.sku}
+                                      supplierSku={v.supplierSku}
+                                      ean13={v.ean13}
+                                      supplierEan13={v.supplierEan13}
+                                      mpn={v.manufacturerCode}
+                                      supplierMpn={v.supplierMpn}
+                                      query={variantSearch}
+                                    />
                                     {detailed && (
-                                      <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                                        Var: <span className="font-semibold text-slate-700"><HighlightText text={v.sku} query={variantSearch} /></span> · Parent: <HighlightText text={p.sku} query={variantSearch} />
+                                      <div className="text-[10.5px] font-mono text-slate-400 mt-0.5">
+                                        Parent : <HighlightText text={p.sku} query={variantSearch} />
+                                        {p.supplierSku && (
+                                          <span className="ml-1 px-1 py-0.5 rounded bg-slate-200/80 border border-slate-300 text-slate-600 text-[9px]">
+                                            <HighlightText text={p.supplierSku} query={variantSearch} />
+                                          </span>
+                                        )}
                                       </div>
                                     )}
-                                    {variantSearch.trim() && (() => {
-                                      const ql = variantSearch.trim().toLowerCase();
-                                      const supHits: Array<{ label: string; value: string }> = [];
-                                      if (v.supplierSku && v.supplierSku.toLowerCase().includes(ql)) supHits.push({ label: 'SKU Fourn.', value: v.supplierSku });
-                                      if (v.supplierEan13 && v.supplierEan13.toLowerCase().includes(ql)) supHits.push({ label: 'EAN Fourn.', value: v.supplierEan13 });
-                                      if (v.supplierMpn && v.supplierMpn.toLowerCase().includes(ql)) supHits.push({ label: 'MPN Fourn.', value: v.supplierMpn });
-                                      if (supHits.length === 0) return null;
-                                      return (
-                                        <div className="flex flex-wrap gap-1 mt-0.5">
-                                          {supHits.map((h, hi) => (
-                                            <span key={hi} className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-yellow-100 border border-yellow-300 text-[9px] font-mono text-slate-800">
-                                              {h.label}: <HighlightText text={h.value} query={variantSearch} />
-                                            </span>
-                                          ))}
-                                        </div>
-                                      );
-                                    })()}
                                   </div>
                                 </div>
                               </td>
@@ -848,7 +850,7 @@ export function CombinationsManagerView({
                                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-medium"
                                     >
                                       <span className="text-blue-500">{k}:</span>
-                                      <span>{val}</span>
+                                      <span><HighlightText text={String(val)} query={variantSearch} /></span>
                                     </span>
                                   ))}
                                 </div>
@@ -858,8 +860,14 @@ export function CombinationsManagerView({
                           if (col.id === 'values_preview') {
                             return (
                               <td key={col.id} className="py-3 px-4 text-xs">
-                                <div className="font-medium text-slate-800">{row.categoryName}</div>
-                                {detailed && <div className="text-[11px] text-slate-500">{row.supplierName}</div>}
+                                <div className="font-medium text-slate-800">
+                                  <HighlightText text={row.categoryName} query={variantSearch} />
+                                </div>
+                                {detailed && (
+                                  <div className="text-[11px] text-slate-500">
+                                    <HighlightText text={row.supplierName} query={variantSearch} />
+                                  </div>
+                                )}
                               </td>
                             );
                           }
@@ -886,8 +894,14 @@ export function CombinationsManagerView({
                           if (col.id === 'translations_info') {
                             return (
                               <td key={col.id} className="py-3 px-4 text-xs font-mono text-slate-600">
-                                <div>{v.ean13 || <span className="text-amber-600">Sans EAN</span>}</div>
-                                {detailed && v.manufacturerCode && <div className="text-[10px] text-slate-400">MPN: {v.manufacturerCode}</div>}
+                                <div>
+                                  {v.ean13 ? <HighlightText text={v.ean13} query={variantSearch} /> : <span className="text-amber-600">Sans EAN</span>}
+                                </div>
+                                {detailed && v.manufacturerCode && (
+                                  <div className="text-[10px] text-slate-400">
+                                    MPN: <HighlightText text={v.manufacturerCode} query={variantSearch} />
+                                  </div>
+                                )}
                               </td>
                             );
                           }

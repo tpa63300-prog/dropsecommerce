@@ -28,6 +28,7 @@ import { StorefrontCmsBuilderView } from './StorefrontCmsBuilderView.tsx';
 import { CatalogView } from './CatalogView.tsx';
 import { AdminVisualSettingsTab, DEFAULT_ADMIN_MENU_ITEMS } from './AdminVisualSettingsTab.tsx';
 import { CompanyDocVaultSection } from './CompanyDocVaultSection.tsx';
+import { SkuSettingsTab } from './SkuSettingsTab.tsx';
 import { Ean13SettingsTab } from './Ean13SettingsTab.tsx';
 import { MpnSettingsTab } from './MpnSettingsTab.tsx';
 import { ShippingRulesTab } from './ShippingRulesTab.tsx';
@@ -130,6 +131,7 @@ export type SettingsTab =
   | 'email_payments'
   | 'ai'
   | 'marketplace_stock'
+  | 'sku_settings'
   | 'ean13'
   | 'mpn'
   | 'software_updates'
@@ -1230,6 +1232,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onRefresh={onRefresh}
           onToast={onToast}
           canWrite={canWrite}
+        />
+      )}
+
+      {/* RÉFÉRENCES SKU & DROIT D'ÉDITION SKU FOURNISSEUR (dans Produits & Stocks) */}
+      {tab === 'sku_settings' && (
+        <SkuSettingsTab
+          data={data}
+          onRefresh={onRefresh}
+          onToast={onToast}
+          onNavigateTab={setTab}
         />
       )}
 
@@ -4796,6 +4808,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         const selfManagedStickyTabs: SettingsTab[] = [
           'storefront_builder',
           'admin_visual',
+          'sku_settings',
           'ean13',
           'mpn',
           'storefront_menus_filters',

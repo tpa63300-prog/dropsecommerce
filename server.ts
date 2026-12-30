@@ -16,6 +16,12 @@ import {
   validateProductRequiredFields,
 } from './src/lib/productRequiredFields.ts';
 import {
+  canEditSupplierIdentifier,
+  getSupplierIdentifiersPolicyFromAdminUi,
+  normalizeSupplierFieldRule,
+  normalizeSupplierIdentifiersPolicy,
+} from './src/lib/supplierIdentifiersPolicy.ts';
+import {
   languages,
   countries,
   employees,
@@ -1250,7 +1256,16 @@ async function startServer() {
     })).optional(),
   });
 
-  async function saveProductChildren(productId: number, d: z.infer<typeof productPayloadSchema>, isUpdate: boolean) {
+  async function saveProductChildren(
+    productId: number,
+    d: z.infer<typeof productPayloadSchema>,
+    isUpdate: boolean,
+    lockedSupplierPolicy?: {
+      canEditSupSku: boolean;
+      canEditSupEan: boolean;
+      canEditSupMpn: boolean;
+    }
+  ) {
     if (d.images !== undefined) {
       if (isUpdate) await db.delete(productImages).where(eq(productImages.productId, productId));
       const validImgs = d.images.filter((i) => sanitizeUrl(i.url));
@@ -1306,11 +1321,64 @@ async function startServer() {
     }
 
     if (d.variants !== undefined) {
+      const existingVarsById = new Map<number, { supplierSku: string; supplierEan13: string; supplierMpn: string }>();
+      const existingVarsBySku = new Map<string, { supplierSku: string; supplierEan13: string; supplierMpn: string }>();
+      if (
+        isUpdate &&
+        lockedSupplierPolicy &&
+        (!lockedSupplierPolicy.canEditSupSku ||
+          !lockedSupplierPolicy.canEditSupEan ||
+          !lockedSupplierPolicy.canEditSupMpn)
+      ) {
+        const existingVars = await db
+          .select({
+            id: productVariants.id,
+            sku: productVariants.sku,
+            supplierSku: productVariants.supplierSku,
+            supplierEan13: productVariants.supplierEan13,
+            supplierMpn: productVariants.supplierMpn,
+          })
+          .from(productVariants)
+          .where(eq(productVariants.productId, productId));
+        for (const ev of existingVars) {
+          const entry = {
+            supplierSku: ev.supplierSku || '',
+            supplierEan13: ev.supplierEan13 || '',
+            supplierMpn: ev.supplierMpn || '',
+          };
+          existingVarsById.set(ev.id, entry);
+          const normSku = (ev.sku || '').trim().toLowerCase();
+          if (normSku) existingVarsBySku.set(normSku, entry);
+        }
+      }
+
       if (isUpdate) await db.delete(productVariants).where(eq(productVariants.productId, productId));
       if (d.variants.length > 0) {
         const preparedVariants = [];
         for (let idx = 0; idx < d.variants.length; idx++) {
           const v = d.variants[idx];
+          const matchedExisting =
+            (v.id ? existingVarsById.get(v.id) : undefined) ||
+            existingVarsBySku.get((v.sku || '').trim().toLowerCase());
+          const safeSupplierSku =
+            isUpdate && lockedSupplierPolicy && !lockedSupplierPolicy.canEditSupSku
+              ? matchedExisting
+                ? matchedExisting.supplierSku
+                : ''
+              : (v.supplierSku || '').trim();
+          const safeSupplierEan =
+            isUpdate && lockedSupplierPolicy && !lockedSupplierPolicy.canEditSupEan
+              ? matchedExisting
+                ? matchedExisting.supplierEan13
+                : ''
+              : (v.supplierEan13 || '').trim();
+          const safeSupplierMpn =
+            isUpdate && lockedSupplierPolicy && !lockedSupplierPolicy.canEditSupMpn
+              ? matchedExisting
+                ? matchedExisting.supplierMpn
+                : ''
+              : (v.supplierMpn || '').trim();
+
           let finalVarEan = v.ean13.trim();
           if (!isUpdate || !finalVarEan) {
             const resolvedVar = await resolveAutoEanForProduct({
@@ -1338,9 +1406,9 @@ async function startServer() {
             sku: v.sku.trim(),
             ean13: finalVarEan,
             manufacturerCode: finalVarMpn,
-            supplierSku: (v.supplierSku || '').trim(),
-            supplierEan13: (v.supplierEan13 || '').trim(),
-            supplierMpn: (v.supplierMpn || '').trim(),
+            supplierSku: safeSupplierSku,
+            supplierEan13: safeSupplierEan,
+            supplierMpn: safeSupplierMpn,
             label: v.label.trim(),
             attributes: v.attributes,
             purchasePriceHt: v.purchasePriceHt,
@@ -1374,22 +1442,48 @@ async function startServer() {
     }
 
     if (d.supplierLinks !== undefined) {
+      const existingLinksBySupplier = new Map<number, string[]>();
+      if (isUpdate && lockedSupplierPolicy && !lockedSupplierPolicy.canEditSupSku) {
+        const existingLinks = await db
+          .select({
+            id: productSupplierLinks.id,
+            supplierId: productSupplierLinks.supplierId,
+            supplierSku: productSupplierLinks.supplierSku,
+          })
+          .from(productSupplierLinks)
+          .where(eq(productSupplierLinks.productId, productId))
+          .orderBy(asc(productSupplierLinks.id));
+        for (const el of existingLinks) {
+          const list = existingLinksBySupplier.get(el.supplierId) || [];
+          list.push(el.supplierSku || '');
+          existingLinksBySupplier.set(el.supplierId, list);
+        }
+      }
       if (isUpdate) await db.delete(productSupplierLinks).where(eq(productSupplierLinks.productId, productId));
       if (d.supplierLinks.length > 0) {
         await db.insert(productSupplierLinks).values(
-          d.supplierLinks.map((l) => ({
-            productId,
-            variantId: null,
-            supplierId: l.supplierId,
-            supplierSku: l.supplierSku.trim(),
-            supplierProductUrl: sanitizeUrl(l.supplierProductUrl),
-            purchasePriceHt: l.purchasePriceHt,
-            shippingCostHt: l.shippingCostHt,
-            virtualStock: l.virtualStock,
-            bufferStock: l.bufferStock,
-            leadTimeDays: l.leadTimeDays,
-            isPrimary: l.isPrimary,
-          }))
+          d.supplierLinks.map((l) => {
+            let safeLinkSku = l.supplierSku.trim();
+            if (isUpdate && lockedSupplierPolicy && !lockedSupplierPolicy.canEditSupSku) {
+              const queue = existingLinksBySupplier.get(l.supplierId);
+              if (queue && queue.length > 0) {
+                safeLinkSku = queue.shift() || '';
+              }
+            }
+            return {
+              productId,
+              variantId: null,
+              supplierId: l.supplierId,
+              supplierSku: safeLinkSku,
+              supplierProductUrl: sanitizeUrl(l.supplierProductUrl),
+              purchasePriceHt: l.purchasePriceHt,
+              shippingCostHt: l.shippingCostHt,
+              virtualStock: l.virtualStock,
+              bufferStock: l.bufferStock,
+              leadTimeDays: l.leadTimeDays,
+              isPrimary: l.isPrimary,
+            };
+          })
         );
       }
     }
@@ -1754,13 +1848,107 @@ async function startServer() {
       : computeStockActive(d.stockActivationMode, d.internalStock, d.virtualStock, d.bufferStock, d.isActive);
 
     try {
+      const [allCats, compSettingsRows, existingProdRows] = await Promise.all([
+        db.select({ id: categories.id, parentId: categories.parentId }).from(categories),
+        db
+          .select({
+            productRequiredFieldsConfig: companySettings.productRequiredFieldsConfig,
+            adminUiConfig: companySettings.adminUiConfig,
+          })
+          .from(companySettings)
+          .limit(1),
+        db
+          .select({
+            id: products.id,
+            supplierSku: products.supplierSku,
+            supplierEan13: products.supplierEan13,
+            supplierMpn: products.supplierMpn,
+          })
+          .from(products)
+          .where(eq(products.id, id))
+          .limit(1),
+      ]);
+
+      const existingProd = existingProdRows[0];
+      if (!existingProd) return res.status(404).json({ error: 'Produit introuvable.' });
+
+      const supIdPolicy = getSupplierIdentifiersPolicyFromAdminUi(
+        compSettingsRows[0]?.adminUiConfig as Record<string, any> | undefined
+      );
+      const canEditSupSku = canEditSupplierIdentifier(supIdPolicy, 'supplierSku', req.employee);
+      const canEditSupEan = canEditSupplierIdentifier(supIdPolicy, 'supplierEan13', req.employee);
+      const canEditSupMpn = canEditSupplierIdentifier(supIdPolicy, 'supplierMpn', req.employee);
+
+      const effectiveSupplierSku = canEditSupSku ? (d.supplierSku || '').trim() : (existingProd.supplierSku || '');
+      const effectiveSupplierEan13 = canEditSupEan ? (d.supplierEan13 || '').trim() : (existingProd.supplierEan13 || '');
+      const effectiveSupplierMpn = canEditSupMpn ? (d.supplierMpn || '').trim() : (existingProd.supplierMpn || '');
+
+      const effectiveVariantsForCheck = {
+        supSkus: [] as string[],
+        supEans: [] as string[],
+        supMpns: [] as string[],
+      };
+      if (d.variants && d.variants.length > 0) {
+        if (canEditSupSku && canEditSupEan && canEditSupMpn) {
+          effectiveVariantsForCheck.supSkus = d.variants.map((v) => v.supplierSku || '').filter(Boolean);
+          effectiveVariantsForCheck.supEans = d.variants.map((v) => v.supplierEan13 || '').filter(Boolean);
+          effectiveVariantsForCheck.supMpns = d.variants.map((v) => v.supplierMpn || '').filter(Boolean);
+        } else {
+          const exVars = await db
+            .select({
+              id: productVariants.id,
+              sku: productVariants.sku,
+              supplierSku: productVariants.supplierSku,
+              supplierEan13: productVariants.supplierEan13,
+              supplierMpn: productVariants.supplierMpn,
+            })
+            .from(productVariants)
+            .where(eq(productVariants.productId, id));
+          const byId = new Map(exVars.map((v) => [v.id, v]));
+          const bySku = new Map(exVars.map((v) => [(v.sku || '').trim().toLowerCase(), v]));
+          for (const v of d.variants) {
+            const match = (v.id ? byId.get(v.id) : undefined) || bySku.get((v.sku || '').trim().toLowerCase());
+            const sSku = canEditSupSku ? (v.supplierSku || '').trim() : (match?.supplierSku || '');
+            const sEan = canEditSupEan ? (v.supplierEan13 || '').trim() : (match?.supplierEan13 || '');
+            const sMpn = canEditSupMpn ? (v.supplierMpn || '').trim() : (match?.supplierMpn || '');
+            if (sSku) effectiveVariantsForCheck.supSkus.push(sSku);
+            if (sEan) effectiveVariantsForCheck.supEans.push(sEan);
+            if (sMpn) effectiveVariantsForCheck.supMpns.push(sMpn);
+          }
+        }
+      }
+
+      const effectiveLinkSkus: string[] = [];
+      if (d.supplierLinks && d.supplierLinks.length > 0) {
+        if (canEditSupSku) {
+          effectiveLinkSkus.push(...d.supplierLinks.map((l) => l.supplierSku));
+        } else {
+          const exLinks = await db
+            .select({ supplierId: productSupplierLinks.supplierId, supplierSku: productSupplierLinks.supplierSku })
+            .from(productSupplierLinks)
+            .where(eq(productSupplierLinks.productId, id))
+            .orderBy(asc(productSupplierLinks.id));
+          const qBySup = new Map<number, string[]>();
+          for (const el of exLinks) {
+            const arr = qBySup.get(el.supplierId) || [];
+            arr.push(el.supplierSku || '');
+            qBySup.set(el.supplierId, arr);
+          }
+          for (const l of d.supplierLinks) {
+            const q = qBySup.get(l.supplierId);
+            const eff = q && q.length > 0 ? q.shift() || '' : l.supplierSku;
+            if (eff) effectiveLinkSkus.push(eff);
+          }
+        }
+      }
+
       const skuConflict = await checkCatalogSkuConflicts(
         d.sku,
         (d.variants || []).map((v) => v.sku),
         [
-          ...(d.supplierSku ? [d.supplierSku] : []),
-          ...(d.supplierLinks || []).map((l) => l.supplierSku),
-          ...(d.variants || []).map((v) => v.supplierSku || '').filter(Boolean),
+          ...(effectiveSupplierSku ? [effectiveSupplierSku] : []),
+          ...effectiveLinkSkus,
+          ...effectiveVariantsForCheck.supSkus,
         ],
         id,
         {
@@ -1769,12 +1957,12 @@ async function startServer() {
           mainMpn: d.manufacturerCode,
           variantMpns: (d.variants || []).map((v) => v.manufacturerCode || '').filter(Boolean),
           supplierEans: [
-            ...(d.supplierEan13 ? [d.supplierEan13] : []),
-            ...(d.variants || []).map((v) => v.supplierEan13 || '').filter(Boolean),
+            ...(effectiveSupplierEan13 ? [effectiveSupplierEan13] : []),
+            ...effectiveVariantsForCheck.supEans,
           ],
           supplierMpns: [
-            ...(d.supplierMpn ? [d.supplierMpn] : []),
-            ...(d.variants || []).map((v) => v.supplierMpn || '').filter(Boolean),
+            ...(effectiveSupplierMpn ? [effectiveSupplierMpn] : []),
+            ...effectiveVariantsForCheck.supMpns,
           ],
         }
       );
@@ -1785,10 +1973,6 @@ async function startServer() {
         });
       }
 
-      const [allCats, compSettingsRows] = await Promise.all([
-        db.select({ id: categories.id, parentId: categories.parentId }).from(categories),
-        db.select({ productRequiredFieldsConfig: companySettings.productRequiredFieldsConfig }).from(companySettings).limit(1),
-      ]);
       const resolvedCats = resolveProductCategoryClassification(
         {
           categoryIds: d.categoryIds,
@@ -1824,9 +2008,9 @@ async function startServer() {
           sku: d.sku.trim(),
           ean13: d.ean13.trim(),
           manufacturerCode: (d.manufacturerCode || '').trim(),
-          supplierSku: (d.supplierSku || '').trim(),
-          supplierEan13: (d.supplierEan13 || '').trim(),
-          supplierMpn: (d.supplierMpn || '').trim(),
+          supplierSku: effectiveSupplierSku,
+          supplierEan13: effectiveSupplierEan13,
+          supplierMpn: effectiveSupplierMpn,
           name: d.name.trim(),
           slug: d.slug?.trim() || slugify(d.name),
           shortDescription: sanitizeRichHtml(d.shortDescription),
@@ -1893,7 +2077,11 @@ async function startServer() {
 
       if (!updated) return res.status(404).json({ error: 'Produit introuvable.' });
 
-      await saveProductChildren(id, d, true);
+      await saveProductChildren(id, d, true, {
+        canEditSupSku,
+        canEditSupEan,
+        canEditSupMpn,
+      });
       await logEmployeeAction(req, 'update', 'product', `Produit mis à jour : ${updated.name} (${updated.sku})`);
 
       // [P2-2] Déclenchement automatique des alertes « retour en stock » si le produit est de nouveau disponible
@@ -4208,13 +4396,14 @@ async function startServer() {
             };
           })()
         : undefined;
-      // Toujours préserver les sections natives gérées côté serveur (updater, backup, ftp, runtime, enterpriseScaleConfig)
+      // Toujours préserver les sections natives gérées côté serveur (updater, backup, ftp, runtime, enterpriseScaleConfig, supplierIdentifiersPolicy)
       const existingAdminUi = ((existing[0]?.adminUiConfig as Record<string, any>) || {});
       const preservedSoftwareUpdater = existingAdminUi.softwareUpdater;
       const preservedSystemBackup = existingAdminUi.systemBackup;
       const preservedFtpManager = existingAdminUi.ftpManager;
       const preservedServerRuntime = existingAdminUi.serverRuntime;
       const preservedEnterpriseScale = existingAdminUi.enterpriseScaleConfig;
+      const preservedSupplierIdPolicy = existingAdminUi.supplierIdentifiersPolicy;
       const incomingAdminUi = s.data.adminUiConfig
         ? (() => {
             const {
@@ -4223,8 +4412,12 @@ async function startServer() {
               ftpManager: _ignoredFtp,
               serverRuntime: _ignoredRuntime,
               enterpriseScaleConfig: _ignoredScale,
+              supplierIdentifiersPolicy: incomingSupPolicy,
               ...restUi
             } = s.data.adminUiConfig as Record<string, any>;
+            const resolvedSupPolicy = req.employee?.isSuperAdmin && incomingSupPolicy !== undefined
+              ? normalizeSupplierIdentifiersPolicy(incomingSupPolicy)
+              : preservedSupplierIdPolicy;
             return {
               ...restUi,
               ...(preservedSoftwareUpdater ? { softwareUpdater: preservedSoftwareUpdater } : {}),
@@ -4232,6 +4425,7 @@ async function startServer() {
               ...(preservedFtpManager ? { ftpManager: preservedFtpManager } : {}),
               ...(preservedServerRuntime ? { serverRuntime: preservedServerRuntime } : {}),
               ...(preservedEnterpriseScale ? { enterpriseScaleConfig: preservedEnterpriseScale } : {}),
+              ...(resolvedSupPolicy ? { supplierIdentifiersPolicy: resolvedSupPolicy } : {}),
             };
           })()
         : undefined;
@@ -4285,6 +4479,63 @@ async function startServer() {
     } catch (e) {
       console.error(e);
       res.status(500).json({ error: 'Erreur sauvegarde paramètres société.' });
+    }
+  });
+
+  // Politique de droit de modification des identifiants fournisseurs (SKU / EAN-13 / MPN) — Super Admin uniquement
+  api.put('/settings/supplier-identifiers-policy', async (req: AuthRequest, res) => {
+    if (!req.employee?.isSuperAdmin) {
+      return res.status(403).json({
+        error: 'Seul un Super Administrateur peut modifier les droits d’édition des identifiants fournisseurs.',
+      });
+    }
+    const parsed = z
+      .object({
+        field: z.enum(['supplierSku', 'supplierEan13', 'supplierMpn']),
+        mode: z.enum(['admin_only', 'selected_employees', 'nobody']),
+        allowedEmployeeIds: z.array(z.number().int().positive()).default([]),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'Règle de protection invalide.',
+        details: parsed.error.flatten(),
+      });
+    }
+    try {
+      const existing = await db.select().from(companySettings).limit(1);
+      const currentAdminUi = (existing[0]?.adminUiConfig || {}) as Record<string, any>;
+      const currentPolicy = getSupplierIdentifiersPolicyFromAdminUi(currentAdminUi);
+      const nextRule = normalizeSupplierFieldRule({
+        mode: parsed.data.mode,
+        allowedEmployeeIds: parsed.data.allowedEmployeeIds,
+      });
+      const nextPolicy = normalizeSupplierIdentifiersPolicy({
+        ...currentPolicy,
+        [parsed.data.field]: nextRule,
+      });
+      const nextAdminUi = {
+        ...currentAdminUi,
+        supplierIdentifiersPolicy: nextPolicy,
+      };
+      if (existing.length === 0) {
+        await db.insert(companySettings).values({ adminUiConfig: nextAdminUi as any, updatedAt: new Date() });
+      } else {
+        await db
+          .update(companySettings)
+          .set({ adminUiConfig: nextAdminUi as any, updatedAt: new Date() })
+          .where(eq(companySettings.id, existing[0].id));
+      }
+      await logEmployeeAction(
+        req,
+        'update',
+        'settings_security',
+        `Droit de modification ${parsed.data.field} mis à jour (mode=${nextRule.mode}, employés=${nextRule.allowedEmployeeIds.length})`
+      );
+      res.json({ ok: true, policy: nextPolicy });
+    } catch (e) {
+      console.error('Update supplier identifiers policy error:', e);
+      res.status(500).json({ error: 'Erreur lors de la sauvegarde de la règle de protection.' });
     }
   });
 
