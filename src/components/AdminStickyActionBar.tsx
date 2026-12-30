@@ -5,6 +5,7 @@ export interface StickyActionBarGroup {
   label?: string;
   className?: string;
   dividerClassName?: string;
+  mobileFirst?: boolean;
   content: React.ReactNode;
 }
 
@@ -56,19 +57,21 @@ export const AdminStickyActionBar: React.FC<AdminStickyActionBarProps> = ({
             )}
           </div>
 
-          {/* Groupes de boutons à droite (défilement horizontal propre sur mobile) */}
+          {/* Groupes de boutons à droite (défilement horizontal propre sur mobile ; ordre mobile personnalisable sans changer le desktop) */}
           <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-0.5 sm:pb-0 -mx-1 px-1 sm:mx-0 sm:px-0 shrink-0 max-w-full">
             {visibleGroups.length > 0
               ? visibleGroups.map((group, idx) => (
                   <React.Fragment key={group.key}>
                     {idx > 0 && (
                       <div
-                        className={`h-6 w-px bg-slate-200 shrink-0 mx-0.5 ${group.dividerClassName || ''}`}
+                        className={`h-6 w-px bg-slate-200 shrink-0 mx-0.5 hidden sm:block ${group.dividerClassName || ''}`}
                         aria-hidden="true"
                       />
                     )}
                     <div
-                      className={`flex items-center gap-1.5 shrink-0 ${group.className || ''}`}
+                      className={`flex items-center gap-1.5 shrink-0 ${
+                        group.mobileFirst ? 'order-first sm:order-none pr-1.5 sm:pr-0 border-r sm:border-r-0 border-slate-200' : 'order-2 sm:order-none'
+                      } ${group.className || ''}`}
                       title={group.label}
                     >
                       {group.content}

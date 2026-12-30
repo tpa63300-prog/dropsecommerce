@@ -797,6 +797,9 @@ export interface ProductVariant {
   sku: string;
   ean13: string;
   manufacturerCode?: string;
+  supplierSku?: string;
+  supplierEan13?: string;
+  supplierMpn?: string;
   label: string;
   attributes: Record<string, string>;
   purchasePriceHt: number;
@@ -832,6 +835,9 @@ export interface Product {
   sku: string;
   ean13: string;
   manufacturerCode?: string;
+  supplierSku?: string;
+  supplierEan13?: string;
+  supplierMpn?: string;
   name: string;
   slug: string;
   shortDescription: string;

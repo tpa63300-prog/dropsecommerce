@@ -97,10 +97,15 @@ import {
   DUPLICATE_SKU_BLOCK_MESSAGE,
   findCatalogSkuDuplicate,
   findBatchSkuDuplicates,
+  findCatalogEanDuplicate,
+  findCatalogSupplierIdentifierDuplicate,
+  getMatchedSupplierIdentifiers,
+  evaluateSupplierImportBlockRules,
+  extractSupplierBlacklistConfig,
   type SingleApiImportOptions,
 } from '../lib/skuDuplicateCheck.ts';
 import type { SupplierHubConfig, SupplierCreationRule } from '../lib/supplierRules.ts';
-import { StockAlertsAdminPanel } from './StockAlertsAdminPanel.tsx';
+import { HighlightText } from './HighlightText.tsx';
 import {
   normalizeProductRequiredFieldsConfig,
   resolveProductCategoryClassification,
@@ -130,7 +135,6 @@ export type CatalogTab =
   | 'all_drafts'
   | 'categories'
   | 'combinations'
-  | 'stock_alerts'
   | 'supplier_drafts'
   | 'manual_drafts'
   | 'margin_rules'
@@ -187,8 +191,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       externalTabId === 'products' ||
       externalTabId === 'all_drafts' ||
       externalTabId === 'categories' ||
-      externalTabId === 'combinations' ||
-      externalTabId === 'stock_alerts'
+      externalTabId === 'combinations'
     ) {
       setInlineExtraTabId(null);
       setInternalTab(externalTabId);
@@ -339,6 +342,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   // Options & Matching avancés pour la création d'un seul produit via API fournisseur
   const [wizardGenerateEan13, setWizardGenerateEan13] = useState(true);
+  const [wizardGenerateMpn, setWizardGenerateMpn] = useState(true);
   const [wizardAutoCreateBrands, setWizardAutoCreateBrands] = useState(true);
   const [wizardDefaultBrandId, setWizardDefaultBrandId] = useState<number | null>(null);
   const [wizardImportDocsOffline, setWizardImportDocsOffline] = useState(true);
@@ -477,6 +481,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   const buildWizardImportOptions = (): SingleApiImportOptions => ({
     generateEan13: wizardGenerateEan13,
+    generateMpn: wizardGenerateMpn,
     autoCreateMissingBrands: wizardAutoCreateBrands,
     defaultBrandId: wizardDefaultBrandId,
     importDocsOfflineByDefault: wizardImportDocsOffline,
@@ -639,7 +644,20 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.ean13.toLowerCase().includes(q) ||
-        (p.manufacturerCode || '').toLowerCase().includes(q);
+        (p.manufacturerCode || '').toLowerCase().includes(q) ||
+        (p.supplierSku || '').toLowerCase().includes(q) ||
+        (p.supplierEan13 || '').toLowerCase().includes(q) ||
+        (p.supplierMpn || '').toLowerCase().includes(q) ||
+        (p.supplierLinks || []).some((sl) => (sl.supplierSku || '').toLowerCase().includes(q)) ||
+        (p.variants || []).some(
+          (v) =>
+            (v.sku || '').toLowerCase().includes(q) ||
+            (v.ean13 || '').toLowerCase().includes(q) ||
+            (v.manufacturerCode || '').toLowerCase().includes(q) ||
+            (v.supplierSku || '').toLowerCase().includes(q) ||
+            (v.supplierEan13 || '').toLowerCase().includes(q) ||
+            (v.supplierMpn || '').toLowerCase().includes(q)
+        );
       if (!matchesSearch) return false;
 
       const matchesCat =
@@ -1008,7 +1026,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           { id: 'all_drafts' as CatalogTab, label: `Tous les brouillons (${allDraftsCount})` },
           { id: 'categories' as CatalogTab, label: `Catégorie & Sous-cat. (${data.categories.length})` },
           { id: 'combinations' as CatalogTab, label: 'Déclinaisons & Caractéristiques' },
-          { id: 'stock_alerts' as CatalogTab, label: 'Alertes retour en stock' },
         ],
         uiCfg,
         getAttachedTabModules(data.modules || [], 'catalog', uiCfg)
@@ -1065,9 +1082,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     ? `Catégorie & Sous-cat. (${data.categories.length})`
                     : activeTab === 'combinations'
                       ? 'Déclinaisons & Caractéristiques'
-                      : activeTab === 'stock_alerts'
-                        ? 'Alertes retour en stock'
-                        : `Produits (${publishedProducts.length})`}
+                      : `Produits (${publishedProducts.length})`}
             </div>
           )
         ) : (
@@ -1849,7 +1864,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                           }}
                                           className={`truncate text-left ${act !== 'none' ? 'hover:text-blue-700 hover:underline cursor-pointer' : 'cursor-default'}`}
                                         >
-                                          {p.name}
+                                          <HighlightText text={p.name} query={deferredSearch} />
                                         </button>
                                         {p.isPack && (
                                           <span className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded shrink-0">
@@ -1858,13 +1873,40 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                         )}
                                       </div>
                                       <div className="text-[11px] font-mono text-slate-500 flex flex-wrap items-center gap-1.5">
-                                        <span className="font-semibold text-slate-700">{p.sku}</span>
-                                        {det && p.ean13 && <span>· {p.ean13}</span>}
-                                        {det && p.manufacturerCode && <span className="text-indigo-700">· MPN {p.manufacturerCode}</span>}
+                                        <span className="font-semibold text-slate-700">
+                                          <HighlightText text={p.sku} query={deferredSearch} />
+                                        </span>
+                                        {det && p.ean13 && (
+                                          <span>
+                                            · <HighlightText text={p.ean13} query={deferredSearch} />
+                                          </span>
+                                        )}
+                                        {det && p.manufacturerCode && (
+                                          <span className="text-indigo-700">
+                                            · MPN <HighlightText text={p.manufacturerCode} query={deferredSearch} />
+                                          </span>
+                                        )}
                                         {det && p.variants.length > 0 && (
                                           <span className="font-sans text-slate-400">· {p.variants.length} décl.</span>
                                         )}
                                       </div>
+                                      {deferredSearch.trim() && (() => {
+                                        const supMatches = getMatchedSupplierIdentifiers(p, deferredSearch);
+                                        if (supMatches.length === 0) return null;
+                                        return (
+                                          <div className="flex flex-wrap gap-1 mt-0.5">
+                                            {supMatches.slice(0, 3).map((m, mi) => (
+                                              <span
+                                                key={mi}
+                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-yellow-100 border border-yellow-300 text-[10px] font-mono text-slate-900"
+                                              >
+                                                <span className="font-sans font-semibold text-slate-700">{m.label} :</span>
+                                                <HighlightText text={m.value} query={deferredSearch} />
+                                              </span>
+                                            ))}
+                                          </div>
+                                        );
+                                      })()}
                                       {(activeVideosCount > 0 || activeManualsForProd.length > 0) && (
                                         <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                           {activeVideosCount > 0 && firstPreviewVideo && (
@@ -3358,16 +3400,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
 
 
-      {/* TAB ALERTES RETOUR EN STOCK ([P2-2]) */}
-      {!activeExtraCatalogTab && activeTab === 'stock_alerts' && (
-        <StockAlertsAdminPanel
-          canWrite={canWrite}
-          canDelete={canDelete}
-          onToast={onToast}
-          requestDelete={requestDelete}
-        />
-      )}
-
       {/* TAB COMBINAISONS & CARACTERISTIQUES (déplacé dans le menu Catalogue) */}
       {activeTab === 'combinations' && (
         <CombinationsManagerView
@@ -3764,7 +3796,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         <SlidersHorizontal className="w-3.5 h-3.5 text-slate-600" />
                         <span>Options d&apos;import &amp; conformité produit</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                         <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer bg-white border border-slate-200 rounded-md px-2.5 py-2">
                           <input
                             type="checkbox"
@@ -3773,6 +3805,15 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           />
                           <Barcode className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                           <span>Générer EAN-13 (produits &amp; variantes)</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 font-medium text-indigo-800 cursor-pointer bg-indigo-50 border border-indigo-200 rounded-md px-2.5 py-2">
+                          <input
+                            type="checkbox"
+                            checked={wizardGenerateMpn}
+                            onChange={(e) => setWizardGenerateMpn(e.target.checked)}
+                          />
+                          <Barcode className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>Générer le code MPN (produits &amp; variantes)</span>
                         </label>
                         <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer bg-white border border-slate-200 rounded-md px-2.5 py-2">
                           <input
@@ -4200,6 +4241,9 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     sku: product?.sku || `SKU-${Math.floor(10000 + Math.random() * 89999)}`,
     ean13: product?.ean13 || '',
     manufacturerCode: product?.manufacturerCode || '',
+    supplierSku: product?.supplierSku || '',
+    supplierEan13: product?.supplierEan13 || '',
+    supplierMpn: product?.supplierMpn || '',
     name: product?.name || '',
     slug: product?.slug || '',
     shortDescription: product?.shortDescription || '',
@@ -4603,6 +4647,52 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     [form.sku, variants, data.products, persistedProductId]
   );
 
+  const editorEanDuplicate = useMemo(
+    () => findCatalogEanDuplicate(form.ean13, data.products, persistedProductId),
+    [form.ean13, data.products, persistedProductId]
+  );
+  const editorSupSkuDuplicate = useMemo(
+    () => findCatalogSupplierIdentifierDuplicate('supplierSku', form.supplierSku, data.products, persistedProductId),
+    [form.supplierSku, data.products, persistedProductId]
+  );
+  const editorSupEanDuplicate = useMemo(
+    () => findCatalogSupplierIdentifierDuplicate('supplierEan13', form.supplierEan13, data.products, persistedProductId),
+    [form.supplierEan13, data.products, persistedProductId]
+  );
+  const editorSupMpnDuplicate = useMemo(
+    () => findCatalogSupplierIdentifierDuplicate('supplierMpn', form.supplierMpn, data.products, persistedProductId),
+    [form.supplierMpn, data.products, persistedProductId]
+  );
+  const editorSupplierBlockers = useMemo(() => {
+    const sup = data.suppliers.find((s) => s.id === form.defaultSupplierId);
+    if (!sup?.moduleCode) return [];
+    const mod = (data.modules || []).find((m) => m.code === sup.moduleCode && m.isEnabled);
+    if (!mod) return [];
+    const cfg = extractSupplierBlacklistConfig(mod.config as any, sup.name);
+    const catName = data.categories.find((c) => c.id === form.categoryId)?.name || '';
+    const brandName = data.brands.find((b) => b.id === form.brandId)?.name || '';
+    return evaluateSupplierImportBlockRules(
+      {
+        name: form.name,
+        description: `${form.shortDescription} ${form.description}`,
+        sku: form.sku,
+        supplierSku: form.supplierSku,
+        categoryName: catName,
+        brandName,
+        variantSkus: variants.map((v) => v.sku),
+      },
+      cfg
+    );
+  }, [data.suppliers, data.modules, data.categories, data.brands, form, variants]);
+
+  const editorHasBlockingConflict =
+    editorSkuDuplicate.hasDuplicate ||
+    Boolean(editorEanDuplicate) ||
+    Boolean(editorSupSkuDuplicate) ||
+    Boolean(editorSupEanDuplicate) ||
+    Boolean(editorSupMpnDuplicate) ||
+    editorSupplierBlockers.length > 0;
+
   const requiredFieldsCfg = useMemo(
     () => normalizeProductRequiredFieldsConfig(data.company?.productRequiredFieldsConfig),
     [data.company?.productRequiredFieldsConfig]
@@ -4643,6 +4733,18 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     }
     if (editorSkuDuplicate.hasDuplicate) {
       onToast(DUPLICATE_SKU_BLOCK_MESSAGE, 'error');
+      return;
+    }
+    if (editorEanDuplicate) {
+      onToast(`Enregistrement bloqué : doublon EAN-13 boutique « ${form.ean13} » (${editorEanDuplicate.matchedProductName}).`, 'error');
+      return;
+    }
+    if (editorSupSkuDuplicate || editorSupEanDuplicate || editorSupMpnDuplicate) {
+      onToast('Enregistrement bloqué : doublon d’identifiant fournisseur déjà présent dans le catalogue.', 'error');
+      return;
+    }
+    if (editorSupplierBlockers.length > 0) {
+      onToast(`Enregistrement bloqué par règle fournisseur : ${editorSupplierBlockers[0].reason}`, 'error');
       return;
     }
     const reqCheck = validateProductRequiredFields(
@@ -5262,16 +5364,16 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
             <div className="space-y-4 border-l border-slate-200 pl-0 lg:pl-6">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Référence SKU{isFieldRequired('sku') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                  Référence SKU (Notre boutique){isFieldRequired('sku') && <span className="text-red-600 font-bold ml-0.5">*</span>}
                 </label>
                 <input
                   type="text"
                   value={form.sku}
                   onChange={(e) => setForm({ ...form, sku: e.target.value })}
-                  className={`w-full px-3 py-2 text-sm border rounded-md font-mono ${
+                  className={`w-full px-3 py-2 text-sm font-bold border rounded-md font-mono ${
                     editorSkuDuplicate.hasDuplicate
-                      ? 'border-red-500 ring-1 ring-red-500 bg-red-50/40 text-red-900'
-                      : 'border-slate-300'
+                      ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                      : 'border-slate-300 bg-white text-slate-900'
                   }`}
                 />
                 {editorSkuDuplicate.hasDuplicate && (
@@ -5279,11 +5381,32 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     {DUPLICATE_SKU_BLOCK_MESSAGE}
                   </p>
                 )}
+                <div className="mt-1.5 pl-2 border-l-2 border-slate-200">
+                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                    SKU Fournisseur (réel — usage interne employé uniquement)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.supplierSku}
+                    onChange={(e) => setForm({ ...form, supplierSku: e.target.value })}
+                    placeholder="Référence SKU d’origine chez le fournisseur"
+                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                      editorSupSkuDuplicate
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                    }`}
+                  />
+                  {editorSupSkuDuplicate && (
+                    <p className="mt-0.5 text-[10px] font-semibold text-red-700">
+                      Doublon SKU fournisseur : déjà présent sur « {editorSupSkuDuplicate.matchedProductName} » ({editorSupSkuDuplicate.matchedProductSku}).
+                    </p>
+                  )}
+                </div>
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-medium text-slate-700">
-                    Code-barres EAN-13{isFieldRequired('ean13') && <span className="text-red-600 font-bold ml-0.5">*</span>}
+                    Code-barres EAN-13 (Notre boutique){isFieldRequired('ean13') && <span className="text-red-600 font-bold ml-0.5">*</span>}
                   </label>
                   <button
                     type="button"
@@ -5301,8 +5424,38 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   value={form.ean13}
                   onChange={(e) => setForm({ ...form, ean13: e.target.value })}
                   placeholder="3760284910000"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                  className={`w-full px-3 py-2 text-sm font-bold border rounded-md font-mono ${
+                    editorEanDuplicate
+                      ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                      : 'border-slate-300 bg-white text-slate-900'
+                  }`}
                 />
+                {editorEanDuplicate && (
+                  <p className="mt-1 text-[11px] font-semibold text-red-700">
+                    Doublon EAN-13 : déjà présent sur « {editorEanDuplicate.matchedProductName} » ({editorEanDuplicate.matchedProductSku}).
+                  </p>
+                )}
+                <div className="mt-1.5 pl-2 border-l-2 border-slate-200">
+                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                    EAN Fournisseur (réel — jamais affiché sur la vitrine)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.supplierEan13}
+                    onChange={(e) => setForm({ ...form, supplierEan13: e.target.value })}
+                    placeholder="EAN d’origine du fournisseur"
+                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                      editorSupEanDuplicate
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                    }`}
+                  />
+                  {editorSupEanDuplicate && (
+                    <p className="mt-0.5 text-[10px] font-semibold text-red-700">
+                      Doublon EAN fournisseur : déjà présent sur « {editorSupEanDuplicate.matchedProductName} » ({editorSupEanDuplicate.matchedProductSku}).
+                    </p>
+                  )}
+                </div>
               </div>
               {(() => {
                 const mpnMod = data.modules.find((m) => m.code === 'manufacturer_code_mpn');
@@ -5312,7 +5465,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                 return (
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-medium text-slate-700">Code Fabricant (MPN)</label>
+                      <label className="block text-xs font-medium text-slate-700">Code Fabricant / MPN (Notre boutique)</label>
                       <button
                         type="button"
                         onClick={handleGenerateMpn}
@@ -5334,14 +5487,50 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                         })
                       }
                       placeholder="ex: MPN-CHR-44-TI (référence constructeur)"
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+                      className="w-full px-3 py-2 text-sm font-bold border border-slate-300 rounded-md font-mono bg-white text-slate-900"
                     />
+                    <div className="mt-1.5 pl-2 border-l-2 border-slate-200">
+                      <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                        MPN Fournisseur (réel — usage interne uniquement)
+                      </label>
+                      <input
+                        type="text"
+                        value={form.supplierMpn}
+                        onChange={(e) => setForm({ ...form, supplierMpn: e.target.value })}
+                        placeholder="MPN d’origine du fournisseur"
+                        className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                          editorSupMpnDuplicate
+                            ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                            : 'border-slate-200 bg-slate-50 text-slate-700'
+                        }`}
+                      />
+                      {editorSupMpnDuplicate && (
+                        <p className="mt-0.5 text-[10px] font-semibold text-red-700">
+                          Doublon MPN fournisseur : déjà présent sur « {editorSupMpnDuplicate.matchedProductName} » ({editorSupMpnDuplicate.matchedProductSku}).
+                        </p>
+                      )}
+                    </div>
                     <p className="text-[10px] text-slate-400 mt-1">
-                      Référence constructeur distincte de l’EAN-13 — transmise vers Amazon, Cdiscount, ManoMano, eBay, Fnac et Google Shopping.
+                      Seuls nos identifiants boutique (SKU / EAN-13 / MPN) sont exposés sur la vitrine et les flux marketplaces.
                     </p>
                   </div>
                 );
               })()}
+              {editorSupplierBlockers.length > 0 && (
+                <div className="p-2.5 rounded-lg border border-red-400 bg-red-50 text-red-900 text-xs space-y-1">
+                  <div className="font-bold">Blocage règle fournisseur actif ({editorSupplierBlockers.length}) :</div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                    {editorSupplierBlockers.map((b, bi) => (
+                      <li key={bi}>{b.reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {editorHasBlockingConflict && (
+                <div className="p-2 rounded bg-red-600 text-white text-[11px] font-bold">
+                  Enregistrement bloqué tant que les doublons ou exclusions ci-dessus ne sont pas corrigés.
+                </div>
+              )}
 
               {/* Poids & Dimensions (déplacé au-dessus de Catégorie principale) */}
               <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">

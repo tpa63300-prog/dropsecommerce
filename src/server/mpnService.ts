@@ -316,12 +316,31 @@ export async function resolveAutoMpnForProduct(params: {
   categoryName?: string;
   supplierCode?: string;
   existingCodes?: Set<string>;
+  forceGenerate?: boolean;
 }): Promise<string> {
   const mod = await getMpnModuleRecord();
   const provided = normalizeMpnValue(params.providedMpn || '', mod.settings);
 
-  if (!mod.isEnabled) {
+  if (!mod.isEnabled && !params.forceGenerate) {
     return provided;
+  }
+
+  if (params.forceGenerate) {
+    if (provided && !mod.settings.overwriteExisting && params.source !== 'import' && params.source !== 'bulk') {
+      return provided;
+    }
+    const res = await generateNextMpnCode({
+      brandId: params.brandId,
+      categoryId: params.categoryId,
+      supplierId: params.supplierId,
+      brandName: params.brandName,
+      categoryName: params.categoryName,
+      supplierCode: params.supplierCode,
+      sku: params.sku,
+      reserve: true,
+      existingCodes: params.existingCodes,
+    });
+    return res.mpn;
   }
 
   const shouldAuto =

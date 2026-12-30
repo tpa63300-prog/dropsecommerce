@@ -42,12 +42,9 @@ export const ADMIN_MENU_CATALOG: AdminMenuCatalogItem[] = [
   { id: 'catalog', label: 'Catalogue', group: 'Vendre' },
   { id: 'customers', label: 'Clients', group: 'Vendre' },
   { id: 'documents', label: 'Documents PDF', group: 'Vendre' },
-  { id: 'dropship_suppliers', label: 'Fournisseurs dropship', group: 'Vendre' },
-  { id: 'marketplaces_google', label: 'Marketplaces & Google', group: 'Vendre' },
-  { id: 'promotions', label: 'Promotions & Codes', group: 'Vendre' },
-  { id: 'newsletter', label: 'Newsletter', group: 'Vendre' },
-  { id: 'reviews', label: 'Évaluations', group: 'Vendre' },
-  { id: 'ai', label: 'IA / SEO', group: 'Vendre' },
+  { id: 'dropship_suppliers', label: 'Section Fournisseurs', group: 'Vendre' },
+  { id: 'marketplaces_google', label: 'Section Marketplaces', group: 'Vendre' },
+  { id: 'sales_tools', label: 'Outils de ventes', group: 'Vendre' },
   { id: 'sav', label: 'SAV', group: 'Opérations & Relation Client' },
   { id: 'accounting', label: 'Comptabilité EBP', group: 'Opérations & Relation Client' },
   { id: 'modules', label: 'Modules', group: 'Configurer' },
@@ -99,14 +96,23 @@ export const ADMIN_MENU_TABS: Record<string, AdminMenuTabOption[]> = {
     { key: 'all_drafts', label: 'Tous les brouillons' },
     { key: 'categories', label: 'Catégorie & Sous-cat.' },
     { key: 'combinations', label: 'Déclinaisons & Caractéristiques' },
-    { key: 'stock_alerts', label: 'Alertes retour en stock' },
   ],
   dropship_suppliers: [
+    { key: 'all_active_suppliers', label: 'Tous les fournisseurs actifs & Manuels' },
+    { key: 'supplier_purchases', label: 'Achat chez Fournisseurs' },
     { key: 'import_rules_sync', label: 'Règles et MAJ à l’import' },
     { key: 'dropship_tools', label: 'Outils & Contrôles Dropshipping' },
   ],
   marketplaces_google: [
     { key: 'export_rules_sync', label: 'Règles et MAJ à l’export' },
+  ],
+  sales_tools: [
+    { key: 'promotions', label: 'Promotions & Codes' },
+    { key: 'newsletter', label: 'Newsletter' },
+    { key: 'reviews', label: 'Évaluations' },
+    { key: 'ai', label: 'IA / SEO' },
+    { key: 'abandoned_carts', label: 'Paniers abandonnés' },
+    { key: 'stock_alerts', label: 'Alertes retour en stock' },
   ],
   sav: [
     { key: 'inbox', label: 'Boîte SAV unifiée' },
@@ -197,10 +203,10 @@ export function getRecommendedPlacement(mod: ErpModule): RecommendedPlacement {
   if (code === 'ai_central_hub') {
     return {
       isNaturallyBackground: false,
-      reason: 'Hub IA centralisé : piloté directement depuis le menu unifié « IA / SEO ».',
-      suggestedTabMenuId: 'ai',
+      reason: 'Hub IA centralisé : piloté directement depuis « Outils de ventes › IA / SEO ».',
+      suggestedTabMenuId: 'sales_tools',
       suggestedGroup: 'Vendre',
-      suggestedAnchorMenuId: 'ai',
+      suggestedAnchorMenuId: 'sales_tools',
     };
   }
 
@@ -227,7 +233,7 @@ export function getRecommendedPlacement(mod: ErpModule): RecommendedPlacement {
   if (cat === 'marketplace_connector' || code.toLowerCase().includes('google')) {
     return {
       isNaturallyBackground: false,
-      reason: 'Connecteur Marketplace / Google : placez-le en onglet dans « Marketplaces & Google » pour le piloter depuis son cockpit dédié.',
+      reason: 'Connecteur Marketplace / Google : placez-le en onglet dans « Section Marketplaces » pour le piloter depuis son cockpit dédié.',
       suggestedTabMenuId: 'marketplaces_google',
       suggestedGroup: 'Vendre',
       suggestedAnchorMenuId: 'marketplaces_google',
@@ -237,7 +243,7 @@ export function getRecommendedPlacement(mod: ErpModule): RecommendedPlacement {
   if (cat === 'supplier_connector' || cat === 'warehouse_stock') {
     return {
       isNaturallyBackground: false,
-      reason: 'Fournisseur dropshipping / stock : placez-le en onglet dans « Fournisseurs dropship » pour centraliser tous ses réglages.',
+      reason: 'Fournisseur dropshipping / stock : placez-le en onglet dans « Section Fournisseurs » pour centraliser tous ses réglages.',
       suggestedTabMenuId: 'dropship_suppliers',
       suggestedGroup: 'Vendre',
       suggestedAnchorMenuId: 'dropship_suppliers',
@@ -257,17 +263,17 @@ export function getRecommendedPlacement(mod: ErpModule): RecommendedPlacement {
   if (cat === 'reviews') {
     return {
       isNaturallyBackground: false,
-      reason: 'Avis & Évaluations : idéal en onglet dans « Évaluations » ou en menu dédié dans Vendre.',
-      suggestedTabMenuId: 'reviews',
+      reason: 'Avis & Évaluations : idéal en onglet dans « Outils de ventes › Évaluations » ou en menu dédié dans Vendre.',
+      suggestedTabMenuId: 'sales_tools',
       suggestedGroup: 'Vendre',
-      suggestedAnchorMenuId: 'reviews',
+      suggestedAnchorMenuId: 'sales_tools',
     };
   }
 
   if (cat === 'seo') {
     return {
       isNaturallyBackground: false,
-      reason: 'Module SEO & Contenu : affiché automatiquement en onglet dans « Marketplaces & Google » dès qu’il est activé.',
+      reason: 'Module SEO & Contenu : affiché automatiquement en onglet dans « Section Marketplaces » dès qu’il est activé.',
       suggestedTabMenuId: 'marketplaces_google',
       suggestedGroup: 'Vendre',
       suggestedAnchorMenuId: 'marketplaces_google',
@@ -287,7 +293,7 @@ export function getRecommendedPlacement(mod: ErpModule): RecommendedPlacement {
   if (cat === 'marketing') {
     return {
       isNaturallyBackground: false,
-      reason: 'Module Google Ads & Acquisition : affiché automatiquement en onglet dans « Marketplaces & Google » dès qu’il est activé.',
+      reason: 'Module Google Ads & Acquisition : affiché automatiquement en onglet dans « Section Marketplaces » dès qu’il est activé.',
       suggestedTabMenuId: 'marketplaces_google',
       suggestedGroup: 'Vendre',
       suggestedAnchorMenuId: 'marketplaces_google',
@@ -297,10 +303,10 @@ export function getRecommendedPlacement(mod: ErpModule): RecommendedPlacement {
   if (cat === 'conversion_ux') {
     return {
       isNaturallyBackground: false,
-      reason: 'Conversion & UX : idéal en onglet dans « Promotions & Codes » ou « Marketplaces & Google ».',
-      suggestedTabMenuId: 'promotions',
+      reason: 'Conversion & UX : idéal en onglet dans « Outils de ventes » ou « Section Marketplaces ».',
+      suggestedTabMenuId: 'sales_tools',
       suggestedGroup: 'Vendre',
-      suggestedAnchorMenuId: 'promotions',
+      suggestedAnchorMenuId: 'sales_tools',
     };
   }
 

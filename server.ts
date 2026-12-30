@@ -1086,6 +1086,10 @@ async function startServer() {
     sku: z.string().min(1),
     ean13: z.string().default(''),
     manufacturerCode: z.string().default(''),
+    supplierSku: z.string().default(''),
+    supplierEan13: z.string().default(''),
+    supplierMpn: z.string().default(''),
+    autoGenerateMpn: z.boolean().optional(),
     name: z.string().min(1),
     slug: z.string().optional(),
     shortDescription: z.string().default(''),
@@ -1197,6 +1201,9 @@ async function startServer() {
       sku: z.string().min(1),
       ean13: z.string().default(''),
       manufacturerCode: z.string().default(''),
+      supplierSku: z.string().default(''),
+      supplierEan13: z.string().default(''),
+      supplierMpn: z.string().default(''),
       label: z.string().min(1),
       attributes: z.record(z.string(), z.string()).default({}),
       purchasePriceHt: z.number().min(0).default(0),
@@ -1325,6 +1332,9 @@ async function startServer() {
             sku: v.sku.trim(),
             ean13: finalVarEan,
             manufacturerCode: finalVarMpn,
+            supplierSku: (v.supplierSku || '').trim(),
+            supplierEan13: (v.supplierEan13 || '').trim(),
+            supplierMpn: (v.supplierMpn || '').trim(),
             label: v.label.trim(),
             attributes: v.attributes,
             purchasePriceHt: v.purchasePriceHt,
@@ -1399,38 +1409,71 @@ async function startServer() {
     }
   }
 
-  const DUPLICATE_SKU_BLOCK_MSG = 'Import bloqué : Doublon SKU déjà présent dans le catalogue';
+  const DUPLICATE_SKU_BLOCK_MSG = 'Import / enregistrement bloqué : Doublon SKU, EAN-13 ou référence fournisseur déjà présent dans le catalogue.';
 
   async function checkCatalogSkuConflicts(
     mainSku: string,
     variantSkus: string[],
     supplierSkus: string[],
-    excludeProductId?: number | null
-  ): Promise<{ conflict: boolean; conflictingSku?: string }> {
+    excludeProductId?: number | null,
+    extraChecks?: {
+      mainEan13?: string;
+      variantEans?: string[];
+      supplierEans?: string[];
+      supplierMpns?: string[];
+    }
+  ): Promise<{ conflict: boolean; conflictingSku?: string; reason?: string }> {
     const [allProds, allVars, allLinks] = await Promise.all([
-      db.select({ id: products.id, sku: products.sku, externalProductId: products.externalProductId }).from(products),
-      db.select({ productId: productVariants.productId, sku: productVariants.sku }).from(productVariants),
+      db.select({
+        id: products.id,
+        sku: products.sku,
+        ean13: products.ean13,
+        supplierSku: products.supplierSku,
+        supplierEan13: products.supplierEan13,
+        supplierMpn: products.supplierMpn,
+        externalProductId: products.externalProductId,
+      }).from(products),
+      db.select({
+        productId: productVariants.productId,
+        sku: productVariants.sku,
+        ean13: productVariants.ean13,
+        supplierSku: productVariants.supplierSku,
+        supplierEan13: productVariants.supplierEan13,
+        supplierMpn: productVariants.supplierMpn,
+      }).from(productVariants),
       db.select({ productId: productSupplierLinks.productId, supplierSku: productSupplierLinks.supplierSku }).from(productSupplierLinks),
     ]);
 
-    const existingSet = new Set<string>();
+    const existingSkuSet = new Set<string>();
+    const existingEanSet = new Set<string>();
+    const existingSupSkuSet = new Set<string>();
+    const existingSupEanSet = new Set<string>();
+    const existingSupMpnSet = new Set<string>();
     for (const p of allProds) {
       if (excludeProductId != null && p.id === excludeProductId) continue;
-      if (p.sku?.trim()) existingSet.add(p.sku.trim().toUpperCase());
-      if (p.externalProductId?.trim()) existingSet.add(p.externalProductId.trim().toUpperCase());
+      if (p.sku?.trim()) existingSkuSet.add(p.sku.trim().toUpperCase());
+      if (p.externalProductId?.trim()) existingSkuSet.add(p.externalProductId.trim().toUpperCase());
+      if (p.ean13?.trim()) existingEanSet.add(p.ean13.trim().toUpperCase());
+      if (p.supplierSku?.trim()) existingSupSkuSet.add(p.supplierSku.trim().toUpperCase());
+      if (p.supplierEan13?.trim()) existingSupEanSet.add(p.supplierEan13.trim().toUpperCase());
+      if (p.supplierMpn?.trim()) existingSupMpnSet.add(p.supplierMpn.trim().toUpperCase());
     }
     for (const v of allVars) {
       if (excludeProductId != null && v.productId === excludeProductId) continue;
-      if (v.sku?.trim()) existingSet.add(v.sku.trim().toUpperCase());
+      if (v.sku?.trim()) existingSkuSet.add(v.sku.trim().toUpperCase());
+      if (v.ean13?.trim()) existingEanSet.add(v.ean13.trim().toUpperCase());
+      if (v.supplierSku?.trim()) existingSupSkuSet.add(v.supplierSku.trim().toUpperCase());
+      if (v.supplierEan13?.trim()) existingSupEanSet.add(v.supplierEan13.trim().toUpperCase());
+      if (v.supplierMpn?.trim()) existingSupMpnSet.add(v.supplierMpn.trim().toUpperCase());
     }
     for (const l of allLinks) {
       if (excludeProductId != null && l.productId === excludeProductId) continue;
-      if (l.supplierSku?.trim()) existingSet.add(l.supplierSku.trim().toUpperCase());
+      if (l.supplierSku?.trim()) existingSupSkuSet.add(l.supplierSku.trim().toUpperCase());
     }
 
     const normMain = mainSku.trim().toUpperCase();
-    if (normMain && existingSet.has(normMain)) {
-      return { conflict: true, conflictingSku: mainSku.trim() };
+    if (normMain && (existingSkuSet.has(normMain) || existingSupSkuSet.has(normMain))) {
+      return { conflict: true, conflictingSku: mainSku.trim(), reason: `Doublon SKU boutique détecté : « ${mainSku.trim()} » existe déjà.` };
     }
 
     const localSeen = new Set<string>();
@@ -1439,8 +1482,8 @@ async function startServer() {
     for (const rawVarSku of variantSkus) {
       const normVar = rawVarSku.trim().toUpperCase();
       if (!normVar) continue;
-      if (existingSet.has(normVar) || localSeen.has(normVar)) {
-        return { conflict: true, conflictingSku: rawVarSku.trim() };
+      if (existingSkuSet.has(normVar) || localSeen.has(normVar)) {
+        return { conflict: true, conflictingSku: rawVarSku.trim(), reason: `Doublon SKU déclinaison détecté : « ${rawVarSku.trim()} » existe déjà.` };
       }
       localSeen.add(normVar);
     }
@@ -1448,8 +1491,38 @@ async function startServer() {
     for (const rawSupSku of supplierSkus) {
       const normSup = rawSupSku.trim().toUpperCase();
       if (!normSup) continue;
-      if (existingSet.has(normSup)) {
-        return { conflict: true, conflictingSku: rawSupSku.trim() };
+      if (existingSupSkuSet.has(normSup) || existingSkuSet.has(normSup)) {
+        return { conflict: true, conflictingSku: rawSupSku.trim(), reason: `Doublon SKU fournisseur détecté : « ${rawSupSku.trim()} » existe déjà.` };
+      }
+    }
+
+    const eansToCheck = [
+      ...(extraChecks?.mainEan13 ? [extraChecks.mainEan13] : []),
+      ...(extraChecks?.variantEans || []),
+    ];
+    const localEanSeen = new Set<string>();
+    for (const rawEan of eansToCheck) {
+      const normEan = rawEan.trim().toUpperCase();
+      if (!normEan) continue;
+      if (existingEanSet.has(normEan) || localEanSeen.has(normEan)) {
+        return { conflict: true, conflictingSku: rawEan.trim(), reason: `Doublon EAN-13 boutique détecté : « ${rawEan.trim()} » existe déjà.` };
+      }
+      localEanSeen.add(normEan);
+    }
+
+    for (const rawSupEan of extraChecks?.supplierEans || []) {
+      const norm = rawSupEan.trim().toUpperCase();
+      if (!norm) continue;
+      if (existingSupEanSet.has(norm) || existingEanSet.has(norm)) {
+        return { conflict: true, conflictingSku: rawSupEan.trim(), reason: `Doublon EAN fournisseur détecté : « ${rawSupEan.trim()} » existe déjà.` };
+      }
+    }
+
+    for (const rawSupMpn of extraChecks?.supplierMpns || []) {
+      const norm = rawSupMpn.trim().toUpperCase();
+      if (!norm) continue;
+      if (existingSupMpnSet.has(norm)) {
+        return { conflict: true, conflictingSku: rawSupMpn.trim(), reason: `Doublon MPN fournisseur détecté : « ${rawSupMpn.trim()} » existe déjà.` };
       }
     }
 
@@ -1472,13 +1545,28 @@ async function startServer() {
         d.sku,
         (d.variants || []).map((v) => v.sku),
         [
+          ...(d.supplierSku ? [d.supplierSku] : []),
           ...(d.externalProductId ? [d.externalProductId] : []),
           ...(d.supplierLinks || []).map((l) => l.supplierSku),
-        ]
+          ...(d.variants || []).map((v) => v.supplierSku || '').filter(Boolean),
+        ],
+        null,
+        {
+          mainEan13: d.ean13,
+          variantEans: (d.variants || []).map((v) => v.ean13 || '').filter(Boolean),
+          supplierEans: [
+            ...(d.supplierEan13 ? [d.supplierEan13] : []),
+            ...(d.variants || []).map((v) => v.supplierEan13 || '').filter(Boolean),
+          ],
+          supplierMpns: [
+            ...(d.supplierMpn ? [d.supplierMpn] : []),
+            ...(d.variants || []).map((v) => v.supplierMpn || '').filter(Boolean),
+          ],
+        }
       );
       if (skuConflict.conflict) {
         return res.status(409).json({
-          error: DUPLICATE_SKU_BLOCK_MSG,
+          error: skuConflict.reason || DUPLICATE_SKU_BLOCK_MSG,
           conflictingSku: skuConflict.conflictingSku,
         });
       }
@@ -1504,11 +1592,12 @@ async function startServer() {
       });
       const resolvedMpn = await resolveAutoMpnForProduct({
         providedMpn: d.manufacturerCode,
-        source: 'create',
+        source: d.autoGenerateMpn ? 'import' : 'create',
         sku: d.sku.trim(),
         brandId: d.brandId ?? null,
         categoryId: resolvedCats.categoryId ?? null,
         supplierId: d.defaultSupplierId ?? null,
+        forceGenerate: Boolean(d.autoGenerateMpn),
       });
 
       const reqCheck = validateProductRequiredFields(
@@ -1542,6 +1631,9 @@ async function startServer() {
           sku: d.sku.trim(),
           ean13: resolvedEan.ean13,
           manufacturerCode: resolvedMpn,
+          supplierSku: (d.supplierSku || '').trim(),
+          supplierEan13: (d.supplierEan13 || '').trim(),
+          supplierMpn: (d.supplierMpn || '').trim(),
           name: d.name.trim(),
           slug: d.slug?.trim() || slugify(d.name),
           shortDescription: sanitizeRichHtml(d.shortDescription),
@@ -1636,12 +1728,28 @@ async function startServer() {
       const skuConflict = await checkCatalogSkuConflicts(
         d.sku,
         (d.variants || []).map((v) => v.sku),
-        (d.supplierLinks || []).map((l) => l.supplierSku),
-        id
+        [
+          ...(d.supplierSku ? [d.supplierSku] : []),
+          ...(d.supplierLinks || []).map((l) => l.supplierSku),
+          ...(d.variants || []).map((v) => v.supplierSku || '').filter(Boolean),
+        ],
+        id,
+        {
+          mainEan13: d.ean13,
+          variantEans: (d.variants || []).map((v) => v.ean13 || '').filter(Boolean),
+          supplierEans: [
+            ...(d.supplierEan13 ? [d.supplierEan13] : []),
+            ...(d.variants || []).map((v) => v.supplierEan13 || '').filter(Boolean),
+          ],
+          supplierMpns: [
+            ...(d.supplierMpn ? [d.supplierMpn] : []),
+            ...(d.variants || []).map((v) => v.supplierMpn || '').filter(Boolean),
+          ],
+        }
       );
       if (skuConflict.conflict) {
         return res.status(409).json({
-          error: DUPLICATE_SKU_BLOCK_MSG,
+          error: skuConflict.reason || DUPLICATE_SKU_BLOCK_MSG,
           conflictingSku: skuConflict.conflictingSku,
         });
       }
@@ -1685,6 +1793,9 @@ async function startServer() {
           sku: d.sku.trim(),
           ean13: d.ean13.trim(),
           manufacturerCode: (d.manufacturerCode || '').trim(),
+          supplierSku: (d.supplierSku || '').trim(),
+          supplierEan13: (d.supplierEan13 || '').trim(),
+          supplierMpn: (d.supplierMpn || '').trim(),
           name: d.name.trim(),
           slug: d.slug?.trim() || slugify(d.name),
           shortDescription: sanitizeRichHtml(d.shortDescription),

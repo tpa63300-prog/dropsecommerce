@@ -29,6 +29,7 @@ import type { BootstrapData, SupplierRestockDocumentMeta } from '../types/erp';
 import { downloadSupplierRestockPdf, type RestockPdfOrder } from '../lib/supplierRestockPdf';
 import { convertFileToPdfDataUrl } from '../lib/pdfGenerator';
 import type { DeleteRequest } from './ConfirmDeleteModal';
+import { HighlightText } from './HighlightText.tsx';
 
 interface RestockOrderItem {
   id?: number;
@@ -1418,18 +1419,18 @@ export const SupplierPurchasesView: React.FC<Props> = ({
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-bold text-slate-900 truncate">
-                          {p.productName}
+                          <HighlightText text={p.productName} query={productQuery} />
                           {p.variantLabel && (
                             <span className="ml-1.5 px-1.5 py-0.5 text-[10px] bg-indigo-100 text-indigo-800 rounded">
-                              {p.variantLabel}
+                              <HighlightText text={p.variantLabel} query={productQuery} />
                             </span>
                           )}
                         </div>
                         <div className="text-[10.5px] font-mono text-slate-500 flex flex-wrap gap-2 mt-0.5">
-                          <span>SKU: {p.ourSku}</span>
-                          {p.supplierSku && <span>Fourn: {p.supplierSku}</span>}
-                          {p.ean13 && <span>EAN: {p.ean13}</span>}
-                          {p.manufacturerCode && <span>MPN: {p.manufacturerCode}</span>}
+                          <span>SKU: <HighlightText text={p.ourSku} query={productQuery} /></span>
+                          {p.supplierSku && <span>Fourn: <HighlightText text={p.supplierSku} query={productQuery} /></span>}
+                          {p.ean13 && <span>EAN: <HighlightText text={p.ean13} query={productQuery} /></span>}
+                          {p.manufacturerCode && <span>MPN: <HighlightText text={p.manufacturerCode} query={productQuery} /></span>}
                         </div>
                       </div>
                       <div className="text-right shrink-0 text-xs">

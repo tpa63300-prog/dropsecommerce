@@ -76,7 +76,8 @@ import type { Customer } from '../types/erp.ts';
 import { buildUnifiedMenuTabs, getTabButtonPresentation } from '../lib/adminMenus.ts';
 import { getAttachedTabModules } from '../lib/modulePlacement.ts';
 import { ModuleWorkspacePanel } from './ModuleWorkspacePanel.tsx';
-import { AbandonedCartsAdminPanel } from './AbandonedCartsAdminPanel.tsx';
+import { HighlightText } from './HighlightText.tsx';
+import { getMatchedSupplierIdentifiers } from '../lib/skuDuplicateCheck.ts';
 
 interface OrdersViewProps {
   data: BootstrapData;
@@ -225,7 +226,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     'orders',
     [
       { id: 'orders_list', label: 'Commandes' },
-      { id: 'abandoned_carts', label: 'Paniers abandonnés' },
     ],
     uiCfg,
     pinnedOrderModules,
@@ -273,17 +273,49 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const filteredOrders = useMemo(() => {
     const q = deferredSearch.toLowerCase().trim();
     return data.orders.filter((o) => {
+      const matchesItems =
+        Boolean(q) &&
+        (o.items || []).some((it) => {
+          if ((it.sku || '').toLowerCase().includes(q) || (it.productName || '').toLowerCase().includes(q)) return true;
+          const prod = (it.productId ? productMap.get(it.productId) : undefined) || data.products.find((p) => it.sku && p.sku === it.sku);
+          if (!prod) return false;
+          if (
+            (prod.sku || '').toLowerCase().includes(q) ||
+            (prod.ean13 || '').toLowerCase().includes(q) ||
+            (prod.manufacturerCode || '').toLowerCase().includes(q) ||
+            (prod.supplierSku || '').toLowerCase().includes(q) ||
+            (prod.supplierEan13 || '').toLowerCase().includes(q) ||
+            (prod.supplierMpn || '').toLowerCase().includes(q) ||
+            (prod.supplierLinks || []).some((l) => (l.supplierSku || '').toLowerCase().includes(q))
+          ) {
+            return true;
+          }
+          const v = it.variantId ? prod.variants?.find((vv) => vv.id === it.variantId) : undefined;
+          if (
+            v &&
+            ((v.sku || '').toLowerCase().includes(q) ||
+              (v.ean13 || '').toLowerCase().includes(q) ||
+              (v.manufacturerCode || '').toLowerCase().includes(q) ||
+              (v.supplierSku || '').toLowerCase().includes(q) ||
+              (v.supplierEan13 || '').toLowerCase().includes(q) ||
+              (v.supplierMpn || '').toLowerCase().includes(q))
+          ) {
+            return true;
+          }
+          return false;
+        });
       const matchesSearch =
         !q ||
         o.reference.toLowerCase().includes(q) ||
         o.marketplaceOrderId.toLowerCase().includes(q) ||
         o.trackingNumber.toLowerCase().includes(q) ||
-        (o.customer && `${o.customer.firstName} ${o.customer.lastName}`.toLowerCase().includes(q));
+        (o.customer && `${o.customer.firstName} ${o.customer.lastName}`.toLowerCase().includes(q)) ||
+        matchesItems;
       const matchesChannel = channelFilter === 'all' || o.marketplaceSource === channelFilter;
       const matchesStatus = statusFilter === 'all' || String(o.statusId) === statusFilter;
       return matchesSearch && matchesChannel && matchesStatus;
     });
-  }, [data.orders, deferredSearch, channelFilter, statusFilter]);
+  }, [data.orders, data.products, productMap, deferredSearch, channelFilter, statusFilter]);
 
   const {
     sort: orderSort,
@@ -351,6 +383,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         requestDelete={requestDelete}
         canWrite={canWrite}
         canDelete={canDelete}
+        searchQuery={deferredSearch}
       />
     );
   }
@@ -402,14 +435,6 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             {activeUnifiedTab.customTab.content || 'Onglet personnalisé.'}
           </p>
         </div>
-      ) : activeTab === 'abandoned_carts' ? (
-        <AbandonedCartsAdminPanel
-          data={data}
-          onToast={onToast}
-          requestDelete={requestDelete}
-          canWrite={canWrite}
-          canDelete={canDelete}
-        />
       ) : (
         <>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -577,7 +602,34 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                                       : undefined
                                 }
                               >
-                                <span className={act !== 'none' ? 'hover:underline' : ''}>{order.reference}</span>
+                                <span className={act !== 'none' ? 'hover:underline' : ''}>
+                                  <HighlightText text={order.reference} query={deferredSearch} />
+                                </span>
+                                {deferredSearch.trim() && (() => {
+                                  const hitBadges: Array<{ label: string; value: string }> = [];
+                                  const seen = new Set<string>();
+                                  for (const it of order.items || []) {
+                                    const prod = (it.productId ? productMap.get(it.productId) : undefined) || data.products.find((p) => it.sku && p.sku === it.sku);
+                                    if (!prod) continue;
+                                    for (const m of getMatchedSupplierIdentifiers(prod, deferredSearch)) {
+                                      const k = `${m.label}:${m.value}`;
+                                      if (!seen.has(k)) {
+                                        seen.add(k);
+                                        hitBadges.push(m);
+                                      }
+                                    }
+                                  }
+                                  if (hitBadges.length === 0) return null;
+                                  return (
+                                    <div className="flex flex-wrap gap-1 mt-0.5">
+                                      {hitBadges.slice(0, 2).map((b, bi) => (
+                                        <span key={bi} className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-yellow-100 border border-yellow-300 text-[9px] font-medium text-slate-800">
+                                          {b.label} : <HighlightText text={b.value} query={deferredSearch} />
+                                        </span>
+                                      ))}
+                                    </div>
+                                  );
+                                })()}
                                 {det && (
                                   <div className="text-[11px] font-normal text-slate-400">
                                     {new Date(order.createdAt).toLocaleString('fr-FR', {
@@ -1023,7 +1075,8 @@ const OrderDetailView: React.FC<{
   requestDelete: (req: DeleteRequest) => void;
   canWrite: boolean;
   canDelete: boolean;
-}> = ({ order, data, onBack, onRefresh, onToast, requestDelete, canWrite, canDelete }) => {
+  searchQuery?: string;
+}> = ({ order, data, onBack, onRefresh, onToast, requestDelete, canWrite, canDelete, searchQuery = '' }) => {
   const [newStatusId, setNewStatusId] = useState<number>(order.statusId || data.orderStatuses[0]?.id || 1);
   const [statusComment, setStatusComment] = useState('');
   const [sendEmail, setSendEmail] = useState<boolean>(
@@ -1854,8 +1907,23 @@ const OrderDetailView: React.FC<{
                       )}
                     </div>
                     <div className="text-xs text-slate-500 font-mono">
-                      SKU {item.sku} · Qté {item.quantity} · PU TTC {formatEur(item.unitPriceTtc)} · Coût achat HT {formatEur(item.unitCostHt)}
+                      SKU <span className="font-semibold text-slate-800"><HighlightText text={item.sku} query={searchQuery} /></span> · Qté {item.quantity} · PU TTC {formatEur(item.unitPriceTtc)} · Coût achat HT {formatEur(item.unitCostHt)}
                     </div>
+                    {(() => {
+                      const infoSupSku = (
+                        variant?.supplierSku ||
+                        prod?.supplierSku ||
+                        prod?.supplierLinks?.find((l) => l.isPrimary && l.supplierSku)?.supplierSku ||
+                        prod?.supplierLinks?.find((l) => l.supplierSku)?.supplierSku ||
+                        ''
+                      ).trim();
+                      if (!infoSupSku) return null;
+                      return (
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          SKU Fourn. : <HighlightText text={infoSupSku} query={searchQuery} />
+                        </div>
+                      );
+                    })()}
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {showMpStockBadge && mpMeta && (
                       <span
@@ -3664,6 +3732,7 @@ const OrderDetailView: React.FC<{
               {
                 key: 'actions',
                 label: 'Enregistrer / Supprimer',
+                mobileFirst: true,
                 content: (
                   <>
                     <button
@@ -3695,7 +3764,7 @@ const OrderDetailView: React.FC<{
                       title="Supprimer cette commande"
                     >
                       <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden sm:inline">Supprimer</span>
+                      <span>Supprimer</span>
                     </button>
                   </>
                 ),

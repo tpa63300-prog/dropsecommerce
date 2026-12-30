@@ -2677,9 +2677,9 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
       {/* FENÊTRE RÉGIE PLEIN ÉCRAN (SANS SCROLL GLOBAL — TOUT SUR 1 ÉCRAN)      */}
       {/* ===================================================================== */}
       {isFullscreen && (
-        <div className="fixed inset-0 z-[90] h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 flex flex-col">
+        <div className="fixed inset-0 z-[90] h-dvh w-screen overflow-y-auto lg:h-screen lg:overflow-hidden bg-slate-950 text-slate-100 flex flex-col">
           {/* BARRE SUPÉRIEURE COMPACTE (52px) */}
-          <header className="min-h-12 py-1.5 px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <header className="min-h-12 py-1.5 px-3 bg-slate-900 border-b border-slate-800 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 lg:gap-3 shrink-0 sticky top-0 z-20 lg:static">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-6 h-6 rounded bg-white text-black flex items-center justify-center shrink-0">
                 <TikTokLogo className="w-3.5 h-3.5" />
@@ -2881,13 +2881,13 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
           )}
 
           {/* GRILLE 3 COLONNES PLEIN ÉCRAN (Gauche: Live TikTok | Milieu: Scanner + Radio | Droite: Enchère & Statuts) */}
-          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2.5 p-2.5 overflow-hidden">
+          <div className="lg:flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2.5 p-2.5 pb-6 lg:pb-2.5 overflow-visible lg:overflow-hidden">
             {/* =============================================================== */}
             {/* COLONNE MILIEU (4 cols) : SCANNER PRODUIT + RADIO LIVE          */}
             {/* =============================================================== */}
-            <section className="lg:col-span-4 lg:order-2 flex flex-col gap-2.5 min-h-0">
+            <section className="lg:col-span-4 lg:order-2 flex flex-col gap-2.5 lg:min-h-0">
               {/* Scanner & Produit scanné */}
-              <div className="flex-1 min-h-0 bg-slate-900 border border-indigo-500/40 rounded-xl flex flex-col overflow-hidden">
+              <div className="lg:flex-1 lg:min-h-0 bg-slate-900 border border-indigo-500/40 rounded-xl flex flex-col lg:overflow-hidden">
                 <div className="px-3 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-white">
                     <Barcode className="w-4 h-4 text-indigo-400" />
@@ -2903,7 +2903,7 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                   </button>
                 </div>
 
-                <div className="p-2.5 space-y-2 flex-1 min-h-0 flex flex-col overflow-y-auto">
+                <div className="p-2.5 space-y-2 lg:flex-1 lg:min-h-0 flex flex-col lg:overflow-y-auto">
                   {cameraOpen && (
                     <div className="rounded-lg overflow-hidden bg-black border border-slate-700 h-32 shrink-0">
                       <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
@@ -3230,7 +3230,7 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
             {/* =============================================================== */}
             {/* COLONNE DROITE (4 cols) : LOT EN DIRECT + ENCHÈRES DU LIVE      */}
             {/* =============================================================== */}
-            <section className="lg:col-span-4 lg:order-3 flex flex-col gap-2.5 min-h-0">
+            <section className="lg:col-span-4 lg:order-3 flex flex-col gap-2.5 lg:min-h-0">
               {/* Lot EN DIRECT / File */}
               {liveLot ? (
                 <div className="bg-slate-900 border-2 border-rose-500 rounded-xl p-3 space-y-2 shrink-0">
@@ -3374,7 +3374,7 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
               )}
 
               {/* TOUTES LES ENCHÈRES DU LIVE EN COURS + RECHERCHE */}
-              <div className="flex-1 min-h-0 bg-slate-900 border border-amber-500/35 rounded-xl flex flex-col overflow-hidden">
+              <div className="min-h-[340px] lg:min-h-0 lg:flex-1 bg-slate-900 border border-amber-500/35 rounded-xl flex flex-col overflow-hidden">
                 <div className="px-3 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-white min-w-0">
                     <Clock className="w-4 h-4 text-amber-400 shrink-0" />
@@ -3439,7 +3439,7 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                 </div>
 
                 {/* Liste scrollable en interne uniquement (plus récentes en haut) */}
-                <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800">
+                <div className="max-h-[420px] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto divide-y divide-slate-800">
                   {filteredSessionAuctions.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500">
                       Aucune enchère trouvée pour ce filtre ou cette recherche.
@@ -3539,7 +3539,7 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
             {/* =============================================================== */}
             {/* COLONNE GAUCHE (4 cols) : LIVE TIKTOK & MESSAGES CLIENTS        */}
             {/* =============================================================== */}
-            <section className="lg:col-span-4 lg:order-1 min-h-0 flex flex-col">
+            <section className="lg:col-span-4 lg:order-1 min-h-[420px] lg:min-h-0 flex flex-col">
               <TikTokLiveStreamPanel
                 tiktokHandle={cfgDraft?.tiktokLiveHandle || overview?.config.tiktokLiveHandle || ''}
                 overlayUrl={cfgDraft?.tiktokChatOverlayUrl || overview?.config.tiktokChatOverlayUrl || ''}

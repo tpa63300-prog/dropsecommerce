@@ -1958,6 +1958,7 @@ export function createPlatformExpansionAdminRouter(
     const s = z.object({
       publishMode: z.enum(['draft', 'online']).default('draft'),
       autoGenerateEan13: z.boolean().default(true),
+      autoGenerateMpn: z.boolean().default(false),
       autoCreateBrands: z.boolean().default(true),
       defaultBrandId: z.number().int().nullable().optional(),
       items: z.array(z.any()).min(1).max(100),
@@ -1980,8 +1981,18 @@ export function createPlatformExpansionAdminRouter(
         [
           ...existingProds.map((p) => p.sku.toUpperCase()),
           ...existingProds.map((p) => (p.externalProductId || '').toUpperCase()),
+          ...existingProds.map((p) => (p.supplierSku || '').toUpperCase()),
           ...existingVars.map((v) => v.sku.toUpperCase()),
+          ...existingVars.map((v) => (v.supplierSku || '').toUpperCase()),
           ...existingLinks.map((l) => (l.supplierSku || '').toUpperCase()),
+        ].filter(Boolean)
+      );
+      const usedEans = new Set(
+        [
+          ...existingProds.map((p) => (p.ean13 || '').toUpperCase()),
+          ...existingProds.map((p) => (p.supplierEan13 || '').toUpperCase()),
+          ...existingVars.map((v) => (v.ean13 || '').toUpperCase()),
+          ...existingVars.map((v) => (v.supplierEan13 || '').toUpperCase()),
         ].filter(Boolean)
       );
       const brandByLower = new Map(existingBrands.map((b) => [b.name.toLowerCase(), b.id]));
@@ -2007,12 +2018,16 @@ export function createPlatformExpansionAdminRouter(
           const vSup = String(v.supplierSku || '').trim().toUpperCase();
           return (vs && usedSkus.has(vs)) || (vSup && usedSkus.has(vSup));
         });
-        if (!sku || usedSkus.has(sku) || (supSku && usedSkus.has(supSku)) || hasVarDup) {
+        const itemEan = String(item.ean13 || '').trim().toUpperCase();
+        const itemSupEan = String(item.supplierEan13 || '').trim().toUpperCase();
+        if (!sku || usedSkus.has(sku) || (supSku && usedSkus.has(supSku)) || hasVarDup || (!s.data.autoGenerateEan13 && itemEan && usedEans.has(itemEan)) || (itemSupEan && usedEans.has(itemSupEan))) {
           skippedDuplicates++;
           continue;
         }
         usedSkus.add(sku);
         if (supSku) usedSkus.add(supSku);
+        if (!s.data.autoGenerateEan13 && itemEan) usedEans.add(itemEan);
+        if (itemSupEan) usedEans.add(itemSupEan);
 
         // Brand resolution: mapped -> match existing -> auto-create -> default fallback
         let resolvedBrandId: number | null = item.mappedBrandId ? Number(item.mappedBrandId) : null;
@@ -2064,12 +2079,13 @@ export function createPlatformExpansionAdminRouter(
 
         const resolvedMpn = await resolveAutoMpnForProduct({
           providedMpn: String(item.mpn || ''),
-          source: 'import',
+          source: 'bulk',
           sku,
           brandId: resolvedBrandId,
           categoryId: item.mappedCategoryId ? Number(item.mappedCategoryId) : null,
           supplierId,
           supplierCode: sup.code,
+          forceGenerate: s.data.autoGenerateMpn,
         });
         const resolvedCats = resolveProductCategoryClassification(
           {
@@ -2126,6 +2142,9 @@ export function createPlatformExpansionAdminRouter(
             sku,
             ean13: resolvedEan.ean13,
             manufacturerCode: resolvedMpn,
+            supplierSku: String(item.supplierSku || '').trim(),
+            supplierEan13: String(item.supplierEan13 || item.ean13 || '').trim(),
+            supplierMpn: String(item.supplierMpn || item.mpn || '').trim(),
             name: String(item.name || sku).trim(),
             slug: `${slugBase || 'produit'}-${Date.now().toString().slice(-4)}`,
             shortDescription: String(item.shortDescription || ''),
@@ -2218,6 +2237,7 @@ export function createPlatformExpansionAdminRouter(
             categoryId: item.mappedCategoryId ? Number(item.mappedCategoryId) : null,
             supplierId,
             supplierCode: sup.code,
+            forceGenerate: s.data.autoGenerateMpn,
           });
           const [createdVar] = await db
             .insert(productVariants)
@@ -2226,6 +2246,9 @@ export function createPlatformExpansionAdminRouter(
               sku: String(v.sku).trim().toUpperCase(),
               ean13: vEan.ean13,
               manufacturerCode: vMpn,
+              supplierSku: String(v.supplierSku || '').trim(),
+              supplierEan13: String(v.supplierEan13 || v.ean13 || '').trim(),
+              supplierMpn: String(v.supplierMpn || v.mpn || '').trim(),
               label: String(v.label || `Variante ${vi + 1}`),
               attributes: v.attributes || {},
               purchasePriceHt: Number(v.purchasePriceHt) || Number(item.purchasePriceHt) || 0,

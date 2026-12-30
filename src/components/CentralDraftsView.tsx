@@ -58,6 +58,7 @@ import {
   type DetectedSupplierMediaItem,
 } from '../lib/supplierMediaDetector.ts';
 import { SupplierMediaDetectionModal } from './SupplierMediaDetectionModal.tsx';
+import { HighlightText } from './HighlightText.tsx';
 
 type DraftSourceFilter =
   | 'all'
@@ -521,6 +522,21 @@ export const CentralDraftsView: React.FC<Props> = ({
       }
 
       if (!q) return true;
+      const impSupSku = String(r.rawImportDraft?.supplierSku || r.rawImportDraft?.payload?.realSupplierSku || '').toLowerCase();
+      const impSupEan = String(r.rawImportDraft?.payload?.supplierEan13 || '').toLowerCase();
+      const impSupMpn = String(r.rawImportDraft?.payload?.supplierMpn || '').toLowerCase();
+      const prodSupHit = r.rawProduct
+        ? (r.rawProduct.supplierSku || '').toLowerCase().includes(q) ||
+          (r.rawProduct.supplierEan13 || '').toLowerCase().includes(q) ||
+          (r.rawProduct.supplierMpn || '').toLowerCase().includes(q) ||
+          (r.rawProduct.supplierLinks || []).some((l) => (l.supplierSku || '').toLowerCase().includes(q)) ||
+          (r.rawProduct.variants || []).some(
+            (v) =>
+              (v.supplierSku || '').toLowerCase().includes(q) ||
+              (v.supplierEan13 || '').toLowerCase().includes(q) ||
+              (v.supplierMpn || '').toLowerCase().includes(q)
+          )
+        : false;
       return (
         r.title.toLowerCase().includes(q) ||
         r.subtitle.toLowerCase().includes(q) ||
@@ -530,7 +546,11 @@ export const CentralDraftsView: React.FC<Props> = ({
         (r.ean13 || '').toLowerCase().includes(q) ||
         (r.supplierName || '').toLowerCase().includes(q) ||
         (r.categoryLabel || '').toLowerCase().includes(q) ||
-        (r.linkedProductName || '').toLowerCase().includes(q)
+        (r.linkedProductName || '').toLowerCase().includes(q) ||
+        impSupSku.includes(q) ||
+        impSupEan.includes(q) ||
+        impSupMpn.includes(q) ||
+        prodSupHit
       );
     });
   }, [
@@ -840,46 +860,7 @@ export const CentralDraftsView: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        {/* Barre de puces rapides par type de brouillon */}
-        <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap gap-1.5">
-            {filterChips.map((chip) => (
-              <button
-                key={chip.key}
-                type="button"
-                onClick={() => {
-                  setSourceFilter(chip.key);
-                  if (chip.key !== 'supplier_api' && chip.key !== 'supplier_product' && chip.key !== 'all') {
-                    setSupplierFilter('all');
-                  }
-                  if (chip.key !== 'external_scrape' && chip.key !== 'all') {
-                    setExternalSiteFilter('all');
-                  }
-                }}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
-                  sourceFilter === chip.key
-                    ? 'bg-blue-700 text-white border-blue-700'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                {chip.icon}
-                <span>{chip.label}</span>
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
-                    sourceFilter === chip.key ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-700'
-                  }`}
-                >
-                  {chip.count}
-                </span>
-              </button>
-            ))}
-          </div>
-          <span className="px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold shrink-0">
-            {sortedDraftRows.length} / {totalDrafts} brouillon(s)
-          </span>
-        </div>
-
-        {/* Barre recherche & filtres complets style Produits + bouton Colonnes & Liens */}
+        {/* Barre recherche & filtres complets style Produits + menu déroulant Type de brouillon + bouton Colonnes & Liens */}
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[220px]">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -887,10 +868,34 @@ export const CentralDraftsView: React.FC<Props> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Rechercher par titre, SKU, EAN-13, fournisseur, site, produit associé..."
+              placeholder="Rechercher par titre, SKU, EAN-13, MPN (boutique ou fournisseur), site, produit..."
               className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md"
             />
           </div>
+
+          <select
+            value={sourceFilter}
+            onChange={(e) => {
+              const next = e.target.value as DraftSourceFilter;
+              setSourceFilter(next);
+              if (next !== 'supplier_api' && next !== 'supplier_product' && next !== 'all') {
+                setSupplierFilter('all');
+              }
+              if (next !== 'external_scrape' && next !== 'all') {
+                setExternalSiteFilter('all');
+              }
+            }}
+            className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700 font-medium"
+            title="Filtrer par type de brouillon"
+          >
+            {filterChips.map((chip) => (
+              <option key={chip.key} value={chip.key}>
+                {chip.key === 'all'
+                  ? `Tous les types (${chip.count})`
+                  : `${chip.label} (${chip.count})`}
+              </option>
+            ))}
+          </select>
 
           <select
             value={supplierFilter}
@@ -1163,13 +1168,13 @@ export const CentralDraftsView: React.FC<Props> = ({
                                         act !== 'none' ? 'hover:text-blue-700 hover:underline cursor-pointer' : 'cursor-default'
                                       }`}
                                     >
-                                      {row.title}
+                                      <HighlightText text={row.title} query={search} />
                                     </button>
                                     {det && (
                                       <div className="text-[11px] font-mono text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
-                                        {row.sku && <span className="font-semibold text-slate-700">{row.sku}</span>}
-                                        {row.ean13 && <span>· {row.ean13}</span>}
-                                        {!row.sku && !row.ean13 && <span className="font-sans truncate max-w-[240px]">{row.subtitle}</span>}
+                                        {row.sku && <span className="font-semibold text-slate-700"><HighlightText text={row.sku} query={search} /></span>}
+                                        {row.ean13 && <span>· <HighlightText text={row.ean13} query={search} /></span>}
+                                        {!row.sku && !row.ean13 && <span className="font-sans truncate max-w-[240px]"><HighlightText text={row.subtitle} query={search} /></span>}
                                       </div>
                                     )}
                                   </div>

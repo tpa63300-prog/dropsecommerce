@@ -27,6 +27,7 @@ import {
   Package,
   Loader2,
   Sparkles,
+  Barcode,
 } from 'lucide-react';
 import type {
   BootstrapData,
@@ -40,6 +41,7 @@ import { apiFetch } from '../lib/api.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { ExternalScraperPanel } from './ExternalScraperPanel.tsx';
 import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
+import { findCatalogSkuDuplicate, findCatalogEanDuplicate } from '../lib/skuDuplicateCheck.ts';
 
 interface Props {
   data: BootstrapData;
@@ -85,6 +87,17 @@ export const ExternalScraperView: React.FC<Props> = ({
   const [siteModal, setSiteModal] = useState<Partial<ExternalScrapeSite> | null>(null);
   const [savingSite, setSavingSite] = useState(false);
   const [newImageUrl, setNewImageUrl] = useState('');
+  const [autoGenerateMpn, setAutoGenerateMpn] = useState(true);
+
+  const editSkuDup = useMemo(
+    () => (editingDraft ? findCatalogSkuDuplicate(editingDraft.sku, data.products) : null),
+    [editingDraft, data.products]
+  );
+  const editEanDup = useMemo(
+    () => (editingDraft?.ean13 ? findCatalogEanDuplicate(editingDraft.ean13, data.products) : null),
+    [editingDraft, data.products]
+  );
+  const editHasDup = Boolean(editSkuDup || editEanDup);
 
   const draftItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -122,6 +135,15 @@ export const ExternalScraperView: React.FC<Props> = ({
 
   const handleSaveDraft = async (recalc = false) => {
     if (!editingDraft) return;
+    if (editHasDup) {
+      onToast(
+        editSkuDup
+          ? `Sauvegarde bloquée : SKU « ${editSkuDup.sku} » déjà utilisé sur « ${editSkuDup.matchedProductName} ».`
+          : `Sauvegarde bloquée : EAN-13 « ${editEanDup?.value} » déjà utilisé sur « ${editEanDup?.matchedProductName} ».`,
+        'error'
+      );
+      return;
+    }
     setSavingDraft(true);
     try {
       const updated = await apiFetch<ExternalScrapeDraft>(`/api/external-scraper/drafts/${editingDraft.id}`, {
@@ -161,9 +183,23 @@ export const ExternalScraperView: React.FC<Props> = ({
   };
 
   const handlePublishDraft = async (draft: ExternalScrapeDraft) => {
+    const skuHit = findCatalogSkuDuplicate(draft.sku, data.products);
+    const eanHit = draft.ean13 ? findCatalogEanDuplicate(draft.ean13, data.products) : null;
+    if (skuHit || eanHit) {
+      onToast(
+        skuHit
+          ? `Publication bloquée : SKU « ${skuHit.sku} » déjà présent sur « ${skuHit.matchedProductName} ».`
+          : `Publication bloquée : EAN-13 « ${eanHit?.value} » déjà présent sur « ${eanHit?.matchedProductName} ».`,
+        'error'
+      );
+      return;
+    }
     setPublishingId(draft.id);
     try {
-      await apiFetch(`/api/external-scraper/drafts/${draft.id}/publish`, { method: 'POST' });
+      await apiFetch(`/api/external-scraper/drafts/${draft.id}/publish`, {
+        method: 'POST',
+        body: JSON.stringify({ autoGenerateMpn }),
+      });
       onToast(`Produit « ${draft.name} » publié au Catalogue !`);
       if (editingDraft?.id === draft.id) setEditingDraft(null);
       await onRefresh();
@@ -878,22 +914,50 @@ export const ExternalScraperView: React.FC<Props> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">SKU</label>
+                  <label className="block font-semibold text-slate-700 mb-1">SKU Boutique</label>
                   <input
                     type="text"
                     value={editingDraft.sku}
                     onChange={(e) => setEditingDraft({ ...editingDraft, sku: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-md font-mono"
+                    className={`w-full px-3 py-1.5 border rounded-md font-mono ${
+                      editSkuDup ? 'border-red-500 bg-red-100 text-red-900' : 'border-slate-300'
+                    }`}
                   />
+                  {editSkuDup && (
+                    <p className="text-[10px] font-semibold text-red-700 mt-0.5">
+                      Doublon SKU : déjà présent sur « {editSkuDup.matchedProductName} »
+                    </p>
+                  )}
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">EAN-13 (auto-généré si vide)</label>
+                  <label className="block font-semibold text-slate-700 mb-1">EAN-13 Boutique (auto-généré si vide)</label>
                   <input
                     type="text"
                     value={editingDraft.ean13}
                     onChange={(e) => setEditingDraft({ ...editingDraft, ean13: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-md font-mono"
+                    className={`w-full px-3 py-1.5 border rounded-md font-mono ${
+                      editEanDup ? 'border-red-500 bg-red-100 text-red-900' : 'border-slate-300'
+                    }`}
                   />
+                  {editEanDup && (
+                    <p className="text-[10px] font-semibold text-red-700 mt-0.5">
+                      Doublon EAN-13 : déjà présent sur « {editEanDup.matchedProductName} »
+                    </p>
+                  )}
+                </div>
+                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
+                  <div className="text-[10px] text-slate-500">
+                    Réf. source site externe (informative) : <strong className="font-mono text-slate-700">{editingDraft.siteDomain}</strong>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoGenerateMpn}
+                      onChange={(e) => setAutoGenerateMpn(e.target.checked)}
+                    />
+                    <Barcode className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Générer le code MPN (produits &amp; variantes)</span>
+                  </label>
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Marque</label>
@@ -1224,16 +1288,16 @@ export const ExternalScraperView: React.FC<Props> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={savingDraft}
+                  disabled={savingDraft || editHasDup}
                   onClick={() => handleSaveDraft(false)}
                   className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {savingDraft ? 'Enregistrement...' : 'Enregistrer le brouillon'}
+                  {editHasDup ? 'Doublon détecté — bloqué' : savingDraft ? 'Enregistrement...' : 'Enregistrer le brouillon'}
                 </button>
                 <button
                   type="button"
-                  disabled={publishingId === editingDraft.id}
+                  disabled={publishingId === editingDraft.id || editHasDup}
                   onClick={async () => {
                     await handleSaveDraft(false);
                     await handlePublishDraft(editingDraft);

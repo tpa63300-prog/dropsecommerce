@@ -60,6 +60,10 @@ import { SupplierMediaDetectionModal } from './SupplierMediaDetectionModal.tsx';
 import {
   DUPLICATE_SKU_BLOCK_MESSAGE,
   findBatchSkuDuplicates,
+  findCatalogEanDuplicate,
+  findCatalogSupplierIdentifierDuplicate,
+  evaluateSupplierImportBlockRules,
+  extractSupplierBlacklistConfig,
   generateValidEan13,
   type SingleApiImportOptions,
 } from '../lib/skuDuplicateCheck.ts';
@@ -213,6 +217,11 @@ export function SupplierImportWorkbench({
   const [skuApiLoading, setSkuApiLoading] = useState(false);
   const [skuApiNotice, setSkuApiNotice] = useState<string | null>(null);
   const [ean13, setEan13] = useState<string>(p.ean13 || '');
+  const [realSupplierSku, setRealSupplierSku] = useState<string>(
+    p.realSupplierSku || p.supplierSku || initialSupplierSku?.trim() || initialDraft?.supplierSku || ''
+  );
+  const [supplierEan13, setSupplierEan13] = useState<string>(p.supplierEan13 || '');
+  const [supplierMpn, setSupplierMpn] = useState<string>(p.supplierMpn || '');
   const [rawDescription, setRawDescription] = useState<string>(() => cleanSupplierTextToHtml(p.rawDescription || ''));
   const [shortDescription, setShortDescription] = useState<string>(() => cleanSupplierTextToHtml(p.shortDescription || ''));
   const [featureAssignments, setFeatureAssignments] = useState<ProductFeatureAssignment[]>(
@@ -248,6 +257,9 @@ export function SupplierImportWorkbench({
   );
   const [generateEan13, setGenerateEan13] = useState<boolean>(
     p.generateEan13 ?? initialImportOptions?.generateEan13 ?? true
+  );
+  const [generateMpn, setGenerateMpn] = useState<boolean>(
+    p.generateMpn ?? initialImportOptions?.generateMpn ?? true
   );
   const [autoCreateMissingBrands, setAutoCreateMissingBrands] = useState<boolean>(
     p.autoCreateMissingBrands ??
@@ -408,6 +420,7 @@ export function SupplierImportWorkbench({
         : null;
 
       setSupplierSku(cleanSku);
+      setRealSupplierSku(item.supplierSku || cleanSku);
       setRawTitle(
         matchedVariant
           ? `${item.name} — ${matchedVariant.label || matchedVariant.sku}`
@@ -416,6 +429,8 @@ export function SupplierImportWorkbench({
       if (item.shortDescription) setShortDescription(cleanSupplierTextToHtml(item.shortDescription));
       if (item.description) setRawDescription(cleanSupplierTextToHtml(item.description));
       if (item.ean13) setEan13(item.ean13);
+      if (item.supplierEan13 || item.ean13) setSupplierEan13(item.supplierEan13 || item.ean13 || '');
+      if (item.supplierMpn || item.mpn) setSupplierMpn(item.supplierMpn || item.mpn || '');
       if (item.mappedCategoryId && !categoryId) setCategoryId(Number(item.mappedCategoryId));
       else if (item.matchedCategoryId && !categoryId) setCategoryId(Number(item.matchedCategoryId));
       if (item.mappedBrandId && !brandId) setBrandId(Number(item.mappedBrandId));
@@ -838,6 +853,68 @@ export function SupplierImportWorkbench({
     [supplierSku, hasVariants, variants, data.products]
   );
 
+  const workbenchEanDuplicate = useMemo(
+    () => findCatalogEanDuplicate(ean13, data.products),
+    [ean13, data.products]
+  );
+  const workbenchSupSkuDuplicate = useMemo(
+    () =>
+      realSupplierSku.trim() && realSupplierSku.trim().toUpperCase() !== supplierSku.trim().toUpperCase()
+        ? findCatalogSupplierIdentifierDuplicate('supplierSku', realSupplierSku, data.products)
+        : null,
+    [realSupplierSku, supplierSku, data.products]
+  );
+  const workbenchSupEanDuplicate = useMemo(
+    () => findCatalogSupplierIdentifierDuplicate('supplierEan13', supplierEan13, data.products),
+    [supplierEan13, data.products]
+  );
+  const workbenchSupMpnDuplicate = useMemo(
+    () => findCatalogSupplierIdentifierDuplicate('supplierMpn', supplierMpn, data.products),
+    [supplierMpn, data.products]
+  );
+  const workbenchBlacklistBlockers = useMemo(() => {
+    const catName =
+      data.categories.find((c) => c.id === (subCategoryId || categoryId))?.name ||
+      data.categories.find((c) => c.id === categoryId)?.name ||
+      '';
+    const brandName = data.brands.find((b) => b.id === brandId)?.name || '';
+    const blCfg = extractSupplierBlacklistConfig(activeSupplierModule?.config, supplier.name);
+    return evaluateSupplierImportBlockRules(
+      {
+        name: rawTitle,
+        description: `${shortDescription} ${rawDescription}`,
+        sku: supplierSku,
+        supplierSku: realSupplierSku,
+        categoryName: catName,
+        brandName,
+        variantSkus: hasVariants ? variants.map((v) => v.sku) : [],
+      },
+      blCfg
+    );
+  }, [
+    data.categories,
+    data.brands,
+    subCategoryId,
+    categoryId,
+    brandId,
+    activeSupplierModule,
+    supplier.name,
+    rawTitle,
+    shortDescription,
+    rawDescription,
+    supplierSku,
+    realSupplierSku,
+    hasVariants,
+    variants,
+  ]);
+  const workbenchHasBlockingConflict =
+    workbenchSkuDuplicate.hasDuplicate ||
+    Boolean(workbenchEanDuplicate) ||
+    Boolean(workbenchSupSkuDuplicate) ||
+    Boolean(workbenchSupEanDuplicate) ||
+    Boolean(workbenchSupMpnDuplicate) ||
+    workbenchBlacklistBlockers.length > 0;
+
   // Détection automatique de notices/modes d'emploi et vidéos de démonstration fournisseur
   const detectedSupplierMedia = useMemo(
     () =>
@@ -1021,6 +1098,9 @@ export function SupplierImportWorkbench({
   const buildPayload = () => ({
     rawTitle,
     supplierSku,
+    realSupplierSku,
+    supplierEan13,
+    supplierMpn,
     ean13,
     rawDescription,
     shortDescription,
@@ -1032,6 +1112,7 @@ export function SupplierImportWorkbench({
     warrantyId,
     conditionId,
     generateEan13,
+    generateMpn,
     autoCreateMissingBrands,
     importDocsOfflineByDefault,
     selectedImportRuleId,
@@ -1065,6 +1146,14 @@ export function SupplierImportWorkbench({
     }
     if (workbenchSkuDuplicate.hasDuplicate) {
       notify(DUPLICATE_SKU_BLOCK_MESSAGE, 'error');
+      return;
+    }
+    if (workbenchHasBlockingConflict) {
+      notify(
+        workbenchBlacklistBlockers[0]?.reason ||
+          'Enregistrement bloqué : doublon d’identifiant (EAN-13 / fournisseur) détecté dans le catalogue.',
+        'error'
+      );
       return;
     }
     setSaving(true);
@@ -1118,6 +1207,14 @@ export function SupplierImportWorkbench({
       notify(DUPLICATE_SKU_BLOCK_MESSAGE, 'error');
       return;
     }
+    if (workbenchHasBlockingConflict) {
+      notify(
+        workbenchBlacklistBlockers[0]?.reason ||
+          'Import bloqué : doublon d’identifiant (EAN-13 / fournisseur) détecté dans le catalogue.',
+        'error'
+      );
+      return;
+    }
     const selectedImages = images
       .filter((i) => i.selected)
       .map((i, idx) => ({
@@ -1145,6 +1242,10 @@ export function SupplierImportWorkbench({
     const candidateProduct = {
       sku: supplierSku.trim(),
       ean13: finalMainEan,
+      supplierSku: realSupplierSku.trim() || supplierSku.trim(),
+      supplierEan13: supplierEan13.trim(),
+      supplierMpn: supplierMpn.trim(),
+      autoGenerateMpn: generateMpn,
       name: translations.fr?.name || rawTitle.trim(),
       shortDescription: translations.fr?.shortDescription || shortDescription,
       description: translations.fr?.description || rawDescription,
@@ -1421,21 +1522,65 @@ export function SupplierImportWorkbench({
             </div>
           )}
 
-          {workbenchSkuDuplicate.hasDuplicate && (
+          {(workbenchSkuDuplicate.hasDuplicate ||
+            workbenchEanDuplicate ||
+            workbenchSupSkuDuplicate ||
+            workbenchSupEanDuplicate ||
+            workbenchSupMpnDuplicate ||
+            workbenchBlacklistBlockers.length > 0) && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-300 text-red-900 text-xs flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-              <div>
-                <div className="font-bold">{DUPLICATE_SKU_BLOCK_MESSAGE}</div>
-                <div className="text-[11px] text-red-700 mt-0.5">
-                  {workbenchSkuDuplicate.hits.length > 0
-                    ? workbenchSkuDuplicate.hits
-                        .map((h) =>
-                          h.scope === 'variant'
-                            ? `SKU combinaison « ${h.sku} » déjà présent sur « ${h.matchedProductName} » (${h.matchedProductSku})`
-                            : `SKU produit « ${h.sku} » déjà présent sur « ${h.matchedProductName} »`
-                        )
-                        .join(' · ')
-                    : `Doublon SKU détecté dans les déclinaisons : ${workbenchSkuDuplicate.duplicateInternalSkus.join(', ')}`}
+              <div className="space-y-1">
+                {workbenchSkuDuplicate.hasDuplicate && (
+                  <div>
+                    <div className="font-bold">{DUPLICATE_SKU_BLOCK_MESSAGE}</div>
+                    <div className="text-[11px] text-red-700 mt-0.5">
+                      {workbenchSkuDuplicate.hits.length > 0
+                        ? workbenchSkuDuplicate.hits
+                            .map((h) =>
+                              h.scope === 'variant'
+                                ? `SKU combinaison « ${h.sku} » déjà présent sur « ${h.matchedProductName} » (${h.matchedProductSku})`
+                                : `SKU produit « ${h.sku} » déjà présent sur « ${h.matchedProductName} »`
+                            )
+                            .join(' · ')
+                        : `Doublon SKU détecté dans les déclinaisons : ${workbenchSkuDuplicate.duplicateInternalSkus.join(', ')}`}
+                    </div>
+                  </div>
+                )}
+                {workbenchEanDuplicate && (
+                  <div className="text-[11px] font-semibold text-red-800">
+                    Doublon EAN-13 détecté : « {workbenchEanDuplicate.value} » déjà utilisé sur « {workbenchEanDuplicate.matchedProductName} » ({workbenchEanDuplicate.matchedProductSku}).
+                  </div>
+                )}
+                {workbenchSupSkuDuplicate && (
+                  <div className="text-[11px] font-semibold text-red-800">
+                    Doublon SKU Fournisseur détecté : « {workbenchSupSkuDuplicate.value} » déjà utilisé sur « {workbenchSupSkuDuplicate.matchedProductName} » ({workbenchSupSkuDuplicate.matchedProductSku}).
+                  </div>
+                )}
+                {workbenchSupEanDuplicate && (
+                  <div className="text-[11px] font-semibold text-red-800">
+                    Doublon EAN Fournisseur détecté : « {workbenchSupEanDuplicate.value} » déjà utilisé sur « {workbenchSupEanDuplicate.matchedProductName} » ({workbenchSupEanDuplicate.matchedProductSku}).
+                  </div>
+                )}
+                {workbenchSupMpnDuplicate && (
+                  <div className="text-[11px] font-semibold text-red-800">
+                    Doublon MPN Fournisseur détecté : « {workbenchSupMpnDuplicate.value} » déjà utilisé sur « {workbenchSupMpnDuplicate.matchedProductName} » ({workbenchSupMpnDuplicate.matchedProductSku}).
+                  </div>
+                )}
+                {workbenchBlacklistBlockers.length > 0 && (
+                  <div className="space-y-0.5 pt-0.5">
+                    <div className="font-bold text-red-900">
+                      Blocage règle liste noire fournisseur ({workbenchBlacklistBlockers.length}) :
+                    </div>
+                    <ul className="list-disc pl-4 text-[11px] text-red-800">
+                      {workbenchBlacklistBlockers.map((b, bi) => (
+                        <li key={bi}>{b.reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <div className="text-[11px] font-bold text-white bg-red-600 inline-block px-2 py-0.5 rounded mt-1">
+                  Import et sauvegarde (même en brouillon) strictement bloqués tant que ces alertes persistent.
                 </div>
               </div>
             </div>
@@ -1498,14 +1643,14 @@ export function SupplierImportWorkbench({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">SKU Produit / Combinaison Fournisseur *</label>
+                <label className="block font-medium text-slate-700 mb-1">SKU Notre boutique *</label>
                 <div className="flex gap-1.5">
                   <input
                     value={supplierSku}
                     onChange={(e) => setSupplierSku(e.target.value)}
                     className={`flex-1 px-3 py-2 border rounded font-mono ${
                       workbenchSkuDuplicate.hasDuplicate
-                        ? 'border-red-500 ring-1 ring-red-500 bg-red-50/40 text-red-900'
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
                         : 'border-slate-300'
                     }`}
                   />
@@ -1522,13 +1667,66 @@ export function SupplierImportWorkbench({
                 </div>
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Code EAN-13 (optionnel)</label>
+                <label className="block font-medium text-slate-700 mb-1">Code EAN-13 Notre boutique (optionnel)</label>
                 <input
                   value={ean13}
                   onChange={(e) => setEan13(e.target.value)}
                   placeholder="3760123456789 (généré auto si coché)"
-                  className="w-full px-3 py-2 border border-slate-300 rounded font-mono"
+                  className={`w-full px-3 py-2 border rounded font-mono ${
+                    workbenchEanDuplicate
+                      ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                      : 'border-slate-300'
+                  }`}
                 />
+                {workbenchEanDuplicate && (
+                  <p className="text-[10px] font-semibold text-red-700 mt-0.5">
+                    Doublon EAN-13 : déjà sur « {workbenchEanDuplicate.matchedProductName} »
+                  </p>
+                )}
+              </div>
+              <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-50 border border-slate-200 rounded-md p-2.5">
+                <div className="sm:col-span-3 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  Identifiants fournisseur réels (informatif interne uniquement — masqués sur la vitrine)
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-500 mb-0.5">SKU Fournisseur</label>
+                  <input
+                    value={realSupplierSku}
+                    onChange={(e) => setRealSupplierSku(e.target.value)}
+                    placeholder="Réf. brute fournisseur"
+                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                      workbenchSupSkuDuplicate
+                        ? 'border-red-500 bg-red-100 text-red-900'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-500 mb-0.5">EAN Fournisseur</label>
+                  <input
+                    value={supplierEan13}
+                    onChange={(e) => setSupplierEan13(e.target.value)}
+                    placeholder="Code-barres fournisseur"
+                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                      workbenchSupEanDuplicate
+                        ? 'border-red-500 bg-red-100 text-red-900'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] text-slate-500 mb-0.5">MPN Fournisseur</label>
+                  <input
+                    value={supplierMpn}
+                    onChange={(e) => setSupplierMpn(e.target.value)}
+                    placeholder="MPN fabricant d’origine"
+                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                      workbenchSupMpnDuplicate
+                        ? 'border-red-500 bg-red-100 text-red-900'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  />
+                </div>
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Catégorie principale</label>
@@ -1743,6 +1941,15 @@ export function SupplierImportWorkbench({
                     />
                     <Barcode className="w-3.5 h-3.5 text-slate-500" />
                     <span>Générer EAN-13 (produits &amp; variantes)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generateMpn}
+                      onChange={(e) => setGenerateMpn(e.target.checked)}
+                    />
+                    <Barcode className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Générer le code MPN (produits &amp; variantes)</span>
                   </label>
                   <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
                     <input
@@ -2792,7 +2999,7 @@ export function SupplierImportWorkbench({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={saving || workbenchSkuDuplicate.hasDuplicate}
+              disabled={saving || workbenchHasBlockingConflict}
               onClick={() => saveAsDraft(false)}
               className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded inline-flex items-center gap-1.5 disabled:opacity-50"
             >
@@ -2801,7 +3008,7 @@ export function SupplierImportWorkbench({
             </button>
             <button
               type="button"
-              disabled={saving || workbenchSkuDuplicate.hasDuplicate}
+              disabled={saving || workbenchHasBlockingConflict}
               onClick={() => saveAsDraft(true)}
               className="px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded disabled:opacity-50"
             >
@@ -2809,16 +3016,18 @@ export function SupplierImportWorkbench({
             </button>
             <button
               type="button"
-              disabled={saving || workbenchSkuDuplicate.hasDuplicate}
+              disabled={saving || workbenchHasBlockingConflict}
               onClick={() => publishProduct(false)}
               className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               {workbenchSkuDuplicate.hasDuplicate
                 ? DUPLICATE_SKU_BLOCK_MESSAGE
-                : saving
-                  ? 'Import en cours...'
-                  : 'Importer définitivement'}
+                : workbenchHasBlockingConflict
+                  ? 'Import bloqué (doublon / liste noire)'
+                  : saving
+                    ? 'Import en cours...'
+                    : 'Importer définitivement'}
             </button>
           </div>
         </div>

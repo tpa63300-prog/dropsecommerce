@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Blocks,
   Wrench,
+  PackagePlus,
 } from 'lucide-react';
 import type { BootstrapData } from '../types/erp.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
@@ -13,6 +14,7 @@ import { MarginRulesManagerView } from './MarginRulesManagerView.tsx';
 import { ExternalScraperView } from './ExternalScraperView.tsx';
 import { NativeDropshipToolsPanel } from './NativeDropshipToolsPanel.tsx';
 import { ActiveManualSuppliersTab } from './ActiveManualSuppliersTab.tsx';
+import { SupplierPurchasesView } from './SupplierPurchasesView.tsx';
 import { AttachedSubTabsHost } from './AttachedSubTabsHost.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { getActiveDropshipSuppliers } from '../lib/activeSuppliers.ts';
@@ -73,6 +75,11 @@ export const DropshipSuppliersMenuView: React.FC<Props> = ({
             label: 'Tous les fournisseurs actifs & Manuels',
             icon: <Truck className="w-3.5 h-3.5" />,
             count: activeSuppliersCount,
+          },
+          {
+            id: 'supplier_purchases' as const,
+            label: 'Achat chez Fournisseurs',
+            icon: <PackagePlus className="w-3.5 h-3.5" />,
           },
           {
             id: 'import_rules_sync' as const,
@@ -177,6 +184,15 @@ export const DropshipSuppliersMenuView: React.FC<Props> = ({
         />
       ) : activeTabItem?.id === 'all_active_suppliers' ? (
         <ActiveManualSuppliersTab
+          data={data}
+          onRefresh={onRefresh}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canWrite={canWrite}
+          canDelete={canDelete}
+        />
+      ) : activeTabItem?.id === 'supplier_purchases' ? (
+        <SupplierPurchasesView
           data={data}
           onRefresh={onRefresh}
           onToast={onToast}

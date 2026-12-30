@@ -1928,7 +1928,7 @@ export function AdminVisualSettingsTab({ data, onRefresh, onToast, canWrite }: P
                           Paramétrage › Menus, Filtres SEO & Comparateur
                         </option>
                         <option value="settings:rgpd_cookies">Paramétrage › RGPD & Bandeau Cookies</option>
-                        <option value="orders:abandoned_carts">Commandes › Paniers abandonnés</option>
+                        <option value="sales_tools:abandoned_carts">Outils de ventes › Paniers abandonnés</option>
                       </select>
                       <input
                         value={lnk.adminUrl || lnk.targetSection || ''}

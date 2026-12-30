@@ -722,7 +722,7 @@ export function createSupplierRestockAdminRouter(
         const pLink = linkMatches(p.id, null);
 
         if (pVars.length === 0) {
-          const hay = `${p.name} ${p.sku} ${p.ean13} ${p.manufacturerCode} ${pLink?.supplierSku || ''}`;
+          const hay = `${p.name} ${p.sku} ${p.ean13} ${p.manufacturerCode} ${p.supplierSku || ''} ${p.supplierEan13 || ''} ${p.supplierMpn || ''} ${pLink?.supplierSku || ''}`;
           if (matchesQuery(hay)) {
             results.push({
               key: `p_${p.id}`,
@@ -732,7 +732,7 @@ export function createSupplierRestockAdminRouter(
               variantLabel: '',
               imageUrl: cover,
               ourSku: p.sku || '',
-              supplierSku: pLink?.supplierSku || '',
+              supplierSku: p.supplierSku || pLink?.supplierSku || '',
               manufacturerCode: p.manufacturerCode || '',
               ean13: p.ean13 || '',
               purchasePriceHt: round2(Number(pLink?.purchasePriceHt || p.purchasePriceHt || 0)),
@@ -743,7 +743,7 @@ export function createSupplierRestockAdminRouter(
         } else {
           for (const v of pVars) {
             const vLink = linkMatches(p.id, v.id);
-            const hay = `${p.name} ${v.label} ${v.sku} ${p.sku} ${v.ean13} ${p.ean13} ${v.manufacturerCode} ${p.manufacturerCode} ${vLink?.supplierSku || ''}`;
+            const hay = `${p.name} ${v.label} ${v.sku} ${p.sku} ${v.ean13} ${p.ean13} ${v.manufacturerCode} ${p.manufacturerCode} ${v.supplierSku || ''} ${p.supplierSku || ''} ${v.supplierEan13 || ''} ${p.supplierEan13 || ''} ${v.supplierMpn || ''} ${p.supplierMpn || ''} ${vLink?.supplierSku || ''}`;
             if (matchesQuery(hay)) {
               results.push({
                 key: `p_${p.id}_v_${v.id}`,
@@ -753,7 +753,7 @@ export function createSupplierRestockAdminRouter(
                 variantLabel: v.label || '',
                 imageUrl: cover,
                 ourSku: v.sku || p.sku || '',
-                supplierSku: vLink?.supplierSku || '',
+                supplierSku: v.supplierSku || p.supplierSku || vLink?.supplierSku || '',
                 manufacturerCode: v.manufacturerCode || p.manufacturerCode || '',
                 ean13: v.ean13 || p.ean13 || '',
                 purchasePriceHt: round2(Number(vLink?.purchasePriceHt || v.purchasePriceHt || p.purchasePriceHt || 0)),

@@ -33,6 +33,7 @@ import {
 } from './pricing.ts';
 import { recordAiUsage } from './ai.ts';
 import { resolveAutoEanForProduct } from './growthModulesRoutes.ts';
+import { resolveAutoMpnForProduct } from './mpnService.ts';
 
 type EnforcePermFn = (req: AuthRequest, res: any, resource: string, action: 'read' | 'write' | 'delete') => boolean;
 type LogEmpFn = (req: AuthRequest, action: string, resource: string, details: string) => Promise<void>;
@@ -1028,24 +1029,51 @@ export function createExternalScraperAdminRouter(
       }
 
       const [existingProds, existingVars] = await Promise.all([
-        db.select({ sku: products.sku, externalProductId: products.externalProductId }).from(products),
-        db.select({ sku: productVariants.sku }).from(productVariants),
+        db.select({
+          sku: products.sku,
+          ean13: products.ean13,
+          supplierSku: products.supplierSku,
+          supplierEan13: products.supplierEan13,
+          externalProductId: products.externalProductId,
+        }).from(products),
+        db.select({
+          sku: productVariants.sku,
+          ean13: productVariants.ean13,
+          supplierSku: productVariants.supplierSku,
+          supplierEan13: productVariants.supplierEan13,
+        }).from(productVariants),
       ]);
       const catalogSkus = new Set(
         [
           ...existingProds.map((p) => (p.sku || '').trim().toUpperCase()),
+          ...existingProds.map((p) => (p.supplierSku || '').trim().toUpperCase()),
           ...existingProds.map((p) => (p.externalProductId || '').trim().toUpperCase()),
           ...existingVars.map((v) => (v.sku || '').trim().toUpperCase()),
+          ...existingVars.map((v) => (v.supplierSku || '').trim().toUpperCase()),
+        ].filter(Boolean)
+      );
+      const catalogEans = new Set(
+        [
+          ...existingProds.map((p) => (p.ean13 || '').trim().toUpperCase()),
+          ...existingProds.map((p) => (p.supplierEan13 || '').trim().toUpperCase()),
+          ...existingVars.map((v) => (v.ean13 || '').trim().toUpperCase()),
+          ...existingVars.map((v) => (v.supplierEan13 || '').trim().toUpperCase()),
         ].filter(Boolean)
       );
       const draftMainSku = (draft.sku || '').trim().toUpperCase();
+      const draftMainEan = (draft.ean13 || '').trim().toUpperCase();
       const draftVariantsList = Array.isArray(draft.variants) ? (draft.variants as ExternalScrapeVariant[]) : [];
       const hasDupScraped =
         (draftMainSku && catalogSkus.has(draftMainSku)) ||
         draftVariantsList.some((v) => v.sku && catalogSkus.has(String(v.sku).trim().toUpperCase()));
-      if (hasDupScraped) {
+      const hasDupEan =
+        (draftMainEan && catalogEans.has(draftMainEan)) ||
+        draftVariantsList.some((v) => v.ean13 && catalogEans.has(String(v.ean13).trim().toUpperCase()));
+      if (hasDupScraped || hasDupEan) {
         return res.status(409).json({
-          error: 'Import bloqué : Doublon SKU déjà présent dans le catalogue',
+          error: hasDupScraped
+            ? 'Import bloqué : Doublon SKU déjà présent dans le catalogue'
+            : 'Import bloqué : Doublon EAN-13 déjà présent dans le catalogue',
         });
       }
 
@@ -1055,6 +1083,7 @@ export function createExternalScraperAdminRouter(
         supplierId: null,
         isVariant: false,
       });
+      const autoGenerateMpn = Boolean(req.body?.autoGenerateMpn);
 
       const [allCats, compRows] = await Promise.all([
         db.select({ id: categories.id, parentId: categories.parentId }).from(categories),
@@ -1097,12 +1126,24 @@ export function createExternalScraperAdminRouter(
         return res.status(400).json({ error: reqCheck.message, missingFields: reqCheck.missing });
       }
 
+      const resolvedMpn = await resolveAutoMpnForProduct({
+        providedMpn: '',
+        source: 'import',
+        sku: uniqueSku,
+        brandId,
+        categoryId: resolvedCats.categoryId,
+        forceGenerate: autoGenerateMpn,
+      });
       const isAvailable = draft.availability !== 'out_of_stock' && draft.stockQuantity > 0;
       const [createdProduct] = await db
         .insert(products)
         .values({
           sku: uniqueSku,
           ean13: resolvedEan.ean13,
+          manufacturerCode: resolvedMpn,
+          supplierSku: (draft.sku || '').trim(),
+          supplierEan13: (draft.ean13 || '').trim(),
+          supplierMpn: '',
           name: draft.name,
           slug: `${slugify(draft.name)}-${Date.now().toString().slice(-4)}`,
           shortDescription: draft.shortDescription,
@@ -1172,10 +1213,22 @@ export function createExternalScraperAdminRouter(
             productId: createdProduct.id,
             isVariant: true,
           });
+          const vMpn = await resolveAutoMpnForProduct({
+            providedMpn: '',
+            source: 'variant',
+            sku: `${uniqueSku}-V${idx + 1}`,
+            brandId,
+            categoryId: resolvedCats.categoryId,
+            forceGenerate: autoGenerateMpn,
+          });
           preparedVariants.push({
             productId: createdProduct.id,
             sku: `${uniqueSku}-V${idx + 1}`,
             ean13: vEan.ean13,
+            manufacturerCode: vMpn,
+            supplierSku: (v.sku || '').trim(),
+            supplierEan13: (v.ean13 || '').trim(),
+            supplierMpn: '',
             label: v.label || `Option ${idx + 1}`,
             attributes: v.attributes || {},
             purchasePriceHt: vPurchaseHt,

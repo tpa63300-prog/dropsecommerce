@@ -148,13 +148,35 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
 
     // 1. Produits publiés & brouillons
     for (const p of data.products || []) {
-      const hay = `${p.name} ${p.sku} ${p.ean13} ${p.manufacturerCode || ''} ${p.shortDescription || ''}`;
+      const linkSkus = (p.supplierLinks || []).map((l) => l.supplierSku || '').join(' ');
+      const varHay = (p.variants || [])
+        .map(
+          (v) =>
+            `${v.sku || ''} ${v.ean13 || ''} ${v.manufacturerCode || ''} ${v.supplierSku || ''} ${v.supplierEan13 || ''} ${v.supplierMpn || ''}`
+        )
+        .join(' ');
+      const hay = `${p.name} ${p.sku} ${p.ean13} ${p.manufacturerCode || ''} ${p.supplierSku || ''} ${p.supplierEan13 || ''} ${p.supplierMpn || ''} ${linkSkus} ${varHay} ${p.shortDescription || ''}`;
       if (matches(hay)) {
+        const supMatchParts: string[] = [];
+        const addSup = (lbl: string, val?: string | null) => {
+          const vv = (val || '').trim();
+          if (vv && tokens.some((t) => vv.toLowerCase().includes(t))) supMatchParts.push(`${lbl}: ${vv}`);
+        };
+        addSup('SKU Fourn.', p.supplierSku);
+        addSup('EAN Fourn.', p.supplierEan13);
+        addSup('MPN Fourn.', p.supplierMpn);
+        for (const l of p.supplierLinks || []) addSup('SKU Fourn.', l.supplierSku);
+        for (const v of p.variants || []) {
+          addSup('SKU Fourn.', v.supplierSku);
+          addSup('EAN Fourn.', v.supplierEan13);
+          addSup('MPN Fourn.', v.supplierMpn);
+        }
+        const uniqueSup = Array.from(new Set(supMatchParts)).slice(0, 2);
         items.push({
           id: `prod-${p.id}`,
           group: p.isDraft ? 'Brouillons Produits' : 'Catalogue Produits',
           title: p.name,
-          subtitle: `SKU: ${p.sku}${p.ean13 ? ` · EAN: ${p.ean13}` : ''} · ${p.salePriceTtc.toFixed(2)} € TTC`,
+          subtitle: `SKU: ${p.sku}${p.ean13 ? ` · EAN: ${p.ean13}` : ''}${uniqueSup.length ? ` · ${uniqueSup.join(' · ')}` : ''} · ${p.salePriceTtc.toFixed(2)} € TTC`,
           badge: p.isDraft ? 'Brouillon' : p.isActive ? 'Actif' : 'Inactif',
           icon: p.isDraft ? <FileEdit className="w-3.5 h-3.5 text-amber-600" /> : <Package className="w-3.5 h-3.5 text-blue-600" />,
           onSelect: () => {
@@ -334,7 +356,7 @@ export const GlobalAdminSearch: React.FC<GlobalAdminSearchProps> = ({
           subtitle: pr.isActive ? 'Promotion active' : 'Inactive',
           icon: <Percent className="w-3.5 h-3.5 text-rose-600" />,
           onSelect: () => {
-            onNavigate('promotions');
+            onNavigate('sales_tools:promotions');
             setOpen(false);
           },
         });

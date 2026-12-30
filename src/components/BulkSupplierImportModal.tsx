@@ -26,6 +26,13 @@ import {
   type DetectedSupplierMediaItem,
 } from '../lib/supplierMediaDetector.ts';
 import { SupplierMediaDetectionModal } from './SupplierMediaDetectionModal.tsx';
+import {
+  findCatalogSkuDuplicate,
+  findCatalogEanDuplicate,
+  findCatalogSupplierIdentifierDuplicate,
+  evaluateSupplierImportBlockRules,
+  extractSupplierBlacklistConfig,
+} from '../lib/skuDuplicateCheck.ts';
 
 interface BulkPreviewVariant {
   supplierSku: string;
@@ -43,6 +50,9 @@ interface BulkPreviewVariant {
 
 interface BulkPreviewItem {
   supplierSku: string;
+  supplierEan13?: string;
+  supplierMpn?: string;
+  ean13?: string;
   sku: string;
   mpn: string;
   name: string;
@@ -178,6 +188,7 @@ export const BulkSupplierImportModal: React.FC<Props> = ({
 
   // Import & AI options
   const [autoGenerateEan13, setAutoGenerateEan13] = useState(true);
+  const [autoGenerateMpn, setAutoGenerateMpn] = useState(true);
   const [autoCreateBrands, setAutoCreateBrands] = useState(true);
   const [defaultBrandId, setDefaultBrandId] = useState<number | null>(null);
   const [optimizingAi, setOptimizingAi] = useState(false);
@@ -190,9 +201,88 @@ export const BulkSupplierImportModal: React.FC<Props> = ({
     Array<{ supplierSku: string; productName: string; item: DetectedSupplierMediaItem }>
   >([]);
 
+  const activeSupplierObj = useMemo(
+    () => eligibleSuppliers.find((s) => s.id === selectedSupplierId) || null,
+    [eligibleSuppliers, selectedSupplierId]
+  );
+
+  const activeSupplierBlacklistConfig = useMemo(() => {
+    const modCode = (activeSupplierObj?._matchedModuleCode || activeSupplierObj?.moduleCode || '').toLowerCase();
+    const mod = activeSupplierModules.find((m) => m.code.toLowerCase() === modCode) || activeSupplierModules[0] || null;
+    return extractSupplierBlacklistConfig(mod?.config, activeSupplierObj?.name);
+  }, [activeSupplierObj, activeSupplierModules]);
+
+  const itemBlockersMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const it of items) {
+      const reasons: string[] = [...(it.blockedReasons || [])];
+      const skuHit = findCatalogSkuDuplicate(it.sku, data.products);
+      if (skuHit) {
+        const msg = `Doublon SKU « ${it.sku} » déjà présent sur « ${skuHit.matchedProductName} »`;
+        if (!reasons.includes(msg)) reasons.push(msg);
+      }
+      if (it.supplierSku && it.supplierSku.toUpperCase() !== it.sku.toUpperCase()) {
+        const supHit = findCatalogSupplierIdentifierDuplicate('supplierSku', it.supplierSku, data.products);
+        if (supHit) {
+          const msg = `Doublon SKU Fournisseur « ${it.supplierSku} » déjà présent sur « ${supHit.matchedProductName} »`;
+          if (!reasons.includes(msg)) reasons.push(msg);
+        }
+      }
+      if (it.ean13) {
+        const eanHit = findCatalogEanDuplicate(it.ean13, data.products);
+        if (eanHit) {
+          const msg = `Doublon EAN-13 « ${it.ean13} » déjà présent sur « ${eanHit.matchedProductName} »`;
+          if (!reasons.includes(msg)) reasons.push(msg);
+        }
+      }
+      if (it.supplierEan13) {
+        const seHit = findCatalogSupplierIdentifierDuplicate('supplierEan13', it.supplierEan13, data.products);
+        if (seHit) {
+          const msg = `Doublon EAN Fournisseur « ${it.supplierEan13} » déjà présent sur « ${seHit.matchedProductName} »`;
+          if (!reasons.includes(msg)) reasons.push(msg);
+        }
+      }
+      if (it.supplierMpn) {
+        const smHit = findCatalogSupplierIdentifierDuplicate('supplierMpn', it.supplierMpn, data.products);
+        if (smHit) {
+          const msg = `Doublon MPN Fournisseur « ${it.supplierMpn} » déjà présent sur « ${smHit.matchedProductName} »`;
+          if (!reasons.includes(msg)) reasons.push(msg);
+        }
+      }
+      const catName =
+        (it.mappedCategoryId ? data.categories.find((c) => c.id === it.mappedCategoryId)?.name : '') ||
+        it.supplierCategory ||
+        '';
+      const brandName =
+        (it.mappedBrandId ? data.brands.find((b) => b.id === it.mappedBrandId)?.name : '') ||
+        it.supplierBrandName ||
+        '';
+      const blBlockers = evaluateSupplierImportBlockRules(
+        {
+          name: it.name,
+          description: `${it.shortDescription} ${it.description}`,
+          sku: it.sku,
+          supplierSku: it.supplierSku,
+          categoryName: catName,
+          brandName,
+          variantSkus: (it.variants || []).map((v) => v.sku),
+        },
+        activeSupplierBlacklistConfig
+      );
+      for (const b of blBlockers) {
+        if (!reasons.includes(b.reason)) reasons.push(b.reason);
+      }
+      map.set(it.supplierSku, reasons);
+    }
+    return map;
+  }, [items, data.products, data.categories, data.brands, activeSupplierBlacklistConfig]);
+
+  const isItemEligible = (it: BulkPreviewItem) =>
+    it.canImport && (itemBlockersMap.get(it.supplierSku)?.length || 0) === 0;
+
   const selectedItems = useMemo(
-    () => items.filter((it) => selectedSkus[it.supplierSku] && it.canImport),
-    [items, selectedSkus]
+    () => items.filter((it) => selectedSkus[it.supplierSku] && it.canImport && (itemBlockersMap.get(it.supplierSku)?.length || 0) === 0),
+    [items, selectedSkus, itemBlockersMap]
   );
 
   // Détection automatique de notices/modes d'emploi et vidéos démo dans les produits pré-chargés
@@ -457,9 +547,15 @@ export const BulkSupplierImportModal: React.FC<Props> = ({
         body: JSON.stringify({
           publishMode,
           autoGenerateEan13,
+          autoGenerateMpn,
           autoCreateBrands,
           defaultBrandId,
-          items: selectedItems,
+          items: selectedItems.map((it) => ({
+            ...it,
+            supplierSku: it.supplierSku || '',
+            supplierEan13: it.supplierEan13 || it.ean13 || '',
+            supplierMpn: it.supplierMpn || it.mpn || '',
+          })),
         }),
       });
 
@@ -854,6 +950,15 @@ export const BulkSupplierImportModal: React.FC<Props> = ({
                       <Barcode className="w-3.5 h-3.5 text-slate-500" />
                       <span>Générer EAN-13 en masse (produits &amp; variantes)</span>
                     </label>
+                    <label className="inline-flex items-center gap-1.5 font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoGenerateMpn}
+                        onChange={(e) => setAutoGenerateMpn(e.target.checked)}
+                      />
+                      <Barcode className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Générer le code MPN (produits &amp; variantes)</span>
+                    </label>
                     <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
@@ -933,19 +1038,21 @@ export const BulkSupplierImportModal: React.FC<Props> = ({
                   ) : (
                     <div className="divide-y divide-slate-200">
                       {items.map((item) => {
-                        const checked = Boolean(selectedSkus[item.supplierSku] && item.canImport);
+                        const rowBlockers = itemBlockersMap.get(item.supplierSku) || [];
+                        const eligible = isItemEligible(item);
+                        const checked = Boolean(selectedSkus[item.supplierSku] && eligible);
                         return (
                           <div
                             key={item.supplierSku}
                             className={`p-4 flex flex-col lg:flex-row gap-4 ${
-                              !item.canImport ? 'bg-red-50/40 opacity-80' : checked ? 'bg-white' : 'bg-slate-50/50'
+                              !eligible ? 'bg-red-100/70 border-l-4 border-red-500' : checked ? 'bg-white' : 'bg-slate-50/50'
                             }`}
                           >
                             {/* Checkbox + Image */}
                             <div className="flex items-start gap-3 shrink-0">
                               <input
                                 type="checkbox"
-                                disabled={!item.canImport}
+                                disabled={!eligible}
                                 checked={checked}
                                 onChange={(e) =>
                                   setSelectedSkus((prev) => ({ ...prev, [item.supplierSku]: e.target.checked }))
@@ -965,10 +1072,18 @@ export const BulkSupplierImportModal: React.FC<Props> = ({
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="font-mono text-[11px] font-bold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
-                                      {item.sku}
+                                      Boutique : {item.sku}
                                     </span>
+                                    {item.supplierSku && item.supplierSku !== item.sku && (
+                                      <span className="font-mono text-[10px] text-slate-500 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded">
+                                        SKU Fourn. : {item.supplierSku}
+                                      </span>
+                                    )}
                                     {item.mpn && (
                                       <span className="font-mono text-[10px] text-slate-500">MPN: {item.mpn}</span>
+                                    )}
+                                    {item.supplierEan13 && (
+                                      <span className="font-mono text-[10px] text-slate-400">EAN Fourn.: {item.supplierEan13}</span>
                                     )}
                                     {item.seoOptimized ? (
                                       <span className="text-[11px] font-semibold text-emerald-700 inline-flex items-center gap-1">
@@ -1005,11 +1120,11 @@ export const BulkSupplierImportModal: React.FC<Props> = ({
                               </div>
 
                               {/* Blocage anti-doublon / blacklist */}
-                              {!item.canImport && (
-                                <div className="px-3 py-1.5 bg-red-100 border border-red-200 rounded text-xs text-red-800 flex items-center gap-2">
-                                  <Ban className="w-4 h-4 shrink-0" />
+                              {!eligible && (
+                                <div className="px-3 py-1.5 bg-red-100 border border-red-300 rounded text-xs text-red-900 flex items-start gap-2">
+                                  <Ban className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
                                   <span>
-                                    <strong>Import bloqué :</strong> {item.blockedReasons.join(' · ')}
+                                    <strong>Import bloqué (même en brouillon) :</strong> {rowBlockers.join(' · ')}
                                   </span>
                                 </div>
                               )}

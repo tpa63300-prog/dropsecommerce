@@ -23,8 +23,8 @@ export const TABBED_NATIVE_MENU_IDS = new Set([
   'catalog',
   'dropship_suppliers',
   'marketplaces_google',
+  'sales_tools',
   'sav',
-  'ai',
   'accounting',
   'settings',
 ]);
@@ -39,6 +39,11 @@ const REMOVED_LEGACY_MENU_IDS = new Set([
   'all_drafts',
   'categories',
   'combinations',
+  'supplier_purchases',
+  'promotions',
+  'newsletter',
+  'reviews',
+  'ai',
 ]);
 
 const REMOVED_LEGACY_NATIVE_TABS_BY_MENU: Record<string, Set<string>> = {
@@ -61,14 +66,12 @@ const REMOVED_LEGACY_NATIVE_TABS_BY_MENU: Record<string, Set<string>> = {
 export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]> = {
   orders: [
     { id: 'orders_list', label: 'Commandes', order: 1, visible: true, isNative: true, subTabs: [] },
-    { id: 'abandoned_carts', label: 'Paniers abandonnés', order: 2, visible: true, isNative: true, subTabs: [] },
   ],
   catalog: [
     { id: 'products', label: 'Produits', order: 1, visible: true, isNative: true, subTabs: [] },
     { id: 'all_drafts', label: 'Tous les brouillons', order: 2, visible: true, isNative: true, subTabs: [] },
     { id: 'categories', label: 'Catégorie & Sous-cat.', order: 3, visible: true, isNative: true, subTabs: [] },
     { id: 'combinations', label: 'Déclinaisons & Caractéristiques', order: 4, visible: true, isNative: true, subTabs: [] },
-    { id: 'stock_alerts', label: 'Alertes retour en stock', order: 5, visible: true, isNative: true, subTabs: [] },
   ],
   dropship_suppliers: [
     {
@@ -80,9 +83,17 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
       subTabs: [],
     },
     {
+      id: 'supplier_purchases',
+      label: 'Achat chez Fournisseurs',
+      order: 2,
+      visible: true,
+      isNative: true,
+      subTabs: [],
+    },
+    {
       id: 'import_rules_sync',
       label: "Règles et MAJ à l'import",
-      order: 2,
+      order: 3,
       visible: true,
       isNative: true,
       subTabs: [
@@ -93,7 +104,7 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
     {
       id: 'dropship_tools',
       label: 'Outils & Contrôles Dropshipping',
-      order: 2,
+      order: 4,
       visible: true,
       isNative: true,
       subTabs: [],
@@ -112,6 +123,14 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
         { id: 'google_ads', label: 'Google Ads', order: 3, visible: true, isNative: true },
       ],
     },
+  ],
+  sales_tools: [
+    { id: 'promotions', label: 'Promotions & Codes', order: 1, visible: true, isNative: true, subTabs: [] },
+    { id: 'newsletter', label: 'Newsletter', order: 2, visible: true, isNative: true, subTabs: [] },
+    { id: 'reviews', label: 'Évaluations', order: 3, visible: true, isNative: true, subTabs: [] },
+    { id: 'ai', label: 'IA / SEO', order: 4, visible: true, isNative: true, subTabs: [] },
+    { id: 'abandoned_carts', label: 'Paniers abandonnés', order: 5, visible: true, isNative: true, subTabs: [] },
+    { id: 'stock_alerts', label: 'Alertes retour en stock', order: 6, visible: true, isNative: true, subTabs: [] },
   ],
   sav: [
     { id: 'inbox', label: 'Boîte SAV unifiée', order: 1, visible: true, isNative: true, subTabs: [] },
@@ -270,13 +289,9 @@ export const DEFAULT_ADMIN_MENU_ITEMS: AdminMenuItemConfig[] = [
   { id: 'catalog', label: 'Catalogue', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 3, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.catalog) },
   { id: 'customers', label: 'Clients', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 7, allowedRoles: [], customTabs: [] },
   { id: 'documents', label: 'Documents PDF', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 9, allowedRoles: [], customTabs: [] },
-  { id: 'dropship_suppliers', label: 'Fournisseurs dropship', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 10, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.dropship_suppliers) },
-  { id: 'marketplaces_google', label: 'Marketplaces & Google', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 11, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.marketplaces_google) },
-  { id: 'supplier_purchases', label: 'Achat chez Fournisseurs', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 11.5, allowedRoles: [], customTabs: [] },
-  { id: 'promotions', label: 'Promotions & Codes', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 12, allowedRoles: [], customTabs: [] },
-  { id: 'newsletter', label: 'Newsletter', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 13, allowedRoles: [], customTabs: [] },
-  { id: 'reviews', label: 'Évaluations', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 14, allowedRoles: [], customTabs: [] },
-  { id: 'ai', label: 'IA / SEO', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 15, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.ai) },
+  { id: 'dropship_suppliers', label: 'Section Fournisseurs', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 10, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.dropship_suppliers) },
+  { id: 'marketplaces_google', label: 'Section Marketplaces', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 11, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.marketplaces_google) },
+  { id: 'sales_tools', label: 'Outils de ventes', group: 'Vendre', sectionId: 'sec_vendre', visible: true, order: 12, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.sales_tools) },
   { id: 'sav', label: 'SAV', group: 'Opérations & Relation Client', sectionId: 'sec_operations', visible: true, order: 16, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.sav) },
   { id: 'accounting', label: 'Compta EBP & Factur-X', group: 'Opérations & Relation Client', sectionId: 'sec_operations', visible: true, order: 18, allowedRoles: [], customTabs: cloneTabs(DEFAULT_NATIVE_TABS_BY_MENU.accounting) },
   { id: 'modules', label: 'Modules', group: 'Configurer', sectionId: 'sec_configurer', visible: true, order: 19, allowedRoles: [], customTabs: [] },
@@ -448,11 +463,18 @@ export function resolveAdminMenuItems(uiCfg?: AdminUiConfig | null): AdminMenuIt
     const hit = savedById.get(def.id);
     const sid = resolveSectionIdForGroup(hit?.group || def.group, hit?.sectionId || def.sectionId, sections);
     const secLabel = sectionById.get(sid)?.label || def.group;
-    const upgradedLabel = hit?.label || def.label;
+    const rawLabel = typeof hit?.label === 'string' && hit.label.trim() ? hit.label.trim() : '';
+    let upgradedLabel = rawLabel || def.label;
+    if (def.id === 'dropship_suppliers' && upgradedLabel === 'Fournisseurs dropship') {
+      upgradedLabel = 'Section Fournisseurs';
+    }
+    if (def.id === 'marketplaces_google' && upgradedLabel === 'Marketplaces & Google') {
+      upgradedLabel = 'Section Marketplaces';
+    }
     const marketplacesSavedOrder = (savedById.get('marketplaces_google') as any)?.order;
-    const isNewSupplierPurchases = def.id === 'supplier_purchases' && !hit;
-    const resolvedOrder = isNewSupplierPurchases
-      ? (typeof marketplacesSavedOrder === 'number' ? marketplacesSavedOrder + 0.5 : 11.5)
+    const isNewSalesTools = def.id === 'sales_tools' && !hit;
+    const resolvedOrder = isNewSalesTools
+      ? (typeof marketplacesSavedOrder === 'number' ? marketplacesSavedOrder + 0.5 : 12)
       : hasReorgMenus && typeof hit?.order === 'number'
       ? hit.order
       : def.order;

@@ -26,6 +26,7 @@ import {
   Edit3,
 } from 'lucide-react';
 import { FeaturesManagerTab } from './FeaturesManagerTab.tsx';
+import { HighlightText } from './HighlightText.tsx';
 
 interface Props {
   data: BootstrapData;
@@ -287,9 +288,16 @@ export function CombinationsManagerView({
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
+        (p.ean13 || '').toLowerCase().includes(q) ||
+        (p.supplierSku || '').toLowerCase().includes(q) ||
+        (p.supplierEan13 || '').toLowerCase().includes(q) ||
+        (p.supplierMpn || '').toLowerCase().includes(q) ||
         v.sku.toLowerCase().includes(q) ||
         (v.ean13 || '').toLowerCase().includes(q) ||
         (v.manufacturerCode || '').toLowerCase().includes(q) ||
+        (v.supplierSku || '').toLowerCase().includes(q) ||
+        (v.supplierEan13 || '').toLowerCase().includes(q) ||
+        (v.supplierMpn || '').toLowerCase().includes(q) ||
         row.attrSummary.toLowerCase().includes(q)
       );
     });
@@ -801,13 +809,30 @@ export function CombinationsManagerView({
                                       onClick={() => onEditProduct?.(p.id)}
                                       className="font-semibold text-slate-900 hover:text-blue-700 text-left line-clamp-1 cursor-pointer"
                                     >
-                                      {p.name}
+                                      <HighlightText text={p.name} query={variantSearch} />
                                     </button>
                                     {detailed && (
                                       <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                                        Var: <span className="font-semibold text-slate-700">{v.sku}</span> · Parent: {p.sku}
+                                        Var: <span className="font-semibold text-slate-700"><HighlightText text={v.sku} query={variantSearch} /></span> · Parent: <HighlightText text={p.sku} query={variantSearch} />
                                       </div>
                                     )}
+                                    {variantSearch.trim() && (() => {
+                                      const ql = variantSearch.trim().toLowerCase();
+                                      const supHits: Array<{ label: string; value: string }> = [];
+                                      if (v.supplierSku && v.supplierSku.toLowerCase().includes(ql)) supHits.push({ label: 'SKU Fourn.', value: v.supplierSku });
+                                      if (v.supplierEan13 && v.supplierEan13.toLowerCase().includes(ql)) supHits.push({ label: 'EAN Fourn.', value: v.supplierEan13 });
+                                      if (v.supplierMpn && v.supplierMpn.toLowerCase().includes(ql)) supHits.push({ label: 'MPN Fourn.', value: v.supplierMpn });
+                                      if (supHits.length === 0) return null;
+                                      return (
+                                        <div className="flex flex-wrap gap-1 mt-0.5">
+                                          {supHits.map((h, hi) => (
+                                            <span key={hi} className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-yellow-100 border border-yellow-300 text-[9px] font-mono text-slate-800">
+                                              {h.label}: <HighlightText text={h.value} query={variantSearch} />
+                                            </span>
+                                          ))}
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
                               </td>

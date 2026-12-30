@@ -32,11 +32,9 @@ const DocumentsView = lazy(() => import('./components/DocumentsView.tsx').then((
 const AiAssistantView = lazy(() => import('./components/AiAssistantView.tsx').then((m) => ({ default: m.AiAssistantView })));
 const SettingsView = lazy(() => import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView })));
 const DropshipSuppliersMenuView = lazy(() => import('./components/DropshipSuppliersMenuView.tsx').then((m) => ({ default: m.DropshipSuppliersMenuView })));
-const SupplierPurchasesView = lazy(() => import('./components/SupplierPurchasesView.tsx').then((m) => ({ default: m.SupplierPurchasesView })));
 const MarketplacesGoogleMenuView = lazy(() => import('./components/MarketplacesGoogleMenuView.tsx').then((m) => ({ default: m.MarketplacesGoogleMenuView })));
+const SalesToolsMenuView = lazy(() => import('./components/SalesToolsMenuView.tsx').then((m) => ({ default: m.SalesToolsMenuView })));
 const CentralDraftsView = lazy(() => import('./components/CentralDraftsView.tsx').then((m) => ({ default: m.CentralDraftsView })));
-const PromotionsNewsletterView = lazy(() => import('./components/PromotionsNewsletterView.tsx').then((m) => ({ default: m.PromotionsNewsletterView })));
-const ProductReviewsView = lazy(() => import('./components/ProductReviewsView.tsx').then((m) => ({ default: m.ProductReviewsView })));
 const VideoStudioModal = lazy(() => import('./components/VideoStudioModal.tsx').then((m) => ({ default: m.VideoStudioModal })));
 const ModulesView = lazy(() => import('./components/ModulesView.tsx').then((m) => ({ default: m.ModulesView })));
 const EbpAccountingView = lazy(() => import('./components/EbpAccountingView.tsx').then((m) => ({ default: m.EbpAccountingView })));
@@ -113,11 +111,7 @@ type NativeNavSection =
   | 'documents'
   | 'dropship_suppliers'
   | 'marketplaces_google'
-  | 'supplier_purchases'
-  | 'promotions'
-  | 'newsletter'
-  | 'reviews'
-  | 'ai'
+  | 'sales_tools'
   | 'sav'
   | 'accounting'
   | 'modules'
@@ -131,13 +125,9 @@ const SECTION_TITLES: Record<NativeNavSection, { group: string; title: string }>
   catalog: { group: 'Vendre', title: 'Catalogue Produits' },
   customers: { group: 'Vendre', title: 'Clients & Sources' },
   documents: { group: 'Vendre', title: 'Documents PDF (Bons de commande, Factures, BL, Avoirs)' },
-  dropship_suppliers: { group: 'Vendre', title: 'Fournisseurs dropship' },
-  marketplaces_google: { group: 'Vendre', title: 'Marketplaces & Google' },
-  supplier_purchases: { group: 'Vendre', title: 'Achat chez Fournisseurs' },
-  promotions: { group: 'Vendre', title: 'Promotions & Codes' },
-  newsletter: { group: 'Vendre', title: 'Newsletter' },
-  reviews: { group: 'Vendre', title: 'Évaluations' },
-  ai: { group: 'Vendre', title: 'IA / SEO' },
+  dropship_suppliers: { group: 'Vendre', title: 'Section Fournisseurs' },
+  marketplaces_google: { group: 'Vendre', title: 'Section Marketplaces' },
+  sales_tools: { group: 'Vendre', title: 'Outils de ventes' },
   sav: { group: 'Opérations & Relation Client', title: 'SAV, Emails, Marketplaces, Retours RMA & Garanties' },
   accounting: { group: 'Opérations & Relation Client', title: 'Comptabilité EBP & Gestion Société' },
   modules: { group: 'Configurer', title: 'Modules, Paiements & Connecteurs API' },
@@ -183,10 +173,23 @@ export default function App() {
     if (secCandidate === 'all_drafts' || secCandidate === 'categories' || secCandidate === 'combinations') {
       return { section: 'catalog', orderId: null, catalogTab: secCandidate };
     }
+    if (secCandidate === 'supplier_purchases') {
+      return { section: 'dropship_suppliers', orderId: null, catalogTab: 'supplier_purchases' };
+    }
+    if (
+      secCandidate === 'promotions' ||
+      secCandidate === 'newsletter' ||
+      secCandidate === 'reviews' ||
+      secCandidate === 'ai' ||
+      secCandidate === 'abandoned_carts' ||
+      secCandidate === 'stock_alerts'
+    ) {
+      return { section: 'sales_tools', orderId: null, catalogTab: secCandidate };
+    }
     const validSections: NativeNavSection[] = [
       'dashboard', 'orders', 'catalog', 'customers', 'documents',
-      'dropship_suppliers', 'marketplaces_google', 'supplier_purchases', 'promotions', 'newsletter', 'reviews',
-      'ai', 'sav', 'accounting', 'modules', 'settings',
+      'dropship_suppliers', 'marketplaces_google', 'sales_tools',
+      'sav', 'accounting', 'modules', 'settings',
     ];
     if (!validSections.includes(secCandidate as NativeNavSection)) return { section: null, orderId: null };
     const orderId = secCandidate === 'orders' && m[2] ? Number(m[2]) : null;
@@ -195,7 +198,7 @@ export default function App() {
       section: secCandidate as NavSection,
       orderId: orderId && Number.isFinite(orderId) ? orderId : null,
       settingsTab: secCandidate === 'settings' && tabParam ? (tabParam as SettingsTab) : undefined,
-      catalogTab: secCandidate === 'catalog' && tabParam ? tabParam : null,
+      catalogTab: (secCandidate === 'catalog' || secCandidate === 'dropship_suppliers' || secCandidate === 'sales_tools') && tabParam ? tabParam : null,
     };
   };
 
@@ -221,11 +224,16 @@ export default function App() {
     subTabId: string | null;
     tabLabel?: string;
     subTabLabel?: string;
-  } | null>(() =>
-    initialAdminUrl.catalogTab
-      ? { menuId: 'catalog', tabId: initialAdminUrl.catalogTab, subTabId: null }
-      : null
-  );
+  } | null>(() => {
+    if (!initialAdminUrl.catalogTab) return null;
+    const menuTarget =
+      initialAdminUrl.section === 'dropship_suppliers'
+        ? 'dropship_suppliers'
+        : initialAdminUrl.section === 'sales_tools'
+        ? 'sales_tools'
+        : 'catalog';
+    return { menuId: menuTarget, tabId: initialAdminUrl.catalogTab, subTabId: null };
+  });
   const [forceExpandMenuId, setForceExpandMenuId] = useState<string | null>(null);
   const [videoModal, setVideoModal] = useState<{
     open: boolean;
@@ -398,7 +406,13 @@ export default function App() {
         setSelectedOrderId(parsed.orderId);
         if (parsed.settingsTab) setSettingsInitialTab(parsed.settingsTab);
         if (parsed.catalogTab) {
-          setSidebarTabTarget({ menuId: 'catalog', tabId: parsed.catalogTab, subTabId: null });
+          const menuTarget =
+            parsed.section === 'dropship_suppliers'
+              ? 'dropship_suppliers'
+              : parsed.section === 'sales_tools'
+              ? 'sales_tools'
+              : 'catalog';
+          setSidebarTabTarget({ menuId: menuTarget, tabId: parsed.catalogTab, subTabId: null });
         }
         setActiveAttachedModuleCode(null);
       }
@@ -1016,7 +1030,7 @@ export default function App() {
           .filter((c) => c.status === 'nouveau')
           .map((c) => `contact:${c.id}`);
       }
-      case 'reviews': {
+      case 'sales_tools': {
         return (data.productReviews || [])
           .filter((r) => r.status === 'pending')
           .map((r) => `rev:${r.id}`);
@@ -1045,7 +1059,7 @@ export default function App() {
     if (
       menuId !== 'orders' &&
       menuId !== 'sav' &&
-      menuId !== 'reviews' &&
+      menuId !== 'sales_tools' &&
       menuId !== 'customers' &&
       menuId !== 'modules'
     ) {
@@ -1172,14 +1186,54 @@ export default function App() {
         setSection('sav');
         return;
       }
+      if (target === 'supplier_purchases') {
+        setSidebarTabTarget({
+          menuId: 'dropship_suppliers',
+          tabId: 'supplier_purchases',
+          subTabId: null,
+          tabLabel: 'Achat chez Fournisseurs',
+        });
+        setSection('dropship_suppliers');
+        return;
+      }
+      if (target === 'stock_alerts') {
+        setSidebarTabTarget({
+          menuId: 'sales_tools',
+          tabId: 'stock_alerts',
+          subTabId: null,
+          tabLabel: 'Alertes retour en stock',
+        });
+        setSection('sales_tools');
+        return;
+      }
+      if (target === 'abandoned_carts') {
+        setSidebarTabTarget({
+          menuId: 'sales_tools',
+          tabId: 'abandoned_carts',
+          subTabId: null,
+          tabLabel: 'Paniers abandonnés',
+        });
+        setSection('sales_tools');
+        return;
+      }
+      if (target === 'promotions' || target === 'newsletter' || target === 'reviews' || target === 'ai') {
+        setSidebarTabTarget({
+          menuId: 'sales_tools',
+          tabId: target,
+          subTabId: null,
+        });
+        markMenuNotificationSeen('sales_tools');
+        setSection('sales_tools');
+        return;
+      }
       if (target === 'seo_pro') {
         setSidebarTabTarget({
-          menuId: 'ai',
-          tabId: 'seo_bulk',
-          subTabId: null,
-          tabLabel: 'SEO en masse (Produits, Catégories & Audit)',
+          menuId: 'sales_tools',
+          tabId: 'ai',
+          subTabId: 'seo_bulk',
+          tabLabel: 'IA / SEO',
         });
-        setSection('ai');
+        setSection('sales_tools');
         return;
       }
       markMenuNotificationSeen(target);
@@ -1234,12 +1288,8 @@ export default function App() {
       case 'documents': return <FileText className="w-4 h-4" />;
       case 'dropship_suppliers': return <Truck className="w-4 h-4" />;
       case 'marketplaces_google': return <Globe className="w-4 h-4" />;
-      case 'supplier_purchases': return <PackagePlus className="w-4 h-4" />;
-      case 'promotions': return <Percent className="w-4 h-4" />;
-      case 'newsletter': return <Newspaper className="w-4 h-4" />;
-      case 'reviews': return <Star className="w-4 h-4" />;
+      case 'sales_tools': return <Percent className="w-4 h-4" />;
       case 'sav': return <LifeBuoy className="w-4 h-4" />;
-      case 'ai': return <Sparkles className="w-4 h-4" />;
       case 'accounting': return <Landmark className="w-4 h-4" />;
       case 'modules': return <Blocks className="w-4 h-4" />;
       case 'settings': return <Settings className="w-4 h-4" />;
@@ -1678,24 +1728,24 @@ export default function App() {
                   return;
                 case 'open_abandoned_carts':
                   setSidebarTabTarget({
-                    menuId: 'orders',
+                    menuId: 'sales_tools',
                     tabId: 'abandoned_carts',
                     subTabId: null,
                     tabLabel: 'Paniers abandonnés',
                   });
-                  handleNavigate('orders');
+                  handleNavigate('sales_tools');
                   return;
                 case 'open_sav':
                   handleNavigate('sav');
                   return;
                 case 'open_seo':
                   setSidebarTabTarget({
-                    menuId: 'ai',
-                    tabId: 'seo_bulk',
-                    subTabId: null,
-                    tabLabel: 'SEO en masse (Produits, Catégories & Audit)',
+                    menuId: 'sales_tools',
+                    tabId: 'ai',
+                    subTabId: 'seo_bulk',
+                    tabLabel: 'IA / SEO',
                   });
-                  handleNavigate('ai');
+                  handleNavigate('sales_tools');
                   return;
                 case 'open_accounting':
                   handleNavigate('accounting');
@@ -2356,48 +2406,18 @@ export default function App() {
                   onNavigateMenu={(menuId) => handleNavigate(menuId)}
                 />
               )}
-              {section === 'supplier_purchases' && (
-                <SupplierPurchasesView
+              {section === 'sales_tools' && (
+                <SalesToolsMenuView
                   data={data}
-                  onRefresh={loadBootstrap}
-                  onToast={showToast}
-                  requestDelete={setDeleteReq}
-                  canWrite={canWrite('suppliers') || canWrite('catalog')}
-                  canDelete={canDelete('suppliers') || canDelete('catalog')}
-                />
-              )}
-              {section === 'promotions' && (
-                <PromotionsNewsletterView
-                  data={data}
-                  forcedTab="promotions"
-                  onRefresh={loadBootstrap}
-                  onToast={(msg, type) => showToast(msg, type === 'error' ? 'error' : 'success')}
-                  onRequestDelete={setDeleteReq}
-                  canWrite={canWrite('catalog')}
-                  canDelete={canDelete('catalog')}
-                  roleName={emp?.roleName || 'Administrateur'}
-                />
-              )}
-              {section === 'newsletter' && (
-                <PromotionsNewsletterView
-                  data={data}
-                  forcedTab="newsletter"
-                  onRefresh={loadBootstrap}
-                  onToast={(msg, type) => showToast(msg, type === 'error' ? 'error' : 'success')}
-                  onRequestDelete={setDeleteReq}
-                  canWrite={canWrite('catalog')}
-                  canDelete={canDelete('catalog')}
-                  roleName={emp?.roleName || 'Administrateur'}
-                />
-              )}
-              {section === 'reviews' && (
-                <ProductReviewsView
-                  data={data}
+                  externalTabId={sidebarTabTarget?.menuId === 'sales_tools' ? sidebarTabTarget.tabId : null}
+                  externalSubTabId={sidebarTabTarget?.menuId === 'sales_tools' ? sidebarTabTarget.subTabId : null}
                   onRefresh={loadBootstrap}
                   onToast={showToast}
                   requestDelete={setDeleteReq}
                   canWrite={canWrite('catalog')}
                   canDelete={canDelete('catalog')}
+                  roleName={emp?.roleName || 'Administrateur'}
+                  onNavigateMenu={(menuId) => handleNavigate(menuId)}
                 />
               )}
               {section === 'sav' && (
@@ -2414,15 +2434,6 @@ export default function App() {
                     handleNavigate('modules');
                   }}
                   onOpenModulesStore={() => handleNavigate('modules')}
-                />
-              )}
-              {section === 'ai' && (
-                <AiAssistantView
-                  data={data}
-                  externalTabId={sidebarTabTarget?.menuId === 'ai' ? sidebarTabTarget.tabId : null}
-                  onRefresh={loadBootstrap}
-                  onToast={showToast}
-                  canWrite={canWrite('catalog')}
                 />
               )}
               {section === 'accounting' && (

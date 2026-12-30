@@ -21,6 +21,7 @@ export interface BatchSkuDuplicateResult {
 
 export interface SingleApiImportOptions {
   generateEan13: boolean;
+  generateMpn?: boolean;
   autoCreateMissingBrands: boolean;
   defaultBrandId: number | null;
   importDocsOfflineByDefault: boolean;
@@ -166,4 +167,297 @@ export function generateValidEan13(seed?: string): string {
   }
   const checkDigit = (10 - (sum % 10)) % 10;
   return `${digits}${checkDigit}`;
+}
+
+export interface IdentifierDuplicateHit {
+  field: 'sku' | 'ean13' | 'supplierSku' | 'supplierEan13' | 'supplierMpn';
+  value: string;
+  scope: 'product' | 'variant';
+  matchedProductId: number;
+  matchedProductName: string;
+  matchedProductSku: string;
+  matchedVariantSku?: string;
+}
+
+export function findCatalogEanDuplicate(
+  candidateEan: string,
+  products: Product[],
+  excludeProductId?: number | null
+): IdentifierDuplicateHit | null {
+  const target = normalizeSku(candidateEan);
+  if (!target) return null;
+
+  for (const prod of products || []) {
+    if (excludeProductId != null && prod.id === excludeProductId) continue;
+
+    if (normalizeSku(prod.ean13) === target || normalizeSku(prod.supplierEan13) === target) {
+      return {
+        field: 'ean13',
+        value: candidateEan.trim(),
+        scope: 'product',
+        matchedProductId: prod.id,
+        matchedProductName: prod.name,
+        matchedProductSku: prod.sku,
+      };
+    }
+
+    for (const v of prod.variants || []) {
+      if (normalizeSku(v.ean13) === target || normalizeSku(v.supplierEan13) === target) {
+        return {
+          field: 'ean13',
+          value: candidateEan.trim(),
+          scope: 'variant',
+          matchedProductId: prod.id,
+          matchedProductName: prod.name,
+          matchedProductSku: prod.sku,
+          matchedVariantSku: v.sku,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export function findCatalogSupplierIdentifierDuplicate(
+  field: 'supplierSku' | 'supplierEan13' | 'supplierMpn',
+  candidateValue: string,
+  products: Product[],
+  excludeProductId?: number | null
+): IdentifierDuplicateHit | null {
+  const target = normalizeSku(candidateValue);
+  if (!target) return null;
+
+  for (const prod of products || []) {
+    if (excludeProductId != null && prod.id === excludeProductId) continue;
+
+    if (field === 'supplierSku') {
+      if (
+        normalizeSku(prod.supplierSku) === target ||
+        normalizeSku(prod.sku) === target ||
+        (prod.supplierLinks || []).some((l) => normalizeSku(l.supplierSku) === target)
+      ) {
+        return {
+          field,
+          value: candidateValue.trim(),
+          scope: 'product',
+          matchedProductId: prod.id,
+          matchedProductName: prod.name,
+          matchedProductSku: prod.sku,
+        };
+      }
+      for (const v of prod.variants || []) {
+        if (normalizeSku(v.supplierSku) === target || normalizeSku(v.sku) === target) {
+          return {
+            field,
+            value: candidateValue.trim(),
+            scope: 'variant',
+            matchedProductId: prod.id,
+            matchedProductName: prod.name,
+            matchedProductSku: prod.sku,
+            matchedVariantSku: v.sku,
+          };
+        }
+      }
+    } else if (field === 'supplierEan13') {
+      if (normalizeSku(prod.supplierEan13) === target || normalizeSku(prod.ean13) === target) {
+        return {
+          field,
+          value: candidateValue.trim(),
+          scope: 'product',
+          matchedProductId: prod.id,
+          matchedProductName: prod.name,
+          matchedProductSku: prod.sku,
+        };
+      }
+      for (const v of prod.variants || []) {
+        if (normalizeSku(v.supplierEan13) === target || normalizeSku(v.ean13) === target) {
+          return {
+            field,
+            value: candidateValue.trim(),
+            scope: 'variant',
+            matchedProductId: prod.id,
+            matchedProductName: prod.name,
+            matchedProductSku: prod.sku,
+            matchedVariantSku: v.sku,
+          };
+        }
+      }
+    } else if (field === 'supplierMpn') {
+      if (normalizeSku(prod.supplierMpn) === target) {
+        return {
+          field,
+          value: candidateValue.trim(),
+          scope: 'product',
+          matchedProductId: prod.id,
+          matchedProductName: prod.name,
+          matchedProductSku: prod.sku,
+        };
+      }
+      for (const v of prod.variants || []) {
+        if (normalizeSku(v.supplierMpn) === target) {
+          return {
+            field,
+            value: candidateValue.trim(),
+            scope: 'variant',
+            matchedProductId: prod.id,
+            matchedProductName: prod.name,
+            matchedProductSku: prod.sku,
+            matchedVariantSku: v.sku,
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Retourne les identifiants fournisseur qui correspondent à une requête admin (pour badge/surlignage jaune).
+ */
+export function getMatchedSupplierIdentifiers(
+  prod: Product,
+  rawQuery: string
+): Array<{ label: string; value: string }> {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [];
+  const matches: Array<{ label: string; value: string }> = [];
+  const seen = new Set<string>();
+  const add = (label: string, value?: string | null) => {
+    const v = (value || '').trim();
+    if (!v || !v.toLowerCase().includes(q)) return;
+    const key = `${label}:${v}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    matches.push({ label, value: v });
+  };
+
+  add('SKU Fourn.', prod.supplierSku);
+  add('EAN Fourn.', prod.supplierEan13);
+  add('MPN Fourn.', prod.supplierMpn);
+  for (const l of prod.supplierLinks || []) {
+    add('SKU Fourn.', l.supplierSku);
+  }
+  for (const v of prod.variants || []) {
+    add(`SKU Fourn. (${v.label})`, v.supplierSku);
+    add(`EAN Fourn. (${v.label})`, v.supplierEan13);
+    add(`MPN Fourn. (${v.label})`, v.supplierMpn);
+  }
+  return matches;
+}
+
+export interface SupplierBlacklistBlocker {
+  ruleType: 'sku' | 'category' | 'brand' | 'keyword';
+  matchedRule: string;
+  reason: string;
+  supplierName?: string;
+}
+
+export interface SupplierBlacklistConfigLike {
+  supplierName?: string;
+  blacklistedSkus?: string[];
+  blacklistedCategories?: string[];
+  blacklistedBrands?: string[];
+  blacklistedKeywords?: string[];
+}
+
+export function evaluateSupplierImportBlockRules(
+  candidate: {
+    name?: string;
+    description?: string;
+    sku?: string;
+    supplierSku?: string;
+    categoryName?: string;
+    brandName?: string;
+    variantSkus?: string[];
+  },
+  config?: SupplierBlacklistConfigLike | null
+): SupplierBlacklistBlocker[] {
+  if (!config) return [];
+  const blockers: SupplierBlacklistBlocker[] = [];
+  const supLabel = config.supplierName ? ` (${config.supplierName})` : '';
+
+  const skusToCheck = [candidate.sku || '', candidate.supplierSku || '', ...(candidate.variantSkus || [])]
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+
+  for (const rawRule of config.blacklistedSkus || []) {
+    const rule = rawRule.trim().toLowerCase();
+    if (!rule) continue;
+    const hit = skusToCheck.find((s) => s === rule || s.includes(rule));
+    if (hit) {
+      blockers.push({
+        ruleType: 'sku',
+        matchedRule: rawRule.trim(),
+        supplierName: config.supplierName,
+        reason: `SKU exclu par la liste noire${supLabel} : règle « ${rawRule.trim()} » (trouvé dans « ${hit.toUpperCase()} »).`,
+      });
+    }
+  }
+
+  const catLower = (candidate.categoryName || '').trim().toLowerCase();
+  if (catLower) {
+    for (const rawRule of config.blacklistedCategories || []) {
+      const rule = rawRule.trim().toLowerCase();
+      if (!rule) continue;
+      if (catLower === rule || catLower.includes(rule)) {
+        blockers.push({
+          ruleType: 'category',
+          matchedRule: rawRule.trim(),
+          supplierName: config.supplierName,
+          reason: `Catégorie exclue par la liste noire${supLabel} : « ${rawRule.trim()} ».`,
+        });
+      }
+    }
+  }
+
+  const brandLower = (candidate.brandName || '').trim().toLowerCase();
+  if (brandLower) {
+    for (const rawRule of config.blacklistedBrands || []) {
+      const rule = rawRule.trim().toLowerCase();
+      if (!rule) continue;
+      if (brandLower === rule || brandLower.includes(rule)) {
+        blockers.push({
+          ruleType: 'brand',
+          matchedRule: rawRule.trim(),
+          supplierName: config.supplierName,
+          reason: `Marque interdite / exclue${supLabel} : « ${rawRule.trim()} ».`,
+        });
+      }
+    }
+  }
+
+  const textBlob = `${candidate.name || ''} ${candidate.description || ''}`.toLowerCase();
+  if (textBlob.trim()) {
+    for (const rawRule of config.blacklistedKeywords || []) {
+      const rule = rawRule.trim().toLowerCase();
+      if (!rule) continue;
+      if (textBlob.includes(rule)) {
+        blockers.push({
+          ruleType: 'keyword',
+          matchedRule: rawRule.trim(),
+          supplierName: config.supplierName,
+          reason: `Mot-clé interdit détecté${supLabel} : « ${rawRule.trim()} ».`,
+        });
+      }
+    }
+  }
+
+  return blockers;
+}
+
+export function extractSupplierBlacklistConfig(
+  moduleConfig: Record<string, any> | undefined | null,
+  supplierName?: string
+): SupplierBlacklistConfigLike {
+  const cfg = moduleConfig && typeof moduleConfig === 'object' ? moduleConfig : {};
+  const hub = cfg.hub && typeof cfg.hub === 'object' ? cfg.hub : cfg;
+  const toArr = (v: unknown): string[] =>
+    Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean) : [];
+  return {
+    supplierName,
+    blacklistedSkus: toArr(hub.blacklistedSkus || cfg.blacklistedSkus),
+    blacklistedCategories: toArr(hub.blacklistedCategories || cfg.blacklistedCategories),
+    blacklistedBrands: toArr(hub.blacklistedBrands || cfg.blacklistedBrands),
+    blacklistedKeywords: toArr(hub.blacklistedKeywords || cfg.blacklistedKeywords),
+  };
 }
