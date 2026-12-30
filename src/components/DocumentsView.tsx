@@ -9,6 +9,7 @@ import {
   Search,
   CheckCircle2,
   Ban,
+  MessageSquareText,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { SortableTh, useTableSort } from './SortableTableHeader.tsx';
@@ -498,11 +499,21 @@ export function PrintableDocumentModal({
       }
 
       case 'notes':
-        if (!doc.notes) return null;
+        if (!doc.notes?.trim()) return null;
         return (
-          <div key="notes" className="text-xs opacity-85" style={customStyle}>
-            <span className="font-semibold">Remarques : </span>
-            {doc.notes}
+          <div
+            key="notes"
+            className="text-xs rounded border p-3 whitespace-pre-wrap"
+            style={{
+              backgroundColor: theme.secondaryColor,
+              borderColor: theme.borderColor,
+              ...customStyle,
+            }}
+          >
+            <span className="font-bold uppercase tracking-wide text-[10px] block mb-1" style={{ color: theme.accentColor }}>
+              Observations
+            </span>
+            <div>{doc.notes.trim()}</div>
           </div>
         );
 
@@ -574,6 +585,23 @@ export function PrintableDocumentModal({
           }}
         >
           {blocks.map(renderBlock)}
+          {doc.notes?.trim() && !blocks.some((b) => b.key === 'notes') && (
+            <div
+              className="text-xs rounded border p-3 whitespace-pre-wrap"
+              style={{
+                backgroundColor: theme.secondaryColor,
+                borderColor: theme.borderColor,
+              }}
+            >
+              <span
+                className="font-bold uppercase tracking-wide text-[10px] block mb-1"
+                style={{ color: theme.accentColor }}
+              >
+                Observations
+              </span>
+              <div>{doc.notes.trim()}</div>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -594,6 +622,9 @@ export function DocumentsView({ data, onRefresh, notify, requestDelete, canWrite
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [previewDoc, setPreviewDoc] = useState<ErpDocument | null>(null);
   const [editing, setEditing] = useState<Partial<ErpDocument> | null>(null);
+  const [obsDoc, setObsDoc] = useState<ErpDocument | null>(null);
+  const [obsText, setObsText] = useState('');
+  const [savingObs, setSavingObs] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const filtered = data.documents.filter((d) => {
@@ -715,6 +746,30 @@ export function DocumentsView({ data, onRefresh, notify, requestDelete, canWrite
     }
   };
 
+  const openObservationsModal = (doc: ErpDocument) => {
+    setObsDoc(doc);
+    setObsText(doc.notes || '');
+  };
+
+  const saveObservations = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!obsDoc) return;
+    setSavingObs(true);
+    try {
+      await apiFetch(`/api/documents/${obsDoc.id}/notes`, {
+        method: 'PATCH',
+        body: JSON.stringify({ notes: obsText }),
+      });
+      notify(`Observations enregistrées sur ${obsDoc.number}.`);
+      setObsDoc(null);
+      await onRefresh();
+    } catch (err: any) {
+      notify(err?.message || 'Erreur lors de la sauvegarde des observations.', 'error');
+    } finally {
+      setSavingObs(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -823,15 +878,35 @@ export function DocumentsView({ data, onRefresh, notify, requestDelete, canWrite
                       </button>
                     </td>
                     <td className="px-4 py-2.5 text-right">
-                      <div className="inline-flex items-center gap-1">
+                      <div className="inline-flex items-center gap-1 flex-wrap justify-end">
+                        {Boolean(doc.notes?.trim()) && (
+                          <button
+                            type="button"
+                            onClick={() => openObservationsModal(doc)}
+                            className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 border border-amber-300 text-amber-800 rounded inline-flex items-center gap-1 hover:bg-amber-100 cursor-pointer"
+                            title={`Voir / modifier les observations : ${doc.notes}`}
+                          >
+                            <MessageSquareText className="w-2.5 h-2.5" />
+                            <span>observations</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setPreviewDoc(doc)}
-                          className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded inline-flex items-center gap-1"
+                          className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded inline-flex items-center gap-1 cursor-pointer"
                           title="Afficher / Imprimer PDF"
                         >
                           <Printer className="w-3 h-3" />
                           PDF
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canWrite}
+                          onClick={() => openObservationsModal(doc)}
+                          className="p-1.5 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded disabled:opacity-40 cursor-pointer"
+                          title="Ajouter / modifier une observation en bas du PDF"
+                        >
+                          <MessageSquareText className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
@@ -999,11 +1074,14 @@ export function DocumentsView({ data, onRefresh, notify, requestDelete, canWrite
                 />
               </div>
               <div className="col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Notes</label>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Observations (affichées en bas du PDF)
+                </label>
                 <textarea
-                  rows={2}
+                  rows={3}
                   value={editing.notes || ''}
                   onChange={(e) => setEditing({ ...editing, notes: e.target.value })}
+                  placeholder="Note personnalisée imprimée en bas de ce document PDF..."
                   className="w-full px-2.5 py-2 border border-slate-300 rounded"
                 />
               </div>
@@ -1022,6 +1100,66 @@ export function DocumentsView({ data, onRefresh, notify, requestDelete, canWrite
                 className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded disabled:opacity-50"
               >
                 {saving ? 'Enregistrement...' : 'Enregistrer'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {obsDoc && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={saveObservations}
+            className="bg-white rounded-md border border-slate-200 max-w-md w-full overflow-hidden shadow-lg"
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-amber-50/60">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                  <MessageSquareText className="w-4 h-4 text-amber-700" />
+                  Observations PDF — {obsDoc.number}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {DOCUMENT_TYPE_LABELS[obsDoc.type] || obsDoc.type} · Affichées en bas du document imprimé
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setObsDoc(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-2 text-xs">
+              <label className="block font-medium text-slate-700">
+                Observation / mention à imprimer en bas du PDF
+              </label>
+              <textarea
+                rows={4}
+                value={obsText}
+                onChange={(e) => setObsText(e.target.value)}
+                placeholder="Ex: Remise commerciale exceptionnelle accordée, colis fragile, livraison demandée après 14h..."
+                className="w-full px-2.5 py-2 border border-slate-300 rounded focus:outline-none focus:border-amber-600"
+                autoFocus
+              />
+              <p className="text-[11px] text-slate-400">
+                Laissez vide pour retirer la mention « observations » de ce document.
+              </p>
+            </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setObsDoc(null)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={savingObs}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded disabled:opacity-50 cursor-pointer"
+              >
+                {savingObs ? 'Enregistrement...' : 'Enregistrer'}
               </button>
             </div>
           </form>

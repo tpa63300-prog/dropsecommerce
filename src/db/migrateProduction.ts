@@ -36,8 +36,66 @@ export async function countPublicBaseTables(): Promise<number> {
   return Number(res.rows?.[0]?.c || 0);
 }
 
+const IDEMPOTENT_SAFETY_STATEMENTS: string[] = [
+  `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "tiktok_channel" text DEFAULT 'both' NOT NULL`,
+  `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "tiktok_auction_meta" jsonb DEFAULT '{}'::jsonb NOT NULL`,
+  `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "supplier_sku" text DEFAULT '' NOT NULL`,
+  `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "supplier_ean13" text DEFAULT '' NOT NULL`,
+  `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "supplier_mpn" text DEFAULT '' NOT NULL`,
+  `ALTER TABLE "product_variants" ADD COLUMN IF NOT EXISTS "supplier_sku" text DEFAULT '' NOT NULL`,
+  `ALTER TABLE "product_variants" ADD COLUMN IF NOT EXISTS "supplier_ean13" text DEFAULT '' NOT NULL`,
+  `ALTER TABLE "product_variants" ADD COLUMN IF NOT EXISTS "supplier_mpn" text DEFAULT '' NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS "tiktok_live_sessions" ("id" serial PRIMARY KEY NOT NULL, "title" text NOT NULL, "tiktok_live_id" text DEFAULT '' NOT NULL, "status" text DEFAULT 'active' NOT NULL, "started_at" timestamp DEFAULT now() NOT NULL, "ended_at" timestamp, "notes" text DEFAULT '' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS "tiktok_live_auctions" ("id" serial PRIMARY KEY NOT NULL, "lot_number" text NOT NULL, "session_id" integer, "product_id" integer, "variant_id" integer, "product_sku" text DEFAULT '' NOT NULL, "product_ean" text DEFAULT '' NOT NULL, "product_title" text NOT NULL, "product_image_url" text DEFAULT '' NOT NULL, "recommended_price_ttc" double precision DEFAULT 0 NOT NULL, "sale_type" text DEFAULT 'live_auction' NOT NULL, "status" text DEFAULT 'draft' NOT NULL, "starting_price_ttc" double precision DEFAULT 1 NOT NULL, "bid_step_eur" double precision DEFAULT 2 NOT NULL, "reserve_price_ttc" double precision DEFAULT 0 NOT NULL, "winning_price_ttc" double precision DEFAULT 0 NOT NULL, "quantity" integer DEFAULT 1 NOT NULL, "auction_duration_sec" integer DEFAULT 30 NOT NULL, "payment_timeout_sec" integer DEFAULT 300 NOT NULL, "started_at" timestamp, "ended_at" timestamp, "payment_deadline_at" timestamp, "paid_at" timestamp, "cancelled_at" timestamp, "cancel_reason" text DEFAULT '' NOT NULL, "buyer_tiktok_handle" text DEFAULT '' NOT NULL, "buyer_full_name" text DEFAULT '' NOT NULL, "buyer_email" text DEFAULT '' NOT NULL, "buyer_phone" text DEFAULT '' NOT NULL, "buyer_address" text DEFAULT '' NOT NULL, "buyer_postal_code" text DEFAULT '' NOT NULL, "buyer_city" text DEFAULT '' NOT NULL, "buyer_country" text DEFAULT 'FR' NOT NULL, "customer_id" integer, "order_id" integer, "order_number" text DEFAULT '' NOT NULL, "stock_reserved" boolean DEFAULT false NOT NULL, "stock_deducted" boolean DEFAULT false NOT NULL, "tiktok_auction_ref" text DEFAULT '' NOT NULL, "tiktok_order_ref" text DEFAULT '' NOT NULL, "payment_status" text DEFAULT 'pending' NOT NULL, "notes" text DEFAULT '' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL, "updated_at" timestamp DEFAULT now() NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS "idx_tiktok_auctions_status" ON "tiktok_live_auctions" USING btree ("status","created_at")`,
+  `CREATE INDEX IF NOT EXISTS "idx_tiktok_auctions_product" ON "tiktok_live_auctions" USING btree ("product_id")`,
+  `CREATE INDEX IF NOT EXISTS "idx_tiktok_auctions_session" ON "tiktok_live_auctions" USING btree ("session_id")`,
+  `UPDATE "modules" SET "version" = '2.0.0', "latest_version" = '2.0.0', "description" = 'Synchronisation catalogue TikTok Shop, cockpit complet Enchères en Live (scanner code-barres EAN/SKU, chrono de paiement sans réservation de stock, remise en vente auto, annulation client, radio live) et import centralisé des commandes payées.', "capabilities" = '["offer_sync","order_import","tracking_push","live_auctions","barcode_scanner","payment_timer","live_radio","webhook_sync"]'::jsonb WHERE "code" = 'tiktok_shop'`,
+  `CREATE TABLE IF NOT EXISTS "supplier_restock_orders" ("id" serial PRIMARY KEY NOT NULL, "order_number" text NOT NULL UNIQUE, "supplier_id" integer REFERENCES "suppliers"("id") ON DELETE SET NULL, "supplier_name" text NOT NULL, "supplier_code" text DEFAULT '' NOT NULL, "supplier_order_ref" text DEFAULT '' NOT NULL, "status" text DEFAULT 'brouillon' NOT NULL, "price_mode" text DEFAULT 'ht' NOT NULL, "vat_rate" double precision DEFAULT 20 NOT NULL, "shipping_cost_ht" double precision DEFAULT 0 NOT NULL, "shipping_cost_ttc" double precision DEFAULT 0 NOT NULL, "shipping_vat_rate" double precision DEFAULT 20 NOT NULL, "other_fees_ht" double precision DEFAULT 0 NOT NULL, "other_fees_ttc" double precision DEFAULT 0 NOT NULL, "other_fees_label" text DEFAULT 'Frais divers' NOT NULL, "currency" text DEFAULT 'EUR' NOT NULL, "items_total_ht" double precision DEFAULT 0 NOT NULL, "items_total_ttc" double precision DEFAULT 0 NOT NULL, "tax_total" double precision DEFAULT 0 NOT NULL, "total_ht" double precision DEFAULT 0 NOT NULL, "total_ttc" double precision DEFAULT 0 NOT NULL, "ordered_at" timestamp, "preparing_at" timestamp, "shipped_at" timestamp, "expected_delivery_at" timestamp, "received_at" timestamp, "status_history" jsonb DEFAULT '[]'::jsonb NOT NULL, "carrier_name" text DEFAULT '' NOT NULL, "tracking_number" text DEFAULT '' NOT NULL, "tracking_url" text DEFAULT '' NOT NULL, "stock_applied" boolean DEFAULT false NOT NULL, "stock_applied_at" timestamp, "stock_applied_by" text DEFAULT '' NOT NULL, "reception_status" text DEFAULT 'en_attente' NOT NULL, "reception_validated_at" timestamp, "reception_validated_by" text DEFAULT '' NOT NULL, "reception_notes" text DEFAULT '' NOT NULL, "notes" text DEFAULT '' NOT NULL, "created_by" text DEFAULT 'Admin' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL, "updated_at" timestamp DEFAULT now() NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_orders_status" ON "supplier_restock_orders" USING btree ("status","created_at")`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_orders_supplier" ON "supplier_restock_orders" USING btree ("supplier_id")`,
+  `CREATE TABLE IF NOT EXISTS "supplier_restock_order_items" ("id" serial PRIMARY KEY NOT NULL, "restock_order_id" integer NOT NULL REFERENCES "supplier_restock_orders"("id") ON DELETE CASCADE, "product_id" integer REFERENCES "products"("id") ON DELETE SET NULL, "variant_id" integer REFERENCES "product_variants"("id") ON DELETE SET NULL, "product_name" text NOT NULL, "variant_label" text DEFAULT '' NOT NULL, "image_url" text DEFAULT '' NOT NULL, "our_sku" text DEFAULT '' NOT NULL, "supplier_sku" text DEFAULT '' NOT NULL, "manufacturer_code" text DEFAULT '' NOT NULL, "ean13" text DEFAULT '' NOT NULL, "quantity_ordered" integer DEFAULT 1 NOT NULL, "quantity_received" integer DEFAULT 0 NOT NULL, "quantity_applied_to_stock" integer DEFAULT 0 NOT NULL, "vat_rate" double precision DEFAULT 20 NOT NULL, "unit_price_ht" double precision DEFAULT 0 NOT NULL, "unit_price_ttc" double precision DEFAULT 0 NOT NULL, "line_total_ht" double precision DEFAULT 0 NOT NULL, "line_total_ttc" double precision DEFAULT 0 NOT NULL, "has_issue" boolean DEFAULT false NOT NULL, "issue_type" text DEFAULT '' NOT NULL, "issue_quantity" integer DEFAULT 0 NOT NULL, "issue_note" text DEFAULT '' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_items_order" ON "supplier_restock_order_items" USING btree ("restock_order_id")`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_items_product" ON "supplier_restock_order_items" USING btree ("product_id","variant_id")`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_items_ean" ON "supplier_restock_order_items" USING btree ("ean13")`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_items_sku" ON "supplier_restock_order_items" USING btree ("our_sku")`,
+  `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "category_ids" jsonb DEFAULT '[]'::jsonb NOT NULL`,
+  `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "default_category_id" integer`,
+  `CREATE INDEX IF NOT EXISTS "idx_products_default_category_id" ON "products" USING btree ("default_category_id")`,
+  `ALTER TABLE "company_settings" ADD COLUMN IF NOT EXISTS "product_required_fields_config" jsonb DEFAULT '{"enforceOnCreate":true,"enforceOnImport":true,"enforceOnUpdate":false,"allowZeroPurchasePrice":false,"allowZeroSalePrice":false,"fields":{"name":true,"shortDescription":true,"description":false,"metaTitle":false,"metaDescription":false,"slug":false,"sku":true,"ean13":true,"manufacturerCode":false,"weightKg":true,"dimensionsCm":false,"warrantyId":false,"conditionId":false,"categoryId":true,"subCategoryId":true,"defaultCategoryId":true,"brandId":false,"purchasePriceHt":true,"salePrice":true,"taxRuleId":true,"marginRuleId":false,"supplierShippingCostHt":false,"selectedCarrierIds":true,"shippingRuleId":false,"supplierOrInternalStock":true,"defaultSupplierId":false,"internalStockPositive":false,"depotLocation":false,"virtualStockPositive":false,"images":false,"videos":false,"variants":false,"features":false,"standards":false}}'::jsonb NOT NULL`,
+  `ALTER TABLE "accounting_documents" ADD COLUMN IF NOT EXISTS "restock_order_id" integer`,
+  `ALTER TABLE "accounting_documents" ADD COLUMN IF NOT EXISTS "restock_order_number" text DEFAULT '' NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS "idx_acc_docs_restock" ON "accounting_documents" USING btree ("restock_order_id")`,
+  `CREATE TABLE IF NOT EXISTS "supplier_restock_documents" ("id" serial PRIMARY KEY NOT NULL, "restock_order_id" integer NOT NULL REFERENCES "supplier_restock_orders"("id") ON DELETE CASCADE, "doc_type" text DEFAULT 'facture_fournisseur' NOT NULL, "title" text NOT NULL, "file_name" text NOT NULL, "original_file_name" text DEFAULT '' NOT NULL, "mime_type" text DEFAULT 'application/pdf' NOT NULL, "file_data_url" text NOT NULL, "file_size_bytes" integer DEFAULT 0 NOT NULL, "converted_from_original" boolean DEFAULT false NOT NULL, "document_ref" text DEFAULT '' NOT NULL, "document_date" text DEFAULT '' NOT NULL, "amount_ht" double precision DEFAULT 0 NOT NULL, "vat_rate" double precision DEFAULT 20 NOT NULL, "amount_vat" double precision DEFAULT 0 NOT NULL, "amount_ttc" double precision DEFAULT 0 NOT NULL, "notes" text DEFAULT '' NOT NULL, "send_to_accounting" boolean DEFAULT true NOT NULL, "accounting_document_id" integer REFERENCES "accounting_documents"("id") ON DELETE SET NULL, "uploaded_by" text DEFAULT 'Admin' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_docs_order" ON "supplier_restock_documents" USING btree ("restock_order_id","created_at")`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_docs_type" ON "supplier_restock_documents" USING btree ("doc_type")`,
+  `CREATE INDEX IF NOT EXISTS "idx_restock_docs_acc" ON "supplier_restock_documents" USING btree ("accounting_document_id")`,
+];
+
+async function applySafetyStatements(client: { query: (sql: string) => Promise<any> }) {
+  for (const stmt of IDEMPOTENT_SAFETY_STATEMENTS) {
+    try {
+      await client.query(stmt);
+    } catch (safeErr: any) {
+      console.warn('[DB safety patch]', safeErr?.code || safeErr?.message);
+    }
+  }
+}
+
 async function runMigrationsInternal(): Promise<ProductionMigrationResult> {
   if (!isProductionMigrationHost()) {
+    // Exécuter quand même les correctifs idempotents (ADD COLUMN IF NOT EXISTS) sur l'environnement Cloud SQL géré
+    try {
+      const pool = createPool();
+      const client = await pool.connect();
+      try {
+        await applySafetyStatements(client);
+      } finally {
+        client.release();
+      }
+    } catch (err: any) {
+      console.warn('[DB managed safety patch]', err?.code || err?.message);
+    }
     const tableCount = await countPublicBaseTables();
     return {
       ok: true,
@@ -45,7 +103,7 @@ async function runMigrationsInternal(): Promise<ProductionMigrationResult> {
       appliedMigrations: 0,
       statementsExecuted: 0,
       tableCount,
-      message: 'Environnement Cloud SQL géré détecté : migrations production ignorées.',
+      message: 'Environnement Cloud SQL géré détecté : migrations production ignorées (correctifs idempotents vérifiés).',
       error: null,
     };
   }
@@ -132,43 +190,8 @@ async function runMigrationsInternal(): Promise<ProductionMigrationResult> {
       }
     }
 
-    // Correctif idempotent de sécurité : garantit les colonnes/tables TikTok Live même si une migration précédente a été partielle
-    const safetyStatements = [
-      `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "tiktok_channel" text DEFAULT 'both' NOT NULL`,
-      `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "tiktok_auction_meta" jsonb DEFAULT '{}'::jsonb NOT NULL`,
-      `CREATE TABLE IF NOT EXISTS "tiktok_live_sessions" ("id" serial PRIMARY KEY NOT NULL, "title" text NOT NULL, "tiktok_live_id" text DEFAULT '' NOT NULL, "status" text DEFAULT 'active' NOT NULL, "started_at" timestamp DEFAULT now() NOT NULL, "ended_at" timestamp, "notes" text DEFAULT '' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL)`,
-      `CREATE TABLE IF NOT EXISTS "tiktok_live_auctions" ("id" serial PRIMARY KEY NOT NULL, "lot_number" text NOT NULL, "session_id" integer, "product_id" integer, "variant_id" integer, "product_sku" text DEFAULT '' NOT NULL, "product_ean" text DEFAULT '' NOT NULL, "product_title" text NOT NULL, "product_image_url" text DEFAULT '' NOT NULL, "recommended_price_ttc" double precision DEFAULT 0 NOT NULL, "sale_type" text DEFAULT 'live_auction' NOT NULL, "status" text DEFAULT 'draft' NOT NULL, "starting_price_ttc" double precision DEFAULT 1 NOT NULL, "bid_step_eur" double precision DEFAULT 2 NOT NULL, "reserve_price_ttc" double precision DEFAULT 0 NOT NULL, "winning_price_ttc" double precision DEFAULT 0 NOT NULL, "quantity" integer DEFAULT 1 NOT NULL, "auction_duration_sec" integer DEFAULT 30 NOT NULL, "payment_timeout_sec" integer DEFAULT 300 NOT NULL, "started_at" timestamp, "ended_at" timestamp, "payment_deadline_at" timestamp, "paid_at" timestamp, "cancelled_at" timestamp, "cancel_reason" text DEFAULT '' NOT NULL, "buyer_tiktok_handle" text DEFAULT '' NOT NULL, "buyer_full_name" text DEFAULT '' NOT NULL, "buyer_email" text DEFAULT '' NOT NULL, "buyer_phone" text DEFAULT '' NOT NULL, "buyer_address" text DEFAULT '' NOT NULL, "buyer_postal_code" text DEFAULT '' NOT NULL, "buyer_city" text DEFAULT '' NOT NULL, "buyer_country" text DEFAULT 'FR' NOT NULL, "customer_id" integer, "order_id" integer, "order_number" text DEFAULT '' NOT NULL, "stock_reserved" boolean DEFAULT false NOT NULL, "stock_deducted" boolean DEFAULT false NOT NULL, "tiktok_auction_ref" text DEFAULT '' NOT NULL, "tiktok_order_ref" text DEFAULT '' NOT NULL, "payment_status" text DEFAULT 'pending' NOT NULL, "notes" text DEFAULT '' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL, "updated_at" timestamp DEFAULT now() NOT NULL)`,
-      `CREATE INDEX IF NOT EXISTS "idx_tiktok_auctions_status" ON "tiktok_live_auctions" USING btree ("status","created_at")`,
-      `CREATE INDEX IF NOT EXISTS "idx_tiktok_auctions_product" ON "tiktok_live_auctions" USING btree ("product_id")`,
-      `CREATE INDEX IF NOT EXISTS "idx_tiktok_auctions_session" ON "tiktok_live_auctions" USING btree ("session_id")`,
-      `UPDATE "modules" SET "version" = '2.0.0', "latest_version" = '2.0.0', "description" = 'Synchronisation catalogue TikTok Shop, cockpit complet Enchères en Live (scanner code-barres EAN/SKU, chrono de paiement sans réservation de stock, remise en vente auto, annulation client, radio live) et import centralisé des commandes payées.', "capabilities" = '["offer_sync","order_import","tracking_push","live_auctions","barcode_scanner","payment_timer","live_radio","webhook_sync"]'::jsonb WHERE "code" = 'tiktok_shop'`,
-      `CREATE TABLE IF NOT EXISTS "supplier_restock_orders" ("id" serial PRIMARY KEY NOT NULL, "order_number" text NOT NULL UNIQUE, "supplier_id" integer REFERENCES "suppliers"("id") ON DELETE SET NULL, "supplier_name" text NOT NULL, "supplier_code" text DEFAULT '' NOT NULL, "supplier_order_ref" text DEFAULT '' NOT NULL, "status" text DEFAULT 'brouillon' NOT NULL, "price_mode" text DEFAULT 'ht' NOT NULL, "vat_rate" double precision DEFAULT 20 NOT NULL, "shipping_cost_ht" double precision DEFAULT 0 NOT NULL, "shipping_cost_ttc" double precision DEFAULT 0 NOT NULL, "shipping_vat_rate" double precision DEFAULT 20 NOT NULL, "other_fees_ht" double precision DEFAULT 0 NOT NULL, "other_fees_ttc" double precision DEFAULT 0 NOT NULL, "other_fees_label" text DEFAULT 'Frais divers' NOT NULL, "currency" text DEFAULT 'EUR' NOT NULL, "items_total_ht" double precision DEFAULT 0 NOT NULL, "items_total_ttc" double precision DEFAULT 0 NOT NULL, "tax_total" double precision DEFAULT 0 NOT NULL, "total_ht" double precision DEFAULT 0 NOT NULL, "total_ttc" double precision DEFAULT 0 NOT NULL, "ordered_at" timestamp, "preparing_at" timestamp, "shipped_at" timestamp, "expected_delivery_at" timestamp, "received_at" timestamp, "status_history" jsonb DEFAULT '[]'::jsonb NOT NULL, "carrier_name" text DEFAULT '' NOT NULL, "tracking_number" text DEFAULT '' NOT NULL, "tracking_url" text DEFAULT '' NOT NULL, "stock_applied" boolean DEFAULT false NOT NULL, "stock_applied_at" timestamp, "stock_applied_by" text DEFAULT '' NOT NULL, "reception_status" text DEFAULT 'en_attente' NOT NULL, "reception_validated_at" timestamp, "reception_validated_by" text DEFAULT '' NOT NULL, "reception_notes" text DEFAULT '' NOT NULL, "notes" text DEFAULT '' NOT NULL, "created_by" text DEFAULT 'Admin' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL, "updated_at" timestamp DEFAULT now() NOT NULL)`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_orders_status" ON "supplier_restock_orders" USING btree ("status","created_at")`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_orders_supplier" ON "supplier_restock_orders" USING btree ("supplier_id")`,
-      `CREATE TABLE IF NOT EXISTS "supplier_restock_order_items" ("id" serial PRIMARY KEY NOT NULL, "restock_order_id" integer NOT NULL REFERENCES "supplier_restock_orders"("id") ON DELETE CASCADE, "product_id" integer REFERENCES "products"("id") ON DELETE SET NULL, "variant_id" integer REFERENCES "product_variants"("id") ON DELETE SET NULL, "product_name" text NOT NULL, "variant_label" text DEFAULT '' NOT NULL, "image_url" text DEFAULT '' NOT NULL, "our_sku" text DEFAULT '' NOT NULL, "supplier_sku" text DEFAULT '' NOT NULL, "manufacturer_code" text DEFAULT '' NOT NULL, "ean13" text DEFAULT '' NOT NULL, "quantity_ordered" integer DEFAULT 1 NOT NULL, "quantity_received" integer DEFAULT 0 NOT NULL, "quantity_applied_to_stock" integer DEFAULT 0 NOT NULL, "vat_rate" double precision DEFAULT 20 NOT NULL, "unit_price_ht" double precision DEFAULT 0 NOT NULL, "unit_price_ttc" double precision DEFAULT 0 NOT NULL, "line_total_ht" double precision DEFAULT 0 NOT NULL, "line_total_ttc" double precision DEFAULT 0 NOT NULL, "has_issue" boolean DEFAULT false NOT NULL, "issue_type" text DEFAULT '' NOT NULL, "issue_quantity" integer DEFAULT 0 NOT NULL, "issue_note" text DEFAULT '' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL)`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_items_order" ON "supplier_restock_order_items" USING btree ("restock_order_id")`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_items_product" ON "supplier_restock_order_items" USING btree ("product_id","variant_id")`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_items_ean" ON "supplier_restock_order_items" USING btree ("ean13")`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_items_sku" ON "supplier_restock_order_items" USING btree ("our_sku")`,
-      `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "category_ids" jsonb DEFAULT '[]'::jsonb NOT NULL`,
-      `ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "default_category_id" integer`,
-      `CREATE INDEX IF NOT EXISTS "idx_products_default_category_id" ON "products" USING btree ("default_category_id")`,
-      `ALTER TABLE "company_settings" ADD COLUMN IF NOT EXISTS "product_required_fields_config" jsonb DEFAULT '{"enforceOnCreate":true,"enforceOnImport":true,"enforceOnUpdate":false,"allowZeroPurchasePrice":false,"allowZeroSalePrice":false,"fields":{"name":true,"shortDescription":true,"description":false,"metaTitle":false,"metaDescription":false,"slug":false,"sku":true,"ean13":true,"manufacturerCode":false,"weightKg":true,"dimensionsCm":false,"warrantyId":false,"conditionId":false,"categoryId":true,"subCategoryId":true,"defaultCategoryId":true,"brandId":false,"purchasePriceHt":true,"salePrice":true,"taxRuleId":true,"marginRuleId":false,"supplierShippingCostHt":false,"selectedCarrierIds":true,"shippingRuleId":false,"supplierOrInternalStock":true,"defaultSupplierId":false,"internalStockPositive":false,"depotLocation":false,"virtualStockPositive":false,"images":false,"videos":false,"variants":false,"features":false,"standards":false}}'::jsonb NOT NULL`,
-      `ALTER TABLE "accounting_documents" ADD COLUMN IF NOT EXISTS "restock_order_id" integer`,
-      `ALTER TABLE "accounting_documents" ADD COLUMN IF NOT EXISTS "restock_order_number" text DEFAULT '' NOT NULL`,
-      `CREATE INDEX IF NOT EXISTS "idx_acc_docs_restock" ON "accounting_documents" USING btree ("restock_order_id")`,
-      `CREATE TABLE IF NOT EXISTS "supplier_restock_documents" ("id" serial PRIMARY KEY NOT NULL, "restock_order_id" integer NOT NULL REFERENCES "supplier_restock_orders"("id") ON DELETE CASCADE, "doc_type" text DEFAULT 'facture_fournisseur' NOT NULL, "title" text NOT NULL, "file_name" text NOT NULL, "original_file_name" text DEFAULT '' NOT NULL, "mime_type" text DEFAULT 'application/pdf' NOT NULL, "file_data_url" text NOT NULL, "file_size_bytes" integer DEFAULT 0 NOT NULL, "converted_from_original" boolean DEFAULT false NOT NULL, "document_ref" text DEFAULT '' NOT NULL, "document_date" text DEFAULT '' NOT NULL, "amount_ht" double precision DEFAULT 0 NOT NULL, "vat_rate" double precision DEFAULT 20 NOT NULL, "amount_vat" double precision DEFAULT 0 NOT NULL, "amount_ttc" double precision DEFAULT 0 NOT NULL, "notes" text DEFAULT '' NOT NULL, "send_to_accounting" boolean DEFAULT true NOT NULL, "accounting_document_id" integer REFERENCES "accounting_documents"("id") ON DELETE SET NULL, "uploaded_by" text DEFAULT 'Admin' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL)`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_docs_order" ON "supplier_restock_documents" USING btree ("restock_order_id","created_at")`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_docs_type" ON "supplier_restock_documents" USING btree ("doc_type")`,
-      `CREATE INDEX IF NOT EXISTS "idx_restock_docs_acc" ON "supplier_restock_documents" USING btree ("accounting_document_id")`,
-    ];
-    for (const stmt of safetyStatements) {
-      try {
-        await client.query(stmt);
-      } catch (safeErr: any) {
-        console.warn('[DB safety patch]', safeErr?.code || safeErr?.message);
-      }
-    }
+    // Correctif idempotent de sécurité : garantit toutes les colonnes/tables récentes (dont supplier_sku/supplier_ean13/supplier_mpn)
+    await applySafetyStatements(client);
 
     const tableCount = await countPublicBaseTables();
     lastMigrationError = null;

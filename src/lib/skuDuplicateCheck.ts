@@ -170,7 +170,7 @@ export function generateValidEan13(seed?: string): string {
 }
 
 export interface IdentifierDuplicateHit {
-  field: 'sku' | 'ean13' | 'supplierSku' | 'supplierEan13' | 'supplierMpn';
+  field: 'sku' | 'ean13' | 'mpn' | 'supplierSku' | 'supplierEan13' | 'supplierMpn';
   value: string;
   scope: 'product' | 'variant';
   matchedProductId: number;
@@ -305,6 +305,45 @@ export function findCatalogSupplierIdentifierDuplicate(
             matchedVariantSku: v.sku,
           };
         }
+      }
+    }
+  }
+  return null;
+}
+
+export function findCatalogMpnDuplicate(
+  candidateMpn: string,
+  products: Product[],
+  excludeProductId?: number | null
+): IdentifierDuplicateHit | null {
+  const target = normalizeSku(candidateMpn);
+  if (!target) return null;
+
+  for (const prod of products || []) {
+    if (excludeProductId != null && prod.id === excludeProductId) continue;
+
+    if (normalizeSku(prod.manufacturerCode) === target || normalizeSku(prod.supplierMpn) === target) {
+      return {
+        field: 'mpn',
+        value: candidateMpn.trim(),
+        scope: 'product',
+        matchedProductId: prod.id,
+        matchedProductName: prod.name,
+        matchedProductSku: prod.sku,
+      };
+    }
+
+    for (const v of prod.variants || []) {
+      if (normalizeSku(v.manufacturerCode) === target || normalizeSku(v.supplierMpn) === target) {
+        return {
+          field: 'mpn',
+          value: candidateMpn.trim(),
+          scope: 'variant',
+          matchedProductId: prod.id,
+          matchedProductName: prod.name,
+          matchedProductSku: prod.sku,
+          matchedVariantSku: v.sku,
+        };
       }
     }
   }

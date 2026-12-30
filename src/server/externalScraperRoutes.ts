@@ -1032,15 +1032,19 @@ export function createExternalScraperAdminRouter(
         db.select({
           sku: products.sku,
           ean13: products.ean13,
+          manufacturerCode: products.manufacturerCode,
           supplierSku: products.supplierSku,
           supplierEan13: products.supplierEan13,
+          supplierMpn: products.supplierMpn,
           externalProductId: products.externalProductId,
         }).from(products),
         db.select({
           sku: productVariants.sku,
           ean13: productVariants.ean13,
+          manufacturerCode: productVariants.manufacturerCode,
           supplierSku: productVariants.supplierSku,
           supplierEan13: productVariants.supplierEan13,
+          supplierMpn: productVariants.supplierMpn,
         }).from(productVariants),
       ]);
       const catalogSkus = new Set(
@@ -1060,8 +1064,17 @@ export function createExternalScraperAdminRouter(
           ...existingVars.map((v) => (v.supplierEan13 || '').trim().toUpperCase()),
         ].filter(Boolean)
       );
+      const catalogMpns = new Set(
+        [
+          ...existingProds.map((p) => (p.manufacturerCode || '').trim().toUpperCase()),
+          ...existingProds.map((p) => (p.supplierMpn || '').trim().toUpperCase()),
+          ...existingVars.map((v) => (v.manufacturerCode || '').trim().toUpperCase()),
+          ...existingVars.map((v) => (v.supplierMpn || '').trim().toUpperCase()),
+        ].filter(Boolean)
+      );
       const draftMainSku = (draft.sku || '').trim().toUpperCase();
       const draftMainEan = (draft.ean13 || '').trim().toUpperCase();
+      const draftMainSupMpn = String((req.body?.supplierMpn ?? (draft as any).mpn ?? '')).trim().toUpperCase();
       const draftVariantsList = Array.isArray(draft.variants) ? (draft.variants as ExternalScrapeVariant[]) : [];
       const hasDupScraped =
         (draftMainSku && catalogSkus.has(draftMainSku)) ||
@@ -1069,11 +1082,16 @@ export function createExternalScraperAdminRouter(
       const hasDupEan =
         (draftMainEan && catalogEans.has(draftMainEan)) ||
         draftVariantsList.some((v) => v.ean13 && catalogEans.has(String(v.ean13).trim().toUpperCase()));
-      if (hasDupScraped || hasDupEan) {
+      const hasDupMpn =
+        (draftMainSupMpn && catalogMpns.has(draftMainSupMpn)) ||
+        draftVariantsList.some((v) => (v as any).mpn && catalogMpns.has(String((v as any).mpn).trim().toUpperCase()));
+      if (hasDupScraped || hasDupEan || hasDupMpn) {
         return res.status(409).json({
           error: hasDupScraped
             ? 'Import bloqué : Doublon SKU déjà présent dans le catalogue'
-            : 'Import bloqué : Doublon EAN-13 déjà présent dans le catalogue',
+            : hasDupEan
+            ? 'Import bloqué : Doublon EAN-13 déjà présent dans le catalogue'
+            : 'Import bloqué : Doublon MPN déjà présent dans le catalogue',
         });
       }
 
@@ -1143,7 +1161,7 @@ export function createExternalScraperAdminRouter(
           manufacturerCode: resolvedMpn,
           supplierSku: (draft.sku || '').trim(),
           supplierEan13: (draft.ean13 || '').trim(),
-          supplierMpn: '',
+          supplierMpn: String(req.body?.supplierMpn ?? (draft as any).mpn ?? '').trim(),
           name: draft.name,
           slug: `${slugify(draft.name)}-${Date.now().toString().slice(-4)}`,
           shortDescription: draft.shortDescription,
@@ -1228,7 +1246,7 @@ export function createExternalScraperAdminRouter(
             manufacturerCode: vMpn,
             supplierSku: (v.sku || '').trim(),
             supplierEan13: (v.ean13 || '').trim(),
-            supplierMpn: '',
+            supplierMpn: String((v as any).mpn || '').trim(),
             label: v.label || `Option ${idx + 1}`,
             attributes: v.attributes || {},
             purchasePriceHt: vPurchaseHt,

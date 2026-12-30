@@ -98,6 +98,7 @@ import {
   findCatalogSkuDuplicate,
   findBatchSkuDuplicates,
   findCatalogEanDuplicate,
+  findCatalogMpnDuplicate,
   findCatalogSupplierIdentifierDuplicate,
   getMatchedSupplierIdentifiers,
   evaluateSupplierImportBlockRules,
@@ -4651,6 +4652,10 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
     () => findCatalogEanDuplicate(form.ean13, data.products, persistedProductId),
     [form.ean13, data.products, persistedProductId]
   );
+  const editorMpnDuplicate = useMemo(
+    () => findCatalogMpnDuplicate(form.manufacturerCode, data.products, persistedProductId),
+    [form.manufacturerCode, data.products, persistedProductId]
+  );
   const editorSupSkuDuplicate = useMemo(
     () => findCatalogSupplierIdentifierDuplicate('supplierSku', form.supplierSku, data.products, persistedProductId),
     [form.supplierSku, data.products, persistedProductId]
@@ -4662,6 +4667,56 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
   const editorSupMpnDuplicate = useMemo(
     () => findCatalogSupplierIdentifierDuplicate('supplierMpn', form.supplierMpn, data.products, persistedProductId),
     [form.supplierMpn, data.products, persistedProductId]
+  );
+  const variantDuplicates = useMemo(() => {
+    const skuCount = new Map<string, number>();
+    const eanCount = new Map<string, number>();
+    const mpnCount = new Map<string, number>();
+    const mainSkuNorm = (form.sku || '').trim().toUpperCase();
+    const mainEanNorm = (form.ean13 || '').trim().toUpperCase();
+    const mainMpnNorm = (form.manufacturerCode || '').trim().toUpperCase();
+    if (mainSkuNorm) skuCount.set(mainSkuNorm, 1);
+    if (mainEanNorm) eanCount.set(mainEanNorm, 1);
+    if (mainMpnNorm) mpnCount.set(mainMpnNorm, 1);
+    for (const v of variants) {
+      const s = (v.sku || '').trim().toUpperCase();
+      const e = (v.ean13 || '').trim().toUpperCase();
+      const m = (v.manufacturerCode || '').trim().toUpperCase();
+      if (s) skuCount.set(s, (skuCount.get(s) || 0) + 1);
+      if (e) eanCount.set(e, (eanCount.get(e) || 0) + 1);
+      if (m) mpnCount.set(m, (mpnCount.get(m) || 0) + 1);
+    }
+    return variants.map((v) => {
+      const s = (v.sku || '').trim().toUpperCase();
+      const e = (v.ean13 || '').trim().toUpperCase();
+      const m = (v.manufacturerCode || '').trim().toUpperCase();
+      const skuDup =
+        Boolean(s && (skuCount.get(s) || 0) > 1) ||
+        editorSkuDuplicate.hits.some((h) => h.sku.trim().toUpperCase() === s);
+      const eanDup =
+        Boolean(e && (eanCount.get(e) || 0) > 1) ||
+        Boolean(e && findCatalogEanDuplicate(v.ean13, data.products, persistedProductId));
+      const mpnDup =
+        Boolean(m && (mpnCount.get(m) || 0) > 1) ||
+        Boolean(m && findCatalogMpnDuplicate(v.manufacturerCode || '', data.products, persistedProductId));
+      const supSkuDup = Boolean(
+        v.supplierSku?.trim() &&
+          findCatalogSupplierIdentifierDuplicate('supplierSku', v.supplierSku, data.products, persistedProductId)
+      );
+      const supEanDup = Boolean(
+        v.supplierEan13?.trim() &&
+          findCatalogSupplierIdentifierDuplicate('supplierEan13', v.supplierEan13, data.products, persistedProductId)
+      );
+      const supMpnDup = Boolean(
+        v.supplierMpn?.trim() &&
+          findCatalogSupplierIdentifierDuplicate('supplierMpn', v.supplierMpn, data.products, persistedProductId)
+      );
+      return { skuDup, eanDup, mpnDup, supSkuDup, supEanDup, supMpnDup };
+    });
+  }, [variants, form.sku, form.ean13, form.manufacturerCode, editorSkuDuplicate.hits, data.products, persistedProductId]);
+  const editorHasAnyVariantDuplicate = useMemo(
+    () => variantDuplicates.some((vd) => vd.skuDup || vd.eanDup || vd.mpnDup || vd.supSkuDup || vd.supEanDup || vd.supMpnDup),
+    [variantDuplicates]
   );
   const editorSupplierBlockers = useMemo(() => {
     const sup = data.suppliers.find((s) => s.id === form.defaultSupplierId);
@@ -4688,9 +4743,11 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
   const editorHasBlockingConflict =
     editorSkuDuplicate.hasDuplicate ||
     Boolean(editorEanDuplicate) ||
+    Boolean(editorMpnDuplicate) ||
     Boolean(editorSupSkuDuplicate) ||
     Boolean(editorSupEanDuplicate) ||
     Boolean(editorSupMpnDuplicate) ||
+    editorHasAnyVariantDuplicate ||
     editorSupplierBlockers.length > 0;
 
   const requiredFieldsCfg = useMemo(
@@ -5144,7 +5201,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
           ],
           [
             'transport',
-            `Transport (${form.selectedCarrierIds.length > 0 ? form.selectedCarrierIds.length : 'Auto'})`,
+            `Transport (${form.selectedCarrierIds.length > 0 ? form.selectedCarrierIds.length : 'Tous'})`,
             'bg-sky-700 text-white border-sky-800 shadow-sm ring-2 ring-sky-300',
             'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100',
           ],
@@ -5381,8 +5438,8 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     {DUPLICATE_SKU_BLOCK_MESSAGE}
                   </p>
                 )}
-                <div className="mt-1.5 pl-2 border-l-2 border-slate-200">
-                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                <div className="mt-1.5 pl-2 border-l-2 border-slate-300">
+                  <label className="block text-[9px] font-medium text-slate-500 mb-0.5">
                     SKU Fournisseur (réel — usage interne employé uniquement)
                   </label>
                   <input
@@ -5390,10 +5447,10 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     value={form.supplierSku}
                     onChange={(e) => setForm({ ...form, supplierSku: e.target.value })}
                     placeholder="Référence SKU d’origine chez le fournisseur"
-                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
                       editorSupSkuDuplicate
-                        ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
-                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
                     }`}
                   />
                   {editorSupSkuDuplicate && (
@@ -5435,8 +5492,8 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     Doublon EAN-13 : déjà présent sur « {editorEanDuplicate.matchedProductName} » ({editorEanDuplicate.matchedProductSku}).
                   </p>
                 )}
-                <div className="mt-1.5 pl-2 border-l-2 border-slate-200">
-                  <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                <div className="mt-1.5 pl-2 border-l-2 border-slate-300">
+                  <label className="block text-[9px] font-medium text-slate-500 mb-0.5">
                     EAN Fournisseur (réel — jamais affiché sur la vitrine)
                   </label>
                   <input
@@ -5444,10 +5501,10 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     value={form.supplierEan13}
                     onChange={(e) => setForm({ ...form, supplierEan13: e.target.value })}
                     placeholder="EAN d’origine du fournisseur"
-                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
                       editorSupEanDuplicate
-                        ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
-                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                        ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
                     }`}
                   />
                   {editorSupEanDuplicate && (
@@ -5487,10 +5544,19 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                         })
                       }
                       placeholder="ex: MPN-CHR-44-TI (référence constructeur)"
-                      className="w-full px-3 py-2 text-sm font-bold border border-slate-300 rounded-md font-mono bg-white text-slate-900"
+                      className={`w-full px-3 py-2 text-sm font-bold border rounded-md font-mono ${
+                        editorMpnDuplicate
+                          ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                          : 'border-slate-300 bg-white text-slate-900'
+                      }`}
                     />
-                    <div className="mt-1.5 pl-2 border-l-2 border-slate-200">
-                      <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                    {editorMpnDuplicate && (
+                      <p className="mt-1 text-[11px] font-semibold text-red-700">
+                        Doublon MPN : déjà présent sur « {editorMpnDuplicate.matchedProductName} » ({editorMpnDuplicate.matchedProductSku}).
+                      </p>
+                    )}
+                    <div className="mt-1.5 pl-2 border-l-2 border-slate-300">
+                      <label className="block text-[9px] font-medium text-slate-500 mb-0.5">
                         MPN Fournisseur (réel — usage interne uniquement)
                       </label>
                       <input
@@ -5498,10 +5564,10 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                         value={form.supplierMpn}
                         onChange={(e) => setForm({ ...form, supplierMpn: e.target.value })}
                         placeholder="MPN d’origine du fournisseur"
-                        className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                        className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
                           editorSupMpnDuplicate
-                            ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
-                            : 'border-slate-200 bg-slate-50 text-slate-700'
+                            ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                            : 'border-slate-300 bg-slate-200/80 text-slate-700'
                         }`}
                       />
                       {editorSupMpnDuplicate && (
@@ -7150,6 +7216,10 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     {
                       sku: `${form.sku}-V${prev.length + 1}`,
                       ean13: '',
+                      manufacturerCode: '',
+                      supplierSku: '',
+                      supplierEan13: '',
+                      supplierMpn: '',
                       label: `Déclinaison ${prev.length + 1}`,
                       attributes: { Variante: `Option ${prev.length + 1}` },
                       purchasePriceHt: form.purchasePriceHt,
@@ -7196,6 +7266,10 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                                 {
                                   sku: `${form.sku || 'SKU'}-${val.name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6) || prev.length + 1}`,
                                   ean13: '',
+                                  manufacturerCode: '',
+                                  supplierSku: '',
+                                  supplierEan13: '',
+                                  supplierMpn: '',
                                   label: `${g.name} : ${val.name}`,
                                   attributes: { [g.name]: val.name },
                                   purchasePriceHt: form.purchasePriceHt,
@@ -7239,7 +7313,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
                       <th className="p-2.5">Libellé</th>
-                      <th className="p-2.5">SKU / EAN</th>
+                      <th className="p-2.5">SKU / EAN / MPN <span className="text-[10px] font-normal text-slate-400">(Boutique blanc · Fourn. gris)</span></th>
                       <th className="p-2.5">Vente TTC</th>
                       <th className="p-2.5">Int. / Virt. / Tamp.</th>
                       <th className="p-2.5">Stock chez Marketplaces</th>
@@ -7249,9 +7323,18 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {variants.map((v, idx) => (
+                    {variants.map((v, idx) => {
+                      const vDup = variantDuplicates[idx] || {
+                        skuDup: false,
+                        eanDup: false,
+                        mpnDup: false,
+                        supSkuDup: false,
+                        supEanDup: false,
+                        supMpnDup: false,
+                      };
+                      return (
                       <tr key={idx}>
-                        <td className="p-2">
+                        <td className="p-2 align-top">
                           <input
                             type="text"
                             value={v.label}
@@ -7259,20 +7342,84 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                             className="w-32 px-2 py-1 border border-slate-300 rounded"
                           />
                         </td>
-                        <td className="p-2 space-y-1">
+                        <td className="p-2 space-y-1 align-top">
                           <input
                             type="text"
                             value={v.sku}
+                            placeholder="SKU boutique"
+                            title="SKU boutique de la déclinaison"
                             onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, sku: e.target.value } : x)))}
-                            className="w-28 px-2 py-1 border border-slate-300 rounded font-mono block"
+                            className={`w-36 px-2 py-1 border rounded font-mono text-xs font-bold block ${
+                              vDup.skuDup
+                                ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                                : 'border-slate-300 bg-white text-slate-900'
+                            }`}
                           />
                           <input
                             type="text"
                             value={v.ean13}
-                            placeholder="EAN-13"
+                            placeholder="EAN-13 boutique"
+                            title="EAN-13 boutique de la déclinaison"
                             onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, ean13: e.target.value } : x)))}
-                            className="w-28 px-2 py-0.5 border border-slate-200 rounded font-mono text-[11px] block"
+                            className={`w-36 px-2 py-0.5 border rounded font-mono text-[11px] block ${
+                              vDup.eanDup
+                                ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                                : 'border-slate-300 bg-white text-slate-800'
+                            }`}
                           />
+                          <input
+                            type="text"
+                            value={v.manufacturerCode || ''}
+                            placeholder="MPN boutique"
+                            title="MPN boutique de la déclinaison"
+                            onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, manufacturerCode: e.target.value } : x)))}
+                            className={`w-36 px-2 py-0.5 border rounded font-mono text-[11px] block ${
+                              vDup.mpnDup
+                                ? 'border-red-500 ring-1 ring-red-500 bg-red-50 text-red-900'
+                                : 'border-slate-300 bg-white text-slate-800'
+                            }`}
+                          />
+                          <div className="pt-1 border-t border-slate-200 space-y-0.5">
+                            <input
+                              type="text"
+                              value={v.supplierSku || ''}
+                              placeholder="SKU Fourn."
+                              title="SKU réel fournisseur (interne uniquement)"
+                              onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x)))}
+                              className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
+                                vDup.supSkuDup
+                                  ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                                  : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                              }`}
+                            />
+                            <input
+                              type="text"
+                              value={v.supplierEan13 || ''}
+                              placeholder="EAN Fourn."
+                              title="EAN réel fournisseur (interne uniquement)"
+                              onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierEan13: e.target.value } : x)))}
+                              className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
+                                vDup.supEanDup
+                                  ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                                  : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                              }`}
+                            />
+                            <input
+                              type="text"
+                              value={v.supplierMpn || ''}
+                              placeholder="MPN Fourn."
+                              title="MPN réel fournisseur (interne uniquement)"
+                              onChange={(e) => setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierMpn: e.target.value } : x)))}
+                              className={`w-36 px-1.5 py-0.5 border rounded font-mono text-[10px] block ${
+                                vDup.supMpnDup
+                                  ? 'border-red-500 ring-1 ring-red-500 bg-red-100 text-red-900'
+                                  : 'border-slate-300 bg-slate-200/80 text-slate-700'
+                              }`}
+                            />
+                          </div>
+                          {(vDup.skuDup || vDup.eanDup || vDup.mpnDup || vDup.supSkuDup || vDup.supEanDup || vDup.supMpnDup) && (
+                            <p className="text-[10px] font-semibold text-red-700">Doublon détecté sur cette déclinaison</p>
+                          )}
                         </td>
                         <td className="p-2">
                           <input
@@ -7345,7 +7492,8 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -8002,8 +8150,8 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-slate-500 mb-1">SKU Fournisseur</label>
-                      <input type="text" value={link.supplierSku} onChange={(e) => setSupplierLinks((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x)))} className="w-full px-2 py-1.5 border border-slate-300 rounded font-mono" />
+                      <label className="block text-[10px] text-slate-500 mb-1">SKU Fournisseur</label>
+                      <input type="text" value={link.supplierSku} onChange={(e) => setSupplierLinks((prev) => prev.map((x, i) => (i === idx ? { ...x, supplierSku: e.target.value } : x)))} className="w-full px-2 py-1 text-[10px] border border-slate-300 bg-slate-200/80 text-slate-700 rounded font-mono" />
                     </div>
                     <div>
                       <label className="block text-slate-500 mb-1">Achat HT (€)</label>

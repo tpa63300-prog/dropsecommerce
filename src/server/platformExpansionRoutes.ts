@@ -1995,6 +1995,14 @@ export function createPlatformExpansionAdminRouter(
           ...existingVars.map((v) => (v.supplierEan13 || '').toUpperCase()),
         ].filter(Boolean)
       );
+      const usedMpns = new Set(
+        [
+          ...existingProds.map((p) => (p.manufacturerCode || '').toUpperCase()),
+          ...existingProds.map((p) => (p.supplierMpn || '').toUpperCase()),
+          ...existingVars.map((v) => (v.manufacturerCode || '').toUpperCase()),
+          ...existingVars.map((v) => (v.supplierMpn || '').toUpperCase()),
+        ].filter(Boolean)
+      );
       const brandByLower = new Map(existingBrands.map((b) => [b.name.toLowerCase(), b.id]));
 
       const [allCats, compRows] = await Promise.all([
@@ -2016,11 +2024,27 @@ export function createPlatformExpansionAdminRouter(
         const hasVarDup = rawVars.some((v) => {
           const vs = String(v.sku || '').trim().toUpperCase();
           const vSup = String(v.supplierSku || '').trim().toUpperCase();
-          return (vs && usedSkus.has(vs)) || (vSup && usedSkus.has(vSup));
+          const vSupEan = String(v.supplierEan13 || v.ean13 || '').trim().toUpperCase();
+          const vSupMpn = String(v.supplierMpn || v.mpn || '').trim().toUpperCase();
+          return (
+            (vs && usedSkus.has(vs)) ||
+            (vSup && usedSkus.has(vSup)) ||
+            (vSupEan && usedEans.has(vSupEan)) ||
+            (vSupMpn && usedMpns.has(vSupMpn))
+          );
         });
         const itemEan = String(item.ean13 || '').trim().toUpperCase();
-        const itemSupEan = String(item.supplierEan13 || '').trim().toUpperCase();
-        if (!sku || usedSkus.has(sku) || (supSku && usedSkus.has(supSku)) || hasVarDup || (!s.data.autoGenerateEan13 && itemEan && usedEans.has(itemEan)) || (itemSupEan && usedEans.has(itemSupEan))) {
+        const itemSupEan = String(item.supplierEan13 || item.ean13 || '').trim().toUpperCase();
+        const itemSupMpn = String(item.supplierMpn || item.mpn || '').trim().toUpperCase();
+        if (
+          !sku ||
+          usedSkus.has(sku) ||
+          (supSku && usedSkus.has(supSku)) ||
+          hasVarDup ||
+          (!s.data.autoGenerateEan13 && itemEan && usedEans.has(itemEan)) ||
+          (itemSupEan && usedEans.has(itemSupEan)) ||
+          (itemSupMpn && usedMpns.has(itemSupMpn))
+        ) {
           skippedDuplicates++;
           continue;
         }
@@ -2028,6 +2052,7 @@ export function createPlatformExpansionAdminRouter(
         if (supSku) usedSkus.add(supSku);
         if (!s.data.autoGenerateEan13 && itemEan) usedEans.add(itemEan);
         if (itemSupEan) usedEans.add(itemSupEan);
+        if (itemSupMpn) usedMpns.add(itemSupMpn);
 
         // Brand resolution: mapped -> match existing -> auto-create -> default fallback
         let resolvedBrandId: number | null = item.mappedBrandId ? Number(item.mappedBrandId) : null;
@@ -2053,9 +2078,11 @@ export function createPlatformExpansionAdminRouter(
           resolvedBrandId = s.data.defaultBrandId;
         }
 
-        const resolvedEan = s.data.autoGenerateEan13
-          ? await resolveAutoEanForProduct({ providedEan: '', supplierId, isVariant: false })
-          : { ean13: String(item.ean13 || '') };
+        const resolvedEan = await resolveAutoEanForProduct({
+          providedEan: s.data.autoGenerateEan13 ? '' : String(item.ean13 || ''),
+          supplierId,
+          isVariant: false,
+        });
 
         const slugBase = String(item.slug || item.name || sku)
           .toLowerCase()
@@ -2226,9 +2253,16 @@ export function createPlatformExpansionAdminRouter(
 
         for (let vi = 0; vi < validVariants.length; vi++) {
           const v = validVariants[vi];
-          const vEan = s.data.autoGenerateEan13
-            ? await resolveAutoEanForProduct({ providedEan: '', supplierId, isVariant: true })
-            : { ean13: '' };
+          const vSupEan = String(v.supplierEan13 || v.ean13 || '').trim().toUpperCase();
+          const vSupMpn = String(v.supplierMpn || v.mpn || '').trim().toUpperCase();
+          if (vSupEan) usedEans.add(vSupEan);
+          if (vSupMpn) usedMpns.add(vSupMpn);
+          const vEan = await resolveAutoEanForProduct({
+            providedEan: s.data.autoGenerateEan13 ? '' : String(v.ean13 || ''),
+            supplierId,
+            productId: createdProd.id,
+            isVariant: true,
+          });
           const vMpn = await resolveAutoMpnForProduct({
             providedMpn: String(v.mpn || ''),
             source: 'variant',

@@ -68,6 +68,7 @@ import {
   type SingleApiImportOptions,
 } from '../lib/skuDuplicateCheck.ts';
 import {
+  buildFormattedSku,
   evaluateSupplierCreationRules,
   type SupplierHubConfig,
   type SupplierCreationRule,
@@ -419,8 +420,16 @@ export function SupplierImportWorkbench({
           )
         : null;
 
-      setSupplierSku(cleanSku);
-      setRealSupplierSku(item.supplierSku || cleanSku);
+      const activeRule = supplierCreationRules.find((r) => r.isActive);
+      const supPrefix = `${supplier.code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'SUP'}-`;
+      const rawSupSku = String(item.supplierSku || cleanSku).trim();
+      const formattedStoreSku =
+        item.sku && String(item.sku).trim()
+          ? String(item.sku).trim()
+          : buildFormattedSku(rawSupSku, activeRule?.skuPrefix || supPrefix, activeRule?.skuSuffix || '');
+
+      setSupplierSku(formattedStoreSku);
+      setRealSupplierSku(rawSupSku);
       setRawTitle(
         matchedVariant
           ? `${item.name} — ${matchedVariant.label || matchedVariant.sku}`
@@ -469,20 +478,31 @@ export function SupplierImportWorkbench({
         const listToApply = matchedVariant ? [matchedVariant] : item.variants;
         setHasVariants(true);
         setVariants(
-          listToApply.map((v: any, idx: number) => ({
-            id: `var-${idx + 1}-${Date.now()}`,
-            sku: v.sku || `${cleanSku}-V${idx + 1}`,
-            ean13: v.ean13 || '',
-            label: v.label || `Déclinaison ${idx + 1}`,
-            attributes: v.attributes || { Variante: v.label || `Option ${idx + 1}` },
-            purchasePriceHt: Number(v.purchasePriceHt ?? buyHt),
-            salePriceTtc: Number(v.salePriceTtc ?? sellTtc),
-            internalStock: 0,
-            virtualStock: Number(v.virtualStock ?? v.stock ?? item.virtualStock ?? 50),
-            weightKg: Number(v.weightKg ?? 0.3),
-            imageUrl: v.imageUrl || item.imageUrl || '',
-            isActive: true,
-          }))
+          listToApply.map((v: any, idx: number) => {
+            const vRawSupSku = String(v.supplierSku || v.sku || `${rawSupSku}-V${idx + 1}`).trim();
+            const vStoreSku =
+              v.sku && String(v.sku).trim() && String(v.sku).trim().toUpperCase() !== vRawSupSku.toUpperCase()
+                ? String(v.sku).trim()
+                : buildFormattedSku(vRawSupSku, activeRule?.skuPrefix || supPrefix, activeRule?.skuSuffix || '');
+            return {
+              id: `var-${idx + 1}-${Date.now()}`,
+              sku: vStoreSku,
+              ean13: v.ean13 || '',
+              manufacturerCode: v.mpn || v.manufacturerCode || '',
+              supplierSku: vRawSupSku,
+              supplierEan13: v.supplierEan13 || v.ean13 || '',
+              supplierMpn: v.supplierMpn || v.mpn || '',
+              label: v.label || `Déclinaison ${idx + 1}`,
+              attributes: v.attributes || { Variante: v.label || `Option ${idx + 1}` },
+              purchasePriceHt: Number(v.purchasePriceHt ?? buyHt),
+              salePriceTtc: Number(v.salePriceTtc ?? sellTtc),
+              internalStock: 0,
+              virtualStock: Number(v.virtualStock ?? v.stock ?? item.virtualStock ?? 50),
+              weightKg: Number(v.weightKg ?? 0.3),
+              imageUrl: v.imageUrl || item.imageUrl || '',
+              isActive: true,
+            };
+          })
         );
       }
 
@@ -1277,7 +1297,7 @@ export function SupplierImportWorkbench({
       supplierLinks: [
         {
           supplierId: supplier.id,
-          supplierSku: supplierSku.trim(),
+          supplierSku: realSupplierSku.trim() || supplierSku.trim(),
           supplierProductUrl: supplier.website || '',
           purchasePriceHt: Number(purchasePriceHt),
           shippingCostHt: Number(supplierShippingCostHt),
@@ -1684,46 +1704,46 @@ export function SupplierImportWorkbench({
                   </p>
                 )}
               </div>
-              <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-50 border border-slate-200 rounded-md p-2.5">
-                <div className="sm:col-span-3 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                  Identifiants fournisseur réels (informatif interne uniquement — masqués sur la vitrine)
+              <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-100 border border-slate-300 rounded-md p-2.5">
+                <div className="sm:col-span-3 text-[9px] font-semibold uppercase tracking-wide text-slate-500">
+                  Identifiants fournisseur réels (usage interne uniquement — masqués sur la vitrine)
                 </div>
                 <div>
-                  <label className="block text-[10px] text-slate-500 mb-0.5">SKU Fournisseur</label>
+                  <label className="block text-[9px] text-slate-500 mb-0.5">SKU Fournisseur</label>
                   <input
                     value={realSupplierSku}
                     onChange={(e) => setRealSupplierSku(e.target.value)}
                     placeholder="Réf. brute fournisseur"
-                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
                       workbenchSupSkuDuplicate
                         ? 'border-red-500 bg-red-100 text-red-900'
-                        : 'border-slate-200 bg-white text-slate-700'
+                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
                     }`}
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] text-slate-500 mb-0.5">EAN Fournisseur</label>
+                  <label className="block text-[9px] text-slate-500 mb-0.5">EAN Fournisseur</label>
                   <input
                     value={supplierEan13}
                     onChange={(e) => setSupplierEan13(e.target.value)}
                     placeholder="Code-barres fournisseur"
-                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
                       workbenchSupEanDuplicate
                         ? 'border-red-500 bg-red-100 text-red-900'
-                        : 'border-slate-200 bg-white text-slate-700'
+                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
                     }`}
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] text-slate-500 mb-0.5">MPN Fournisseur</label>
+                  <label className="block text-[9px] text-slate-500 mb-0.5">MPN Fournisseur</label>
                   <input
                     value={supplierMpn}
                     onChange={(e) => setSupplierMpn(e.target.value)}
                     placeholder="MPN fabricant d’origine"
-                    className={`w-full px-2 py-1 text-[11px] border rounded font-mono ${
+                    className={`w-full px-2 py-1 text-[10px] border rounded font-mono ${
                       workbenchSupMpnDuplicate
                         ? 'border-red-500 bg-red-100 text-red-900'
-                        : 'border-slate-200 bg-white text-slate-700'
+                        : 'border-slate-300 bg-slate-200/80 text-slate-700'
                     }`}
                   />
                 </div>
@@ -2866,20 +2886,28 @@ export function SupplierImportWorkbench({
                     </div>
                   )}
                   {variants.map((v, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center p-2 bg-slate-50 border border-slate-200 rounded">
-                      <input value={v.label} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, label: e.target.value } : x))} placeholder="Libellé" className="col-span-3 px-2 py-1.5 bg-white border rounded" />
-                      <input value={v.sku} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, sku: e.target.value } : x))} placeholder="SKU" className="col-span-2 px-2 py-1.5 bg-white border rounded font-mono" />
-                      <input type="number" step="0.01" value={v.salePriceTtc} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, salePriceTtc: Number(e.target.value), salePriceHt: Number((Number(e.target.value) / 1.2).toFixed(2)) } : x))} className="col-span-2 px-2 py-1.5 bg-white border rounded font-mono" title="Prix TTC" />
-                      <input type="number" value={v.virtualStock} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, virtualStock: Number(e.target.value) } : x))} className="col-span-2 px-2 py-1.5 bg-white border rounded font-mono" title="Stock fournisseur" />
-                      <select value={v.stockActivationMode} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, stockActivationMode: e.target.value as any } : x))} className="col-span-2 px-1.5 py-1.5 bg-white border rounded text-[11px]">
-                        <option value="manual">Manuel</option>
-                        <option value="internal_only">Stock réel</option>
-                        <option value="virtual_only">Stock fourn.</option>
-                        <option value="internal_or_virtual">Réel ou fourn.</option>
-                      </select>
-                      <button type="button" onClick={() => setVariants((p) => p.filter((_, i) => i !== idx))} className="col-span-1 text-red-500 flex justify-center">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    <div key={idx} className="p-2 bg-slate-50 border border-slate-200 rounded space-y-1.5">
+                      <div className="grid grid-cols-12 gap-2 items-center">
+                        <input value={v.label} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, label: e.target.value } : x))} placeholder="Libellé" className="col-span-3 px-2 py-1.5 bg-white border border-slate-300 rounded" />
+                        <input value={v.sku} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, sku: e.target.value } : x))} placeholder="SKU boutique" className="col-span-2 px-2 py-1.5 bg-white border border-slate-300 rounded font-mono font-bold" />
+                        <input type="number" step="0.01" value={v.salePriceTtc} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, salePriceTtc: Number(e.target.value), salePriceHt: Number((Number(e.target.value) / 1.2).toFixed(2)) } : x))} className="col-span-2 px-2 py-1.5 bg-white border border-slate-300 rounded font-mono" title="Prix TTC" />
+                        <input type="number" value={v.virtualStock} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, virtualStock: Number(e.target.value) } : x))} className="col-span-2 px-2 py-1.5 bg-white border border-slate-300 rounded font-mono" title="Stock fournisseur" />
+                        <select value={v.stockActivationMode} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, stockActivationMode: e.target.value as any } : x))} className="col-span-2 px-1.5 py-1.5 bg-white border border-slate-300 rounded text-[11px]">
+                          <option value="manual">Manuel</option>
+                          <option value="internal_only">Stock réel</option>
+                          <option value="virtual_only">Stock fourn.</option>
+                          <option value="internal_or_virtual">Réel ou fourn.</option>
+                        </select>
+                        <button type="button" onClick={() => setVariants((p) => p.filter((_, i) => i !== idx))} className="col-span-1 text-red-500 flex justify-center">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-12 gap-2 items-center">
+                        <span className="col-span-3 text-[9px] text-slate-500 text-right pr-1">Fourn. (interne) :</span>
+                        <input value={v.supplierSku || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierSku: e.target.value } : x))} placeholder="SKU Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
+                        <input value={v.supplierEan13 || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierEan13: e.target.value } : x))} placeholder="EAN Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
+                        <input value={v.supplierMpn || ''} onChange={(e) => setVariants((p) => p.map((x, i) => i === idx ? { ...x, supplierMpn: e.target.value } : x))} placeholder="MPN Fourn." className="col-span-3 px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-700 rounded font-mono text-[10px]" />
+                      </div>
                     </div>
                   ))}
                 </div>

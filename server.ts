@@ -86,6 +86,7 @@ import {
 import {
   requireAuth,
   enforcePermission,
+  hasPermission,
   logEmployeeAction,
   type AuthRequest,
 } from './src/middleware/auth.ts';
@@ -1317,7 +1318,7 @@ async function startServer() {
             finalVarEan = resolvedVar.ean13;
           }
           let finalVarMpn = (v.manufacturerCode || '').trim();
-          if (!isUpdate || !finalVarMpn) {
+          if (!isUpdate || !finalVarMpn || Boolean(d.autoGenerateMpn)) {
             finalVarMpn = await resolveAutoMpnForProduct({
               providedMpn: finalVarMpn,
               source: 'variant',
@@ -1325,6 +1326,7 @@ async function startServer() {
               brandId: d.brandId ?? null,
               categoryId: d.categoryId ?? null,
               supplierId: d.defaultSupplierId ?? null,
+              forceGenerate: Boolean(d.autoGenerateMpn),
             });
           }
           preparedVariants.push({
@@ -1419,6 +1421,8 @@ async function startServer() {
     extraChecks?: {
       mainEan13?: string;
       variantEans?: string[];
+      mainMpn?: string;
+      variantMpns?: string[];
       supplierEans?: string[];
       supplierMpns?: string[];
     }
@@ -1428,6 +1432,7 @@ async function startServer() {
         id: products.id,
         sku: products.sku,
         ean13: products.ean13,
+        manufacturerCode: products.manufacturerCode,
         supplierSku: products.supplierSku,
         supplierEan13: products.supplierEan13,
         supplierMpn: products.supplierMpn,
@@ -1437,6 +1442,7 @@ async function startServer() {
         productId: productVariants.productId,
         sku: productVariants.sku,
         ean13: productVariants.ean13,
+        manufacturerCode: productVariants.manufacturerCode,
         supplierSku: productVariants.supplierSku,
         supplierEan13: productVariants.supplierEan13,
         supplierMpn: productVariants.supplierMpn,
@@ -1446,6 +1452,7 @@ async function startServer() {
 
     const existingSkuSet = new Set<string>();
     const existingEanSet = new Set<string>();
+    const existingMpnSet = new Set<string>();
     const existingSupSkuSet = new Set<string>();
     const existingSupEanSet = new Set<string>();
     const existingSupMpnSet = new Set<string>();
@@ -1454,6 +1461,7 @@ async function startServer() {
       if (p.sku?.trim()) existingSkuSet.add(p.sku.trim().toUpperCase());
       if (p.externalProductId?.trim()) existingSkuSet.add(p.externalProductId.trim().toUpperCase());
       if (p.ean13?.trim()) existingEanSet.add(p.ean13.trim().toUpperCase());
+      if (p.manufacturerCode?.trim()) existingMpnSet.add(p.manufacturerCode.trim().toUpperCase());
       if (p.supplierSku?.trim()) existingSupSkuSet.add(p.supplierSku.trim().toUpperCase());
       if (p.supplierEan13?.trim()) existingSupEanSet.add(p.supplierEan13.trim().toUpperCase());
       if (p.supplierMpn?.trim()) existingSupMpnSet.add(p.supplierMpn.trim().toUpperCase());
@@ -1462,6 +1470,7 @@ async function startServer() {
       if (excludeProductId != null && v.productId === excludeProductId) continue;
       if (v.sku?.trim()) existingSkuSet.add(v.sku.trim().toUpperCase());
       if (v.ean13?.trim()) existingEanSet.add(v.ean13.trim().toUpperCase());
+      if (v.manufacturerCode?.trim()) existingMpnSet.add(v.manufacturerCode.trim().toUpperCase());
       if (v.supplierSku?.trim()) existingSupSkuSet.add(v.supplierSku.trim().toUpperCase());
       if (v.supplierEan13?.trim()) existingSupEanSet.add(v.supplierEan13.trim().toUpperCase());
       if (v.supplierMpn?.trim()) existingSupMpnSet.add(v.supplierMpn.trim().toUpperCase());
@@ -1518,10 +1527,24 @@ async function startServer() {
       }
     }
 
+    const mpnsToCheck = [
+      ...(extraChecks?.mainMpn ? [extraChecks.mainMpn] : []),
+      ...(extraChecks?.variantMpns || []),
+    ];
+    const localMpnSeen = new Set<string>();
+    for (const rawMpn of mpnsToCheck) {
+      const normMpn = rawMpn.trim().toUpperCase();
+      if (!normMpn) continue;
+      if (existingMpnSet.has(normMpn) || existingSupMpnSet.has(normMpn) || localMpnSeen.has(normMpn)) {
+        return { conflict: true, conflictingSku: rawMpn.trim(), reason: `Doublon MPN boutique détecté : « ${rawMpn.trim()} » existe déjà.` };
+      }
+      localMpnSeen.add(normMpn);
+    }
+
     for (const rawSupMpn of extraChecks?.supplierMpns || []) {
       const norm = rawSupMpn.trim().toUpperCase();
       if (!norm) continue;
-      if (existingSupMpnSet.has(norm)) {
+      if (existingSupMpnSet.has(norm) || existingMpnSet.has(norm)) {
         return { conflict: true, conflictingSku: rawSupMpn.trim(), reason: `Doublon MPN fournisseur détecté : « ${rawSupMpn.trim()} » existe déjà.` };
       }
     }
@@ -1554,6 +1577,8 @@ async function startServer() {
         {
           mainEan13: d.ean13,
           variantEans: (d.variants || []).map((v) => v.ean13 || '').filter(Boolean),
+          mainMpn: d.manufacturerCode,
+          variantMpns: (d.variants || []).map((v) => v.manufacturerCode || '').filter(Boolean),
           supplierEans: [
             ...(d.supplierEan13 ? [d.supplierEan13] : []),
             ...(d.variants || []).map((v) => v.supplierEan13 || '').filter(Boolean),
@@ -1737,6 +1762,8 @@ async function startServer() {
         {
           mainEan13: d.ean13,
           variantEans: (d.variants || []).map((v) => v.ean13 || '').filter(Boolean),
+          mainMpn: d.manufacturerCode,
+          variantMpns: (d.variants || []).map((v) => v.manufacturerCode || '').filter(Boolean),
           supplierEans: [
             ...(d.supplierEan13 ? [d.supplierEan13] : []),
             ...(d.variants || []).map((v) => v.supplierEan13 || '').filter(Boolean),
@@ -2842,6 +2869,36 @@ async function startServer() {
     } catch (e) {
       console.error(e);
       res.status(500).json({ error: 'Erreur mise à jour document.' });
+    }
+  });
+
+  api.patch('/documents/:id/notes', async (req: AuthRequest, res) => {
+    const canDocs = hasPermission(req, 'documents', 'write');
+    const canOrders = hasPermission(req, 'orders', 'write');
+    if (!canDocs && !canOrders) {
+      return res.status(403).json({ error: 'Droits insuffisants pour modifier les observations PDF.' });
+    }
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID invalide.' });
+    const s = z.object({ notes: z.string().max(4000) }).safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Observation invalide.' });
+    try {
+      const [row] = await db
+        .update(documents)
+        .set({ notes: s.data.notes.trim() })
+        .where(eq(documents.id, id))
+        .returning();
+      if (!row) return res.status(404).json({ error: 'Document introuvable.' });
+      await logEmployeeAction(
+        req,
+        'update',
+        'document',
+        `Observations PDF mises à jour : ${row.number}`
+      );
+      res.json(row);
+    } catch (e) {
+      console.error(e);
+      res.status(500).json({ error: 'Erreur enregistrement des observations PDF.' });
     }
   });
 
