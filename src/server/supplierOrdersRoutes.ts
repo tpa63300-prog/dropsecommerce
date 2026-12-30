@@ -3,7 +3,6 @@ import { prependPrivateNoteEntry } from '../lib/privateNoteFormat.ts';
 import { eq, asc, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import crypto from 'crypto';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db } from '../db/index.ts';
 import {
   orders,
@@ -24,7 +23,7 @@ import {
   type MarketplaceStockEntry,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
-import { recordAiUsage } from './ai.ts';
+import { executeGeminiGenerateContent } from './ai.ts';
 import { sanitizeAddressForSupplierApi, isNonEuOrChinaSupplier } from '../lib/asciiSanitizer.ts';
 
 type EnforcePermFn = (
@@ -127,18 +126,6 @@ function inferWarehouseCountry(supplierCode: string, moduleCode: string, leadTim
     return leadTimeDays <= 4 ? 'FR' : 'CN';
   }
   return leadTimeDays <= 4 ? 'FR' : 'DE';
-}
-
-function getGeminiClient() {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new Error('La clé GEMINI_API_KEY n’est pas configurée côté serveur.');
-  }
-  return new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      headers: { 'User-Agent': 'aistudio-build' },
-    },
-  });
 }
 
 function extractJsonBlock(text: string): any {
@@ -1861,8 +1848,6 @@ export function createSupplierOrdersAdminRouter(
         return res.status(400).json({ error: 'Paramètres de recherche produit invalides.' });
       }
       const d = parsed.data;
-      const ai = getGeminiClient();
-
       const prompt = `Tu es un acheteur expert en sourcing dropshipping et e-commerce France/Europe.
 Un fournisseur habituel est en RUPTURE DE STOCK pour ce produit commandé par un client :
 - Nom du produit : "${d.productName}"
@@ -1892,12 +1877,13 @@ Réponds UNIQUEMENT en JSON valide sans texte avant ni après, avec cette struct
 }
 Propose entre 4 et 7 résultats pertinents avec de vraies URLs issues de la recherche Google.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await executeGeminiGenerateContent({
+        feature: 'sourcing_alternatif_rupture',
         contents: prompt,
+        employeeEmail: req.employee?.email || 'admin',
+        overrideThinkingLevel: 'LOW',
         config: {
           tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 
@@ -1945,13 +1931,6 @@ Propose entre 4 et 7 résultats pertinents avec de vraies URLs issues de la rech
             }))
             .filter((m: any) => Boolean(m.directUrl))
         : [];
-
-      await recordAiUsage(
-        'sourcing_alternatif_rupture',
-        'gemini-4-hydrogen',
-        response,
-        req.employee?.email || 'admin'
-      ).catch(() => {});
 
       await logEmployeeAction(
         req,

@@ -1,9 +1,8 @@
 import express from 'express';
 import { z } from 'zod';
 import { eq, asc, desc, ilike, or, and, gte, lte, inArray, sql } from 'drizzle-orm';
-import { GoogleGenAI } from '@google/genai';
 import { db } from '../db/index.ts';
-import { recordAiUsage } from './ai.ts';
+import { executeGeminiGenerateContent } from './ai.ts';
 import {
   attributeGroups,
   attributeValues,
@@ -1759,7 +1758,6 @@ export function createAdvancedAdminRouter() {
         return res.json(fallback);
       }
 
-      const ai = new GoogleGenAI({ apiKey });
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
         {
           text: `Tu es un assistant comptable français expert EBP / Plan Comptable Général (PCG).
@@ -1789,11 +1787,11 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
         }
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+      const { response } = await executeGeminiGenerateContent({
+        feature: 'accounting_ocr',
         contents: [{ role: 'user', parts }],
+        employeeEmail: (req as any)?.employee?.email || 'admin',
       });
-      await recordAiUsage('accounting_ocr', 'gemini-2.5-flash', response, (req as any)?.employee?.email || 'admin');
       const text = (response.text || '').trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
       const parsed = JSON.parse(text);
       return res.json({

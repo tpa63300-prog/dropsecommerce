@@ -26,7 +26,7 @@ import {
   type ProductSupplierDoc,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
-import { recordAiUsage } from './ai.ts';
+import { executeGeminiGenerateContent, recordAiUsage } from './ai.ts';
 import { resolveAutoEanForProduct } from './growthModulesRoutes.ts';
 import { resolveAutoMpnForProduct } from './mpnService.ts';
 import {
@@ -2575,9 +2575,10 @@ Pour chaque produit :
 Produits à optimiser :
 ${JSON.stringify(s.data.items, null, 2)}`;
 
-      const response = await sharedAi.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await executeGeminiGenerateContent({
+        feature: 'bulk_supplier_seo',
         contents: prompt,
+        employeeEmail: req.employee?.email || 'admin',
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -2609,8 +2610,6 @@ ${JSON.stringify(s.data.items, null, 2)}`;
           },
         },
       });
-
-      await recordAiUsage('bulk_supplier_seo', 'gemini-4-hydrogen', response, req.employee?.email || 'admin');
       const parsed = JSON.parse((response.text ?? '[]').trim()) as any[];
       const results = parsed.map((row) => {
         const map: Record<string, any> = {};
@@ -2741,9 +2740,10 @@ ${JSON.stringify(s.data.items, null, 2)}`;
           ? `Pour le produit "${s.data.productName}" (${s.data.currentText}), identifie les pictogrammes de sécurité réglementaires UE pertinents parmi : CE, RoHS, WEEE, VOLTAGE, ATTENTION, HEAT, WATER, CHILDREN, RECYCLAGE. Donne aussi 3 consignes de sécurité concises.`
           : `Crée les blocs professionnels complets d'une notice constructeur pour "${s.data.productName}" (langue : ${s.data.langIso}) : liste du contenu de la boîte (boxContents), tableau caractéristiques techniques (specsTable), tableau dépannage FAQ (troubleshooting : symptom/cause/fix), consignes d'entretien (maintenance), et pictogrammes sécurité (CE, RoHS, WEEE, ATTENTION, VOLTAGE, RECYCLAGE).`;
 
-      const response = await sharedAi.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await executeGeminiGenerateContent({
+        feature: 'manual_pro_enhance',
         contents: prompt,
+        employeeEmail: req.employee?.email || 'admin',
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -2778,8 +2778,6 @@ ${JSON.stringify(s.data.items, null, 2)}`;
           },
         },
       });
-
-      await recordAiUsage('manual_pro_enhance', 'gemini-4-hydrogen', response, req.employee?.email || 'admin');
       const data = JSON.parse((response.text ?? '{}').trim());
       res.json({ ok: true, ...data });
     } catch (e) {

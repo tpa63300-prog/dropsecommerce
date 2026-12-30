@@ -1,7 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { eq, asc, desc, inArray } from 'drizzle-orm';
 import { z } from 'zod';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db } from '../db/index.ts';
 import {
   companySettings,
@@ -17,7 +16,7 @@ import {
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { EU_VAT_RATES, CARRIER_MODULE_SPECS } from './carrierModulesAndVat.ts';
-import { recordAiUsage } from './ai.ts';
+import { executeGeminiGenerateContent } from './ai.ts';
 
 type EnforcePermFn = (
   req: AuthRequest,
@@ -32,20 +31,6 @@ type LogEmployeeFn = (
   resource: string,
   details: string
 ) => Promise<void>;
-
-function getGeminiClient() {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new Error('La clé GEMINI_API_KEY n’est pas configurée côté serveur.');
-  }
-  return new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
 
 function sanitizeHttpUrl(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
@@ -642,7 +627,9 @@ export function createCommerceExpansionAdminRouter(
         });
       }
 
-      const ai = getGeminiClient();
+      if (!process.env.GEMINI_API_KEY) {
+        return res.status(503).json({ error: 'La clé GEMINI_API_KEY n’est pas configurée côté serveur.' });
+      }
       const aiCfgRows = await db.select().from(aiSettings).limit(1);
       const tone = aiCfgRows[0]?.editorialTone || 'Professionnel, rassurant et orienté conversion e-commerce';
 
@@ -749,16 +736,15 @@ Retourne UNIQUEMENT un objet JSON valide (sans texte avant ni après) respectant
   "marketInsights": "Synthèse rapide en 2 phrases de comment ce produit est présenté sur Amazon FR / Cdiscount / TikTok Shop FR et les arguments qui convertissent le mieux"
 }`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await executeGeminiGenerateContent({
+        feature: 'preimport_description_research',
         contents: prompt,
+        employeeEmail: req.employee?.email || 'admin',
+        overrideThinkingLevel: 'LOW',
         config: {
           tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
-
-      await recordAiUsage('preimport_description_research', 'gemini-4-hydrogen', response, req.employee?.email || 'admin');
 
       const rawText = response.text || '';
       let parsedData: any = null;

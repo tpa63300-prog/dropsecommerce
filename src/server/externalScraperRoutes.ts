@@ -3,7 +3,7 @@ import dns from 'dns/promises';
 import net from 'net';
 import { z } from 'zod';
 import { asc, desc, eq } from 'drizzle-orm';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import { db } from '../db/index.ts';
 import {
   externalScrapeSites,
@@ -31,7 +31,7 @@ import {
   findBestMarginRule,
   normalizeDomain,
 } from './pricing.ts';
-import { recordAiUsage } from './ai.ts';
+import { executeGeminiGenerateContent } from './ai.ts';
 import { resolveAutoEanForProduct } from './growthModulesRoutes.ts';
 import { resolveAutoMpnForProduct } from './mpnService.ts';
 
@@ -494,13 +494,10 @@ async function enrichWithGeminiIfHelpful(
   if (textSnippet.length < 80) return extracted;
 
   try {
-    const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-    const model = 'gemini-4-hydrogen';
-    const response = await ai.models.generateContent({
-      model,
+    const { response } = await executeGeminiGenerateContent({
+      feature: 'external_product_scrape',
+      employeeEmail,
+      overrideThinkingLevel: 'LOW',
       contents: `Analyse cet extrait de page produit e-commerce (${pageUrl}) et extrais les informations produit en français.
 Données déjà détectées : ${JSON.stringify({
         name: extracted.name,
@@ -513,7 +510,6 @@ Données déjà détectées : ${JSON.stringify({
 Extrait texte de la page :
 ${textSnippet}`,
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -544,7 +540,6 @@ ${textSnippet}`,
         },
       },
     });
-    await recordAiUsage('external_product_scrape', model, response, employeeEmail);
     const parsed = JSON.parse(response.text || '{}');
     const mergedVariants: ExternalScrapeVariant[] =
       extracted.variants.length > 0

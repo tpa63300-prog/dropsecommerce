@@ -71,5 +71,14 @@ export async function apiFetch<T = any>(
     throw new Error('Réponse serveur non-JSON reçue (serveur en cours de redémarrage). Veuillez réessayer.');
   }
 
+  if (
+    typeof window !== 'undefined' &&
+    (/\/api\/(ai|ai-hub|settings\/ai|seo|accounting\/documents\/scan-ai|google-center\/ai|video-studio|external-scraper)/.test(url) ||
+      /find-similar-suppliers|preimport/.test(url)) &&
+    !/\/api\/ai-hub\/telemetry/.test(url)
+  ) {
+    window.dispatchEvent(new CustomEvent('erp:ai-telemetry-dirty'));
+  }
+
   return data as T;
 }

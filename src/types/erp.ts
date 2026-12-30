@@ -680,6 +680,55 @@ export interface AiSettings {
   brandVoiceGuidelines: string;
 }
 
+export interface GeminiModelOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+  family: 'gemini-4' | 'gemini-3.5' | 'gemini-3' | 'gemini-2.5' | 'other';
+  tier: 'standard' | 'pro' | 'economy';
+  billingType: 'free' | 'paid';
+  isNew: boolean;
+  autoDiscoveredFromGoogle?: boolean;
+  speed: string;
+  freeDailyRequests: number;
+  freeDailyTokens: number;
+  costPer1kInputEur: number;
+  costPer1kOutputEur: number;
+  recommendedFor: string;
+  desc: string;
+  supportedThinkingLevels?: ('MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH')[];
+}
+
+export interface AiTelemetrySummary {
+  activeModel: string;
+  activeModelMeta: GeminiModelOption;
+  effectiveBillingMode: 'free' | 'paid';
+  configuredBillingMode: 'free' | 'paid';
+  billingLockedByPaidModel: boolean;
+  freeDailyRequestLimit: number;
+  freeRequestsUsedToday: number;
+  freeRequestsRemainingToday: number;
+  freeDailyTokenLimit: number;
+  freeTokensUsedToday: number;
+  freeTokensRemainingToday: number;
+  callsToday: number;
+  callsMonth: number;
+  tokensToday: number;
+  tokensMonth: number;
+  paidTokensToday: number;
+  paidTokensMonth: number;
+  spentTodayEur: number;
+  spentMonthEur: number;
+  estimatedCostMonthEur: number;
+  monthlyBudgetLimitEur: number;
+  remainingBudgetEur: number;
+  alertThresholdPct: number;
+  serverKeyConfigured: boolean;
+  modelsLastSyncedAt: string | null;
+  googleSyncStatus: 'ok' | 'cached' | 'offline_catalog' | 'no_key';
+  googleSyncError?: string;
+}
+
 export interface Category {
   id: number;
   parentId: number | null;
@@ -2025,6 +2074,7 @@ export interface BootstrapData {
   deliveryBadges: DeliveryBadge[];
   orderStatuses: OrderStatus[];
   aiSettings: AiSettings;
+  aiTelemetry?: AiTelemetrySummary;
   categories: Category[];
   brands: Brand[];
   suppliers: Supplier[];

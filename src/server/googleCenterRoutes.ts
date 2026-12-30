@@ -1,7 +1,7 @@
 import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { desc, eq } from 'drizzle-orm';
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import { db } from '../db/index.ts';
 import {
   categories,
@@ -14,7 +14,7 @@ import {
   products,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
-import { recordAiUsage } from './ai.ts';
+import { executeGeminiGenerateContent } from './ai.ts';
 import { buildNativeSitemapBundle } from './nativeSitemapEngine.ts';
 
 type EnforcePermFn = (
@@ -103,20 +103,6 @@ function sanitizeSafeUrl(raw: unknown): string {
   } catch {
     return '';
   }
-}
-
-function createGeminiServerClient(): GoogleGenAI {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new Error('Clé GEMINI_API_KEY non configurée côté serveur.');
-  }
-  return new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
 }
 
 const stateUpdateSchema = z.object({
@@ -677,7 +663,6 @@ export function createGoogleCenterAdminRouter(
         active: p.isActive && !p.isDraft,
       }));
 
-      const ai = createGeminiServerClient();
       const prompt = `Tu es un consultant senior Google Ads, Google Shopping (Merchant Center Next) & CRO E-commerce francophone. Tu accompagnes un e-commerçant avec une précision chirurgicale, des chiffres réels et zéro promesse mensongère. Adapte ton niveau de pédagogie au profil indiqué (${g.experienceLevel}).
 
 OBJECTIFS & PARAMÈTRES COMPLETS :
@@ -711,9 +696,10 @@ CONSIGNES STRICTES :
 10. Liste les meilleurs produits du catalogue à pousser en priorité (productsToPromote) et ceux à écarter (productsToAvoid), puis 5 prochaines actions avec URLs Google valides (nextActions).
 Réponds strictement en JSON valide conforme au schéma.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await executeGeminiGenerateContent({
+        feature: 'google_ads_novice_coach',
         contents: prompt,
+        employeeEmail: req.employee?.email || 'admin',
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -827,8 +813,6 @@ Réponds strictement en JSON valide conforme au schéma.`;
         },
       });
 
-      await recordAiUsage('google_ads_novice_coach', 'gemini-4-hydrogen', response, req.employee?.email || 'admin');
-
       const parsedAi = JSON.parse((response.text || '{}').trim());
       if (Array.isArray(parsedAi.nextActions)) {
         parsedAi.nextActions = parsedAi.nextActions.map((a: any) => ({
@@ -899,7 +883,6 @@ Réponds strictement en JSON valide conforme au schéma.`;
         .map((m) => `${m.role === 'user' ? 'Commerçant' : 'Coach Google Ads'}: ${m.text}`)
         .join('\n');
 
-      const ai = createGeminiServerClient();
       const prompt = `Tu es un coach expert Google Ads, Google Shopping (Merchant Center Next) & Google Search Console francophone, concret, pédagogique et orienté rentabilité e-commerce.
 
 CONTEXTE RÉEL DE LA BOUTIQUE :
@@ -911,12 +894,11 @@ ${question}
 
 Réponds en français clair, structuré par étapes concrètes (avec chiffres, réglages exacts dans l'interface Google Ads / Merchant Center et pièges à éviter). Reste concis et directement applicable.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await executeGeminiGenerateContent({
+        feature: 'google_ads_coach_qa',
         contents: prompt,
+        employeeEmail: req.employee?.email || 'admin',
       });
-
-      await recordAiUsage('google_ads_coach_qa', 'gemini-4-hydrogen', response, req.employee?.email || 'admin');
       res.json({ answer: (response.text || '').trim() });
     } catch (err: any) {
       res.status(502).json({ error: err.message || 'Impossible de contacter le Coach IA Google Ads.' });
@@ -929,17 +911,15 @@ Réponds en français clair, structuré par étapes concrètes (avec chiffres, r
   router.post('/google-center/ai/updates', async (req: AuthRequest, res: Response) => {
     if (!enforcePermission(req, res, 'catalog', 'write')) return;
     try {
-      const ai = createGeminiServerClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await executeGeminiGenerateContent({
+        feature: 'google_ads_updates_watch',
         contents:
           'Donne un bulletin opérationnel en français des dernières mises à jour, règles officielles et nouveautés importantes de Google Ads, Google Shopping / Merchant Center Next, Consent Mode v2 en Europe, et Google Search Console pour un e-commerçant en France. Structure en 4 sections claires avec conseils d’actions concrètes (et alertes sur les produits ou pratiques qui font suspendre un compte Merchant Center).',
+        employeeEmail: req.employee?.email || 'admin',
         config: {
           tools: [{ googleSearch: {} }],
         },
       });
-
-      await recordAiUsage('google_ads_updates_watch', 'gemini-4-hydrogen', response, req.employee?.email || 'admin');
 
       const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
       const sources = chunks

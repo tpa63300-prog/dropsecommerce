@@ -706,14 +706,17 @@ export function createAnalyticsAndClipperAdminRouter(
       const aiPromptTokens = aiInRange.reduce((s, a) => s + Number(a.promptTokens || 0), 0);
       const aiCompletionTokens = aiInRange.reduce((s, a) => s + Number(a.completionTokens || 0), 0);
       const aiTotalTokens = aiInRange.reduce((s, a) => s + Number(a.totalTokens || 0), 0);
-      const aiEstimatedCostEur = (aiPromptTokens / 1000) * costPer1kIn + (aiCompletionTokens / 1000) * costPer1kOut;
       const aiMonthTokens = aiThisMonth.reduce((s, a) => s + Number(a.totalTokens || 0), 0);
 
       const aiByFeatureMap = new Map<string, { feature: string; calls: number; promptTokens: number; completionTokens: number; totalTokens: number; costEur: number }>();
       const aiByModelMap = new Map<string, { model: string; calls: number; totalTokens: number; costEur: number }>();
       const aiByEmployeeMap = new Map<string, { employee: string; calls: number; totalTokens: number }>();
+      let aiEstimatedCostEur = 0;
       for (const a of aiInRange) {
-        const c = (Number(a.promptTokens || 0) / 1000) * costPer1kIn + (Number(a.completionTokens || 0) / 1000) * costPer1kOut;
+        const storedCost = Number(a.estimatedCostEur || 0);
+        const fallbackCost = (Number(a.promptTokens || 0) / 1000) * costPer1kIn + (Number(a.completionTokens || 0) / 1000) * costPer1kOut;
+        const c = storedCost > 0 ? storedCost : fallbackCost;
+        aiEstimatedCostEur += c;
         const fCur = aiByFeatureMap.get(a.feature) || { feature: a.feature, calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, costEur: 0 };
         fCur.calls += 1;
         fCur.promptTokens += Number(a.promptTokens || 0);

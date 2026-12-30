@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BootstrapData } from '../types/erp.ts';
+import { BootstrapData, type AiTelemetrySummary, type GeminiModelOption } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
 import { buildUnifiedMenuTabs, getTabButtonPresentation } from '../lib/adminMenus.ts';
 import { getAttachedTabModules } from '../lib/modulePlacement.ts';
@@ -30,6 +30,7 @@ import {
   Save,
   ArrowRight,
   Zap,
+  RefreshCw,
 } from 'lucide-react';
 
 interface AiAssistantViewProps {
@@ -42,34 +43,102 @@ interface AiAssistantViewProps {
 
 type AiTab = 'seo_bulk' | 'seo' | 'hub' | 'mapping' | 'sav' | 'help' | 'guide';
 
-const GEMINI_MODEL_OPTIONS = [
+const FALLBACK_GEMINI_MODELS: GeminiModelOption[] = [
   {
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen',
-    badge: 'Recommandé',
+    shortLabel: 'G4 Hydrogen',
+    family: 'gemini-4',
+    tier: 'standard',
+    billingType: 'free',
+    isNew: true,
     speed: 'Très rapide',
-    desc: 'Meilleur équilibre vitesse / précision pour SEO, SAV, traductions, notices PDF et Vidéo Studio.',
+    freeDailyRequests: 1500,
+    freeDailyTokens: 500_000,
+    costPer1kInputEur: 0.00014,
+    costPer1kOutputEur: 0.00055,
+    recommendedFor: 'SEO, SAV, Traductions, Notices PDF & Compta',
+    desc: 'Modèle principal nouvelle génération : équilibre vitesse/précision pour tout le back-office.',
+  },
+  {
+    id: 'gemini-helium',
+    label: 'Gemini Helium (4 Flash)',
+    shortLabel: 'G4 Helium',
+    family: 'gemini-4',
+    tier: 'standard',
+    billingType: 'free',
+    isNew: true,
+    speed: 'Ultra rapide',
+    freeDailyRequests: 1500,
+    freeDailyTokens: 1_000_000,
+    costPer1kInputEur: 0.00012,
+    costPer1kOutputEur: 0.00048,
+    recommendedFor: 'Fiches produits & SAV instantané',
+    desc: 'Nouvelle génération Flash ultra réactive.',
   },
   {
     id: 'gemini-4-neon',
-    label: 'Gemini 4 Neon',
-    badge: 'Qualité Pro',
+    label: 'Gemini 4 Neon (Pro)',
+    shortLabel: 'G4 Neon Pro',
+    family: 'gemini-4',
+    tier: 'pro',
+    billingType: 'paid',
+    isNew: true,
     speed: 'Rapide',
-    desc: 'Raisonnement avancé pour audits comptables, stratégies de marge, sécurité et réponses complexes.',
+    freeDailyRequests: 0,
+    freeDailyTokens: 0,
+    costPer1kInputEur: 0.0011,
+    costPer1kOutputEur: 0.0042,
+    recommendedFor: 'Raisonnement complexe & SEO Pro',
+    desc: 'Modèle Pro payant à haut raisonnement.',
+  },
+  {
+    id: 'gemini-4-argon',
+    label: 'Gemini 4 Argon (Pro Rapide)',
+    shortLabel: 'G4 Argon Pro',
+    family: 'gemini-4',
+    tier: 'pro',
+    billingType: 'paid',
+    isNew: true,
+    speed: 'Rapide',
+    freeDailyRequests: 0,
+    freeDailyTokens: 0,
+    costPer1kInputEur: 0.0007,
+    costPer1kOutputEur: 0.0028,
+    recommendedFor: 'Catalogue multi-langues Pro & OCR',
+    desc: 'Modèle Pro optimisé rapidité/coût.',
   },
   {
     id: 'gemini-4-carbon',
-    label: 'Gemini 4 Carbon',
-    badge: 'Haute capacité',
-    speed: 'Équilibré',
-    desc: 'Idéal pour les gros catalogues, analyses d’images fournisseur et documents longs.',
+    label: 'Gemini 4 Carbon (Pro Deep)',
+    shortLabel: 'G4 Carbon Pro',
+    family: 'gemini-4',
+    tier: 'pro',
+    billingType: 'paid',
+    isNew: true,
+    speed: 'Approfondi',
+    freeDailyRequests: 0,
+    freeDailyTokens: 0,
+    costPer1kInputEur: 0.0018,
+    costPer1kOutputEur: 0.0072,
+    recommendedFor: 'Audit approfondi & documents complexes',
+    desc: 'Modèle Pro le plus puissant pour raisonnements approfondis.',
   },
   {
     id: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash-Lite',
-    badge: 'Ultra économique',
+    shortLabel: 'G3.5 Lite',
+    family: 'gemini-3.5',
+    tier: 'economy',
+    billingType: 'free',
+    isNew: true,
     speed: 'Instantané',
-    desc: 'Coût minimal par requête pour les imports en masse et tâches répétitives.',
+    freeDailyRequests: 1500,
+    freeDailyTokens: 1_500_000,
+    costPer1kInputEur: 0.00007,
+    costPer1kOutputEur: 0.00028,
+    recommendedFor: 'Haut volume & imports de masse',
+    desc: 'Ultra économique pour imports massifs.',
   },
 ];
 
@@ -91,16 +160,21 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
   // Hub IA & Crédits state
   const aiHubMod = data.modules.find((m) => m.code === 'ai_central_hub');
   const modCfg = (aiHubMod?.config || {}) as Record<string, any>;
+  const initialTelem = data.aiTelemetry;
   const [hubModel, setHubModel] = useState<string>(
-    String(modCfg.activeModel || data.aiSettings?.defaultModel || 'gemini-4-hydrogen')
+    String(initialTelem?.activeModel || modCfg.activeModel || data.aiSettings?.defaultModel || 'gemini-4-hydrogen')
   );
   const [billingMode, setBillingMode] = useState<'free' | 'paid'>(
-    modCfg.billingMode === 'paid' ? 'paid' : 'free'
+    initialTelem?.effectiveBillingMode || (modCfg.billingMode === 'paid' ? 'paid' : 'free')
   );
-  const [freeDailyQuota, setFreeDailyQuota] = useState<number>(Number(modCfg.freeDailyQuota ?? 1500));
-  const [monthlyBudgetEur, setMonthlyBudgetEur] = useState<number>(Number(modCfg.monthlyBudgetEur ?? 50));
-  const [remainingCreditsEur, setRemainingCreditsEur] = useState<number>(Number(modCfg.remainingCreditsEur ?? 25));
-  const [alertThresholdPct, setAlertThresholdPct] = useState<number>(Number(modCfg.alertThresholdPct ?? 80));
+  const [monthlyBudgetEur, setMonthlyBudgetEur] = useState<number>(
+    Number(initialTelem?.monthlyBudgetLimitEur ?? modCfg.monthlyBudgetEur ?? 50)
+  );
+  const [alertThresholdPct, setAlertThresholdPct] = useState<number>(
+    Number(initialTelem?.alertThresholdPct ?? modCfg.alertThresholdPct ?? 80)
+  );
+  const [availableModels, setAvailableModels] = useState<GeminiModelOption[]>(FALLBACK_GEMINI_MODELS);
+  const [syncingModels, setSyncingModels] = useState(false);
   const [enabledFunctions, setEnabledFunctions] = useState<Record<string, boolean>>({
     seo_products: true,
     seo_categories: true,
@@ -117,68 +191,84 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
     ...(modCfg.enabledFunctions && typeof modCfg.enabledFunctions === 'object' ? modCfg.enabledFunctions : {}),
   });
   const [savingHub, setSavingHub] = useState(false);
-  const [liveUsage, setLiveUsage] = useState<{
-    callsToday: number;
-    callsMonth: number;
-    tokensMonth: number;
-    estimatedCostMonthEur: number;
-    serverKeyConfigured: boolean;
-  }>({
-    callsToday: Number(modCfg.callsToday || 0),
-    callsMonth: 0,
-    tokensMonth: 0,
-    estimatedCostMonthEur: 0,
-    serverKeyConfigured: true,
-  });
+  const [liveTelemetry, setLiveTelemetry] = useState<AiTelemetrySummary | null>(initialTelem || null);
+
+  const loadHubOverview = async (syncFromGoogle = false) => {
+    try {
+      const res = await apiFetch<any>(`/api/ai-hub/overview${syncFromGoogle ? '?sync=1' : ''}`);
+      if (!res) return;
+      setLiveTelemetry(res as AiTelemetrySummary);
+      if (Array.isArray(res.availableModels) && res.availableModels.length > 0) {
+        setAvailableModels(res.availableModels);
+      }
+      if (res.activeModel) setHubModel(res.activeModel);
+      if (res.effectiveBillingMode) setBillingMode(res.effectiveBillingMode === 'paid' ? 'paid' : 'free');
+      if (res.monthlyBudgetLimitEur !== undefined) setMonthlyBudgetEur(Number(res.monthlyBudgetLimitEur));
+      if (res.alertThresholdPct !== undefined) setAlertThresholdPct(Number(res.alertThresholdPct));
+      if (res.enabledFunctions && typeof res.enabledFunctions === 'object') {
+        setEnabledFunctions((prev) => ({ ...prev, ...res.enabledFunctions }));
+      }
+    } catch {
+      // fallback silencieux sur bootstrap
+    }
+  };
 
   useEffect(() => {
-    let active = true;
-    apiFetch<any>('/api/ai-hub/overview')
-      .then((res) => {
-        if (!active || !res) return;
-        setLiveUsage({
-          callsToday: Number(res.callsToday || 0),
-          callsMonth: Number(res.callsMonth || 0),
-          tokensMonth: Number(res.tokensMonth || 0),
-          estimatedCostMonthEur: Number(res.estimatedCostMonthEur || 0),
-          serverKeyConfigured: Boolean(res.serverKeyConfigured),
-        });
-        if (res.activeModel) setHubModel(res.activeModel);
-        if (res.billingMode) setBillingMode(res.billingMode === 'paid' ? 'paid' : 'free');
-        if (res.freeDailyQuota !== undefined) setFreeDailyQuota(Number(res.freeDailyQuota));
-        if (res.monthlyBudgetEur !== undefined) setMonthlyBudgetEur(Number(res.monthlyBudgetEur));
-        if (res.remainingCreditsEur !== undefined) setRemainingCreditsEur(Number(res.remainingCreditsEur));
-        if (res.alertThresholdPct !== undefined) setAlertThresholdPct(Number(res.alertThresholdPct));
-        if (res.enabledFunctions && typeof res.enabledFunctions === 'object') {
-          setEnabledFunctions((prev) => ({ ...prev, ...res.enabledFunctions }));
-        }
-      })
-      .catch(() => {
-        // fallback silencieux sur bootstrap
-      });
-    return () => {
-      active = false;
-    };
+    void loadHubOverview(false);
   }, [data.aiSettings?.defaultModel]);
+
+  const handleSyncGoogleModels = async () => {
+    setSyncingModels(true);
+    try {
+      const res = await apiFetch<any>('/api/ai-hub/models/sync', { method: 'POST' });
+      if (Array.isArray(res.models) && res.models.length > 0) {
+        setAvailableModels(res.models);
+      }
+      if (res.telemetry) {
+        setLiveTelemetry(res.telemetry);
+      }
+      onToast(
+        res.status === 'ok'
+          ? `Catalogue synchronisé avec Google (${(res.models || []).length} modèles compatibles disponibles).`
+          : 'Catalogue local à jour (connexion Google indisponible ou clé absente).'
+      );
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur lors de la synchronisation Google.', 'error');
+    } finally {
+      setSyncingModels(false);
+    }
+  };
+
+  const handleSelectModelCard = (m: GeminiModelOption) => {
+    setHubModel(m.id);
+    // Adaptation automatique Gratuit vs Payant selon le modèle sélectionné
+    if (m.billingType === 'paid') {
+      setBillingMode('paid');
+    } else if (billingMode === 'paid' && liveTelemetry?.billingLockedByPaidModel) {
+      // Si l'utilisateur revient d'un modèle exclusivement payant vers un modèle gratuit, repasse en Gratuit auto
+      setBillingMode('free');
+    }
+  };
 
   const handleSaveHub = async (overrideFunctions?: Record<string, boolean>) => {
     setSavingHub(true);
     try {
       const nextFuncs = overrideFunctions || enabledFunctions;
-      await apiFetch('/api/ai-hub/config', {
+      const res = await apiFetch<any>('/api/ai-hub/config', {
         method: 'PUT',
         body: JSON.stringify({
           activeModel: hubModel,
           billingMode,
-          freeDailyQuota,
           monthlyBudgetEur,
-          remainingCreditsEur,
           alertThresholdPct,
           enabledFunctions: nextFuncs,
         }),
       });
+      if (res?.telemetry) {
+        setLiveTelemetry(res.telemetry);
+      }
       await onRefresh();
-      onToast(`Hub IA mis à jour — Modèle actif : ${hubModel} appliqué à toutes les fonctions IA.`);
+      onToast(`Hub IA mis à jour — Modèle actif : ${hubModel} appliqué partout.`);
     } catch (err: any) {
       onToast(err?.message || 'Erreur mise à jour du Hub IA.', 'error');
     } finally {
@@ -480,11 +570,32 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
     ? unifiedAiTabs.find((x) => x.kind !== 'native' && x.id === inlineExtraTabId) || null
     : null;
 
-  const remainingQuota = Math.max(0, freeDailyQuota - liveUsage.callsToday);
+  const selectedModelMeta =
+    availableModels.find((m) => m.id === hubModel) ||
+    liveTelemetry?.activeModelMeta ||
+    FALLBACK_GEMINI_MODELS[0];
+
+  const effectiveBillingMode: 'free' | 'paid' =
+    selectedModelMeta.billingType === 'paid' ? 'paid' : billingMode;
+
+  const autoFreeTokenLimit = effectiveBillingMode === 'free' ? selectedModelMeta.freeDailyTokens || 500_000 : 0;
+  const autoFreeReqLimit = effectiveBillingMode === 'free' ? selectedModelMeta.freeDailyRequests || 1500 : 0;
+  const tokensUsedToday = liveTelemetry?.tokensToday ?? 0;
+  const callsToday = liveTelemetry?.callsToday ?? 0;
+  const callsMonth = liveTelemetry?.callsMonth ?? 0;
+  const tokensMonth = liveTelemetry?.tokensMonth ?? 0;
+  const paidTokensToday = liveTelemetry?.paidTokensToday ?? tokensUsedToday;
+  const paidTokensMonth = liveTelemetry?.paidTokensMonth ?? tokensMonth;
+  const spentTodayEur = liveTelemetry?.spentTodayEur ?? 0;
+  const spentMonthEur = liveTelemetry?.spentMonthEur ?? 0;
+  const freeTokensRemaining = Math.max(0, autoFreeTokenLimit - tokensUsedToday);
+  const freeReqsRemaining = Math.max(0, autoFreeReqLimit - callsToday);
+  const remainingGoogleLimitEur = Math.max(0, monthlyBudgetEur - spentMonthEur);
+
   const usedPct =
-    billingMode === 'paid'
-      ? Math.min(100, Math.round((liveUsage.estimatedCostMonthEur / Math.max(0.01, monthlyBudgetEur)) * 100))
-      : Math.min(100, Math.round((liveUsage.callsToday / Math.max(1, freeDailyQuota)) * 100));
+    effectiveBillingMode === 'paid'
+      ? Math.min(100, Math.round((spentMonthEur / Math.max(0.01, monthlyBudgetEur)) * 100))
+      : Math.min(100, Math.round((tokensUsedToday / Math.max(1, autoFreeTokenLimit)) * 100));
 
   return (
     <div className="space-y-4">
@@ -494,9 +605,25 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
             <Sparkles className="w-4 h-4 text-indigo-700 shrink-0" />
             <h2 className="text-sm font-bold text-slate-900">IA / SEO — Référencement, Optimisation &amp; Paramétrage IA</h2>
           </div>
-          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
-            Modèle actif : {hubModel}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {selectedModelMeta.isNew && (
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-200">
+                Nouveau
+              </span>
+            )}
+            <span
+              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                effectiveBillingMode === 'paid'
+                  ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                  : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+              }`}
+            >
+              {effectiveBillingMode === 'paid' ? 'Payant' : 'Gratuit'}
+            </span>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
+              Modèle actif : {selectedModelMeta.label} ({hubModel})
+            </span>
+          </div>
         </div>
 
         {uiCfg?.navigationMode !== 'sidebar_submenus' && (
@@ -568,104 +695,196 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
             />
           )}
 
-          {/* TAB 1: HUB IA, MODÈLES & CRÉDITS */}
+          {/* TAB 1: HUB IA, MODÈLES SYNCHRONISÉS GOOGLE & QUOTAS AUTOMATIQUES */}
           {tab === 'hub' && (
             <div className="space-y-5">
               {/* Cartes KPI temps réel */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="bg-white border border-slate-200 rounded-lg p-4">
                   <div className="text-[11px] font-medium text-slate-500 flex items-center justify-between">
-                    <span>Modèle IA global actif</span>
+                    <span>Modèle IA actif</span>
                     <Cpu className="w-4 h-4 text-indigo-600" />
                   </div>
-                  <div className="text-sm font-bold font-mono text-indigo-800 mt-1.5">{hubModel}</div>
-                  <div className="text-[11px] text-emerald-700 mt-1 flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Synchronisé sur tous les modules</span>
+                  <div className="text-sm font-bold text-indigo-900 mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span>{selectedModelMeta.label}</span>
+                    {selectedModelMeta.isNew && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold uppercase">
+                        Nouveau
+                      </span>
+                    )}
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                        effectiveBillingMode === 'paid'
+                          ? 'bg-purple-100 text-purple-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {effectiveBillingMode === 'paid' ? 'Payant' : 'Gratuit'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-emerald-700 mt-1 flex items-center gap-1 font-mono">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{hubModel}</span>
                   </div>
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-lg p-4">
                   <div className="text-[11px] font-medium text-slate-500 flex items-center justify-between">
-                    <span>{billingMode === 'paid' ? 'Crédits payants restants' : 'Quota gratuit restant (24h)'}</span>
+                    <span>
+                      {effectiveBillingMode === 'paid'
+                        ? 'Reste avant limite facture Google'
+                        : 'Tokens gratuits restants (24h)'}
+                    </span>
                     <Wallet className="w-4 h-4 text-emerald-600" />
                   </div>
-                  <div className="text-xl font-bold font-mono text-slate-900 mt-1">
-                    {billingMode === 'paid'
-                      ? `${Math.max(0, remainingCreditsEur - liveUsage.estimatedCostMonthEur).toFixed(2)} €`
-                      : `${remainingQuota} / ${freeDailyQuota}`}
+                  <div className="text-lg font-bold font-mono text-slate-900 mt-1">
+                    {effectiveBillingMode === 'paid' ? (
+                      <>
+                        {remainingGoogleLimitEur.toFixed(2)} €{' '}
+                        <span className="text-xs font-normal text-slate-500">/ {monthlyBudgetEur.toFixed(2)} €</span>
+                      </>
+                    ) : (
+                      <>
+                        {freeTokensRemaining.toLocaleString('fr-FR')}{' '}
+                        <span className="text-xs font-normal text-slate-500">tok rest.</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                    {effectiveBillingMode === 'paid'
+                      ? `Dépensé ce mois : ${spentMonthEur.toFixed(4)} €`
+                      : `Utilisés : ${tokensUsedToday.toLocaleString('fr-FR')} / ${autoFreeTokenLimit.toLocaleString('fr-FR')} tok`}
                   </div>
                   <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden mt-2">
                     <div
                       className={`h-full rounded-full ${usedPct >= alertThresholdPct ? 'bg-amber-500' : 'bg-indigo-600'}`}
-                      style={{ width: `${Math.min(100, Math.max(4, usedPct))}%` }}
+                      style={{ width: `${Math.min(100, Math.max(2, usedPct))}%` }}
                     />
                   </div>
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-lg p-4">
                   <div className="text-[11px] font-medium text-slate-500 flex items-center justify-between">
-                    <span>Requêtes IA (aujourd’hui / mois)</span>
+                    <span>
+                      {effectiveBillingMode === 'paid' ? 'Tokens payants consommés' : 'Appels & Tokens (24h / mois)'}
+                    </span>
                     <Zap className="w-4 h-4 text-amber-500" />
                   </div>
-                  <div className="text-xl font-bold font-mono text-slate-900 mt-1">
-                    {liveUsage.callsToday} <span className="text-xs font-normal text-slate-400">/ {liveUsage.callsMonth} mois</span>
+                  <div className="text-lg font-bold font-mono text-slate-900 mt-1">
+                    {effectiveBillingMode === 'paid'
+                      ? `${paidTokensMonth.toLocaleString('fr-FR')} tok`
+                      : `${callsToday} / ${autoFreeReqLimit} req`}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-1 font-mono">
-                    {liveUsage.tokensMonth.toLocaleString('fr-FR')} tokens ce mois
+                    {effectiveBillingMode === 'paid'
+                      ? `Aujourd’hui : ${paidTokensToday.toLocaleString('fr-FR')} tok (${spentTodayEur.toFixed(4)} €)`
+                      : `${callsMonth} req · ${tokensMonth.toLocaleString('fr-FR')} tok ce mois`}
                   </div>
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-lg p-4">
                   <div className="text-[11px] font-medium text-slate-500 flex items-center justify-between">
-                    <span>Sécurité & Connexion Serveur</span>
+                    <span>Synchro Catalogue Google</span>
                     <ShieldCheck className="w-4 h-4 text-emerald-600" />
                   </div>
-                  <div className="text-sm font-bold text-emerald-700 mt-1.5">
-                    {liveUsage.serverKeyConfigured ? 'Connecté (Serveur sécurisé)' : 'Variable serveur requise'}
+                  <div className="text-xs font-bold text-emerald-700 mt-1.5">
+                    {liveTelemetry?.serverKeyConfigured !== false
+                      ? liveTelemetry?.googleSyncStatus === 'ok' || liveTelemetry?.googleSyncStatus === 'cached'
+                        ? `Connecté (${availableModels.length} modèles)`
+                        : 'Clé serveur prête'
+                      : 'Clé serveur absente'}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-1">
-                    Clé gérée côté serveur (jamais exposée au navigateur)
+                    {liveTelemetry?.modelsLastSyncedAt
+                      ? `Sync : ${new Date(liveTelemetry.modelsLastSyncedAt).toLocaleTimeString('fr-FR')}`
+                      : 'Quotas et tarifs détectés automatiquement'}
                   </div>
                 </div>
               </div>
 
-              {/* Sélecteur de modèle IA + Paramétrage Gratuit / Payant */}
+              {/* Sélecteur de modèle IA synchronisé avec Google + Suivi Automatique */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                 <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Choisir le moteur IA actif (Changement instantané sans casser aucune fonction)
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Toutes les fonctions IA (SEO produits, traductions, Studio Notices PDF, Studio Vidéo IA, SAV & Marketplaces, Compta EBP IA, Mapping catégories) utilisent automatiquement le modèle sélectionné ci-dessous.
-                    </p>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Catalogue des modèles Google Gemini (Anciens + Nouveaux Pro &amp; Flash)
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Synchronisé avec Google AI. Choisissez un modèle : toutes les sections du logiciel (SEO, Vidéo, Notices, Scraper, SAV, Compta EBP, Google Ads) l’utilisent sans erreur de compatibilité.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={syncingModels}
+                      onClick={() => void handleSyncGoogleModels()}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingModels ? 'animate-spin' : ''}`} />
+                      <span>{syncingModels ? 'Synchro Google...' : 'Actualiser Google'}</span>
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {GEMINI_MODEL_OPTIONS.map((m) => {
+                    {availableModels.map((m) => {
                       const selected = hubModel === m.id;
                       return (
                         <button
                           key={m.id}
                           type="button"
-                          onClick={() => setHubModel(m.id)}
-                          className={`text-left p-3.5 rounded-lg border-2 transition cursor-pointer ${
+                          onClick={() => handleSelectModelCard(m)}
+                          className={`text-left p-3.5 rounded-lg border-2 transition cursor-pointer flex flex-col justify-between gap-2 ${
                             selected
                               ? 'border-indigo-600 bg-indigo-50/60'
                               : 'border-slate-200 hover:border-slate-300 bg-white'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-xs text-slate-900">{m.label}</span>
-                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-100 text-indigo-800">
-                              {m.badge}
-                            </span>
+                          <div>
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="font-bold text-xs text-slate-900">{m.label}</span>
+                              <div className="flex items-center gap-1">
+                                {m.isNew && (
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase bg-amber-100 text-amber-800 border border-amber-200">
+                                    Nouveau
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                                    m.billingType === 'paid'
+                                      ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                                      : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                  }`}
+                                >
+                                  {m.billingType === 'paid' ? 'Payant' : 'Gratuit'}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="font-mono text-[10px] text-slate-500 mt-0.5">
+                              {m.id} · {m.speed}
+                              {m.autoDiscoveredFromGoogle ? ' · Vérifié Google' : ''}
+                            </div>
+                            <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">{m.desc}</p>
                           </div>
-                          <div className="font-mono text-[10px] text-slate-500 mt-0.5">
-                            {m.id} · {m.speed}
+
+                          <div className="pt-2 border-t border-slate-100 text-[10px] font-mono text-slate-600 flex flex-wrap items-center justify-between gap-1">
+                            {m.billingType === 'paid' ? (
+                              <>
+                                <span className="text-purple-700 font-semibold">
+                                  {(m.costPer1kInputEur * 1000).toFixed(2)} € / 1M in
+                                </span>
+                                <span className="text-purple-700 font-semibold">
+                                  {(m.costPer1kOutputEur * 1000).toFixed(2)} € / 1M out
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-emerald-700 font-semibold">
+                                  {(m.freeDailyTokens / 1000).toLocaleString('fr-FR')}k tok/jour
+                                </span>
+                                <span className="text-slate-500">{m.freeDailyRequests} req/j auto</span>
+                              </>
+                            )}
                           </div>
-                          <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">{m.desc}</p>
                         </button>
                       );
                     })}
@@ -673,46 +892,89 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-                  <h3 className="text-sm font-bold text-slate-900">Suivi Gratuit / Payant & Alertes</h3>
+                  <h3 className="text-sm font-bold text-slate-900">Calcul Automatique &amp; Limite Google</h3>
                   <div className="space-y-3 text-xs">
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Mode de facturation IA</label>
-                      <select
-                        value={billingMode}
-                        onChange={(e) => setBillingMode(e.target.value as 'free' | 'paid')}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white text-xs"
-                      >
-                        <option value="free">Offre Gratuite (Quota journalier)</option>
-                        <option value="paid">Compte Payant (Crédits € Google Cloud)</option>
-                      </select>
+                      <label className="block font-semibold text-slate-700 mb-1">Mode de facturation détecté</label>
+                      {selectedModelMeta.billingType === 'paid' ? (
+                        <div className="p-2.5 rounded-md border border-purple-200 bg-purple-50 text-purple-900 text-[11px]">
+                          <div className="font-bold">Modèle Pro Payant (Google Cloud)</div>
+                          <p className="mt-0.5 text-purple-700">
+                            Ce modèle n’inclut pas d’offre gratuite : les tokens et montants en € sont calculés automatiquement ci-dessous.
+                          </p>
+                        </div>
+                      ) : (
+                        <select
+                          value={billingMode}
+                          onChange={(e) => setBillingMode(e.target.value as 'free' | 'paid')}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-md bg-white text-xs"
+                        >
+                          <option value="free">Offre Gratuite Google (Quotas calculés auto)</option>
+                          <option value="paid">Compte Payant Google Cloud (Facturation active)</option>
+                        </select>
+                      )}
                     </div>
 
-                    {billingMode === 'free' ? (
-                      <div>
-                        <label className="block font-semibold text-slate-700 mb-1">Quota gratuit journalier (requêtes/jour)</label>
-                        <input
-                          type="number"
-                          min={50}
-                          value={freeDailyQuota}
-                          onChange={(e) => setFreeDailyQuota(Number(e.target.value))}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-md font-mono text-xs bg-white"
-                        />
+                    {effectiveBillingMode === 'free' ? (
+                      <div className="p-3 rounded-md border border-emerald-200 bg-emerald-50/70 space-y-2">
+                        <div className="text-[11px] font-bold text-emerald-900">
+                          Quotas Gratuits Calculés Automatiquement
+                        </div>
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-600">Quota journalier du modèle :</span>
+                          <span className="font-mono font-bold text-slate-900">
+                            {autoFreeTokenLimit.toLocaleString('fr-FR')} tok
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-600">Tokens utilisés (24h) :</span>
+                          <span className="font-mono font-bold text-indigo-700">
+                            {tokensUsedToday.toLocaleString('fr-FR')} tok
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-600">Tokens gratuits restants :</span>
+                          <span className="font-mono font-bold text-emerald-700">
+                            {freeTokensRemaining.toLocaleString('fr-FR')} tok
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-[11px] pt-1 border-t border-emerald-200/70">
+                          <span className="text-slate-600">Requêtes (24h) :</span>
+                          <span className="font-mono font-semibold text-slate-800">
+                            {callsToday} util. / {freeReqsRemaining} rest. (max {autoFreeReqLimit})
+                          </span>
+                        </div>
                       </div>
                     ) : (
-                      <>
-                        <div>
-                          <label className="block font-semibold text-slate-700 mb-1">Crédits disponibles estimés (€)</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            min={0}
-                            value={remainingCreditsEur}
-                            onChange={(e) => setRemainingCreditsEur(Number(e.target.value))}
-                            className="w-full px-3 py-2 border border-slate-300 rounded-md font-mono text-xs bg-white"
-                          />
+                      <div className="space-y-3">
+                        <div className="p-3 rounded-md border border-purple-200 bg-purple-50/70 space-y-2">
+                          <div className="text-[11px] font-bold text-purple-900">
+                            Dépenses Payantes Réelles (Calcul Auto)
+                          </div>
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-600">Tokens payants (24h / mois) :</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {paidTokensToday.toLocaleString('fr-FR')} / {paidTokensMonth.toLocaleString('fr-FR')}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-600">Montant utilisé (ce mois) :</span>
+                            <span className="font-mono font-bold text-amber-700">
+                              {spentMonthEur.toFixed(4)} €
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[11px] pt-1 border-t border-purple-200/70">
+                            <span className="text-slate-600">Reste avant limite facture :</span>
+                            <span className="font-mono font-bold text-emerald-700">
+                              {remainingGoogleLimitEur.toFixed(2)} €
+                            </span>
+                          </div>
                         </div>
+
                         <div>
-                          <label className="block font-semibold text-slate-700 mb-1">Plafond budget mensuel (€)</label>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Limite de facture mensuelle Google (€)
+                          </label>
                           <input
                             type="number"
                             step="1"
@@ -722,7 +984,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ data, external
                             className="w-full px-3 py-2 border border-slate-300 rounded-md font-mono text-xs bg-white"
                           />
                         </div>
-                      </>
+                      </div>
                     )}
 
                     <div>

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo, startTransiti
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase.ts';
 import { apiFetch, getSimulatedEmployeeId, setSimulatedEmployeeId, setNativeAdminToken } from './lib/api.ts';
-import { BootstrapData, type AdminShortcutItem, type Supplier, type SupplierImportDraft } from './types/erp.ts';
+import { BootstrapData, type AdminShortcutItem, type AiTelemetrySummary, type Supplier, type SupplierImportDraft } from './types/erp.ts';
 import { AuthGate } from './components/AuthGate.tsx';
 import { InstallWizardView, type InstallStatusPayload } from './components/InstallWizardView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
@@ -334,6 +334,8 @@ export default function App() {
     [scrollToTop]
   );
 
+  const [liveAiTelemetry, setLiveAiTelemetry] = useState<AiTelemetrySummary | null>(null);
+
   const loadBootstrap = useCallback(async () => {
     setLoadingData(true);
     setLoadError(null);
@@ -343,6 +345,7 @@ export default function App() {
         throw new Error('Réponse de chargement incomplète. Veuillez actualiser.');
       }
       setData(payload);
+      if (payload.aiTelemetry) setLiveAiTelemetry(payload.aiTelemetry);
       setMenuSeenMap(payload.employeeMenuNotificationsSeen || {});
       setHasUnsavedChanges(false);
     } catch (err: unknown) {
@@ -351,6 +354,26 @@ export default function App() {
       setLoadingData(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !data) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refreshTelemetry = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        apiFetch<AiTelemetrySummary>('/api/ai-hub/telemetry')
+          .then((res) => {
+            if (res && res.activeModel) setLiveAiTelemetry(res);
+          })
+          .catch(() => {});
+      }, 220);
+    };
+    window.addEventListener('erp:ai-telemetry-dirty', refreshTelemetry);
+    return () => {
+      window.removeEventListener('erp:ai-telemetry-dirty', refreshTelemetry);
+      if (timer) clearTimeout(timer);
+    };
+  }, [Boolean(data)]);
 
   // Remonter automatiquement en haut de page lors de chaque navigation dans le back-office ou bascule vitrine
   useEffect(() => {
@@ -1916,32 +1939,83 @@ export default function App() {
                 </div>
 
                 <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                  {/* Compteur Crédits / Quota IA live — directement à gauche de Voir le Site Vitrine */}
+                  {/* Compteur Crédits / Tokens / Modèle IA temps réel — directement à gauche de Voir le Site Vitrine */}
                   {(() => {
                     const aiMod = (data?.modules || []).find((m) => m.code === 'ai_central_hub');
                     const aiCfg = (aiMod?.config || {}) as Record<string, any>;
-                    const planMode = (aiCfg.billingMode as string) || 'free_tier';
-                    const freeDailyLimit = Number(aiCfg.freeDailyQuota || 1500);
-                    const callsToday = Number(aiCfg.callsToday || 0);
-                    const paidCreditsEur = Number(aiCfg.paidCreditsEur ?? 0);
-                    const spentEur = Number(aiCfg.estimatedSpendEur ?? 0);
-                    const remainingFree = Math.max(0, freeDailyLimit - callsToday);
-                    const remainingEur = Math.max(0, paidCreditsEur - spentEur);
+                    const telem = liveAiTelemetry || data?.aiTelemetry;
+                    const activeModel = String(
+                      telem?.activeModel || aiCfg.activeModel || data?.aiSettings?.defaultModel || 'gemini-4-hydrogen'
+                    );
+                    const modelShort = telem?.activeModelMeta?.shortLabel || activeModel;
+                    const modelFullLabel = telem?.activeModelMeta?.label || activeModel;
+                    const isNewModel = Boolean(telem?.activeModelMeta?.isNew);
+                    const billingMode: 'free' | 'paid' =
+                      telem?.effectiveBillingMode || (aiCfg.billingMode === 'paid' ? 'paid' : 'free');
+                    const callsToday = telem?.callsToday ?? Number(aiCfg.callsToday || 0);
+                    const freeTokLimit = telem?.freeDailyTokenLimit ?? 500_000;
+                    const freeTokUsed = telem?.freeTokensUsedToday ?? Number(aiCfg.tokensToday || 0);
+                    const freeTokRemaining = telem?.freeTokensRemainingToday ?? Math.max(0, freeTokLimit - freeTokUsed);
+                    const freeReqLimit = telem?.freeDailyRequestLimit ?? Number(aiCfg.freeDailyQuota || 1500);
+                    const paidTokMonth = telem?.paidTokensMonth ?? Number(aiCfg.tokensMonth || 0);
+                    const spentMonthEur = telem?.spentMonthEur ?? Number(aiCfg.estimatedSpendEur ?? 0);
+                    const monthlyLimitEur = telem?.monthlyBudgetLimitEur ?? Number(aiCfg.monthlyBudgetEur ?? 50);
+                    const remainingBudgetEur =
+                      telem?.remainingBudgetEur ?? Math.max(0, monthlyLimitEur - spentMonthEur);
+
+                    const fmtTok = (n: number) =>
+                      n >= 1_000_000
+                        ? `${(n / 1_000_000).toFixed(2).replace(/\.00$/, '')}M`
+                        : n >= 10_000
+                          ? `${Math.round(n / 1000)}k`
+                          : n.toLocaleString('fr-FR');
+
+                    const tooltipText =
+                      billingMode === 'paid'
+                        ? `Modèle actif : ${modelFullLabel} (Payant${isNewModel ? ' · Nouveau' : ''})\nTokens payants (mois) : ${paidTokMonth.toLocaleString('fr-FR')} tok\nMontant utilisé (mois) : ${spentMonthEur.toFixed(4)} €\nReste avant limite facture Google : ${remainingBudgetEur.toFixed(2)} € / ${monthlyLimitEur.toFixed(2)} €\nAppels aujourd’hui : ${callsToday}`
+                        : `Modèle actif : ${modelFullLabel} (Gratuit${isNewModel ? ' · Nouveau' : ''})\nTokens gratuits utilisés (24h) : ${freeTokUsed.toLocaleString('fr-FR')} tok\nTokens gratuits restants : ${freeTokRemaining.toLocaleString('fr-FR')} / ${freeTokLimit.toLocaleString('fr-FR')} tok\nRequêtes aujourd’hui : ${callsToday} / ${freeReqLimit}`;
+
                     return (
                       <button
                         type="button"
                         onClick={() => handleNavigate('ai')}
-                        title="Consommation & crédits IA Gemini en temps réel — Cliquer pour ouvrir le Hub Assistant IA"
-                        className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-indigo-200 bg-indigo-50/90 hover:bg-indigo-100 text-indigo-900 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
+                        title={tooltipText}
+                        className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                          billingMode === 'paid'
+                            ? 'border-purple-200 bg-purple-50/90 hover:bg-purple-100 text-purple-950'
+                            : 'border-indigo-200 bg-indigo-50/90 hover:bg-indigo-100 text-indigo-950'
+                        }`}
                       >
-                        <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                        {planMode === 'paid' || paidCreditsEur > 0 ? (
-                          <span className="tabular-nums">
-                            IA : {remainingEur.toFixed(2)} € <span className="font-normal text-indigo-600">({callsToday} req)</span>
+                        <Sparkles
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            billingMode === 'paid' ? 'text-purple-600' : 'text-indigo-600'
+                          }`}
+                        />
+                        <span className="font-bold">{modelShort}</span>
+                        {isNewModel && (
+                          <span className="px-1 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[9px] font-extrabold uppercase leading-none">
+                            Nouveau
+                          </span>
+                        )}
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase leading-none ${
+                            billingMode === 'paid'
+                              ? 'bg-purple-600 text-white'
+                              : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          {billingMode === 'paid' ? 'Payant' : 'Gratuit'}
+                        </span>
+                        <span className="text-slate-300">|</span>
+                        {billingMode === 'paid' ? (
+                          <span className="tabular-nums font-mono text-[11px]">
+                            {fmtTok(paidTokMonth)} tok · <span className="text-amber-700">{spentMonthEur.toFixed(3)} €</span> ·{' '}
+                            <span className="text-emerald-700 font-bold">Reste {remainingBudgetEur.toFixed(2)} €</span>
                           </span>
                         ) : (
-                          <span className="tabular-nums">
-                            IA Gratuit : {remainingFree}/{freeDailyLimit}
+                          <span className="tabular-nums font-mono text-[11px]">
+                            <span className="text-indigo-700">{fmtTok(freeTokUsed)} util.</span> ·{' '}
+                            <span className="text-emerald-700 font-bold">{fmtTok(freeTokRemaining)} rest. tok</span>
                           </span>
                         )}
                       </button>

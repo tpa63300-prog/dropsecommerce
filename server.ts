@@ -109,6 +109,9 @@ import {
   generateSavReply,
   askBackofficeAssistant,
   assistSupplierImport,
+  findGeminiModelMeta,
+  getLiveAiTelemetrySummary,
+  resolveSafeModel,
 } from './src/server/ai.ts';
 import { createSupplierOrdersAdminRouter } from './src/server/supplierOrdersRoutes.ts';
 import { createSupplierRestockAdminRouter } from './src/server/supplierRestockRoutes.ts';
@@ -757,12 +760,27 @@ async function startServer() {
         return cfg;
       };
 
+      const aiTelemetry = await getLiveAiTelemetrySummary().catch(() => null);
+
       const enrichedModules = visibleModuleRows.map((m) => {
         const reg = CONNECTOR_REGISTRY[m.code];
         const pres = resolveModulePresentation(reg || { code: m.code, name: m.name, description: m.description, category: m.category });
+        const baseCfg = sanitizeModuleConfigForRole(m.config as Record<string, any>);
+        if (m.code === 'ai_central_hub' && aiTelemetry) {
+          baseCfg.activeModel = aiTelemetry.activeModel;
+          baseCfg.billingMode = aiTelemetry.effectiveBillingMode;
+          baseCfg.freeDailyQuota = aiTelemetry.freeDailyRequestLimit;
+          baseCfg.callsToday = aiTelemetry.callsToday;
+          baseCfg.tokensToday = aiTelemetry.tokensToday;
+          baseCfg.tokensMonth = aiTelemetry.tokensMonth;
+          baseCfg.estimatedSpendEur = aiTelemetry.spentMonthEur;
+          baseCfg.paidCreditsEur = aiTelemetry.monthlyBudgetLimitEur;
+          baseCfg.remainingCreditsEur = aiTelemetry.remainingBudgetEur;
+          baseCfg.monthlyBudgetEur = aiTelemetry.monthlyBudgetLimitEur;
+        }
         return {
           ...m,
-          config: sanitizeModuleConfigForRole(m.config as Record<string, any>),
+          config: baseCfg,
           configSchema: reg?.configSchema || [],
           securityBadge: reg?.securityBadge || '',
           changelog: reg?.changelog || '',
@@ -887,6 +905,7 @@ async function startServer() {
         deliveryBadges: badgeRows,
         orderStatuses: statusRows,
         aiSettings: aiRows[0] || null,
+        aiTelemetry: aiTelemetry || undefined,
         categories: catRows,
         brands: brandRows,
         suppliers: supplierRows,
@@ -5331,14 +5350,45 @@ async function startServer() {
     }).safeParse(req.body);
     if (!s.success) return res.status(400).json({ error: 'Paramètres IA invalides.' });
     try {
+      const safeModel = resolveSafeModel(s.data.defaultModel);
+      const nextAiData = { ...s.data, defaultModel: safeModel };
       const existing = await db.select().from(aiSettings).limit(1);
+      let savedRow: any;
       if (existing.length === 0) {
-        const [row] = await db.insert(aiSettings).values(s.data).returning();
-        return res.json(row);
+        const [row] = await db.insert(aiSettings).values(nextAiData).returning();
+        savedRow = row;
+      } else {
+        const [updated] = await db
+          .update(aiSettings)
+          .set({ ...nextAiData, updatedAt: new Date() })
+          .where(eq(aiSettings.id, existing[0].id))
+          .returning();
+        savedRow = updated;
       }
-      const [updated] = await db.update(aiSettings).set({ ...s.data, updatedAt: new Date() }).where(eq(aiSettings.id, existing[0].id)).returning();
-      await logEmployeeAction(req, 'update', 'ai_settings', 'Paramétrage IA enregistré');
-      res.json(updated);
+
+      // Synchronise également ai_central_hub pour garder Hub IA et barre supérieure 100% cohérents
+      const [hubMod] = await db.select().from(modules).where(eq(modules.code, 'ai_central_hub')).limit(1);
+      if (hubMod) {
+        const prevCfg = ((hubMod.config as Record<string, any>) || {});
+        const modelMeta = findGeminiModelMeta(safeModel);
+        const nextBilling: 'free' | 'paid' =
+          modelMeta.billingType === 'paid' ? 'paid' : prevCfg.billingMode === 'paid' ? 'paid' : 'free';
+        await db
+          .update(modules)
+          .set({
+            config: {
+              ...prevCfg,
+              activeModel: safeModel,
+              billingMode: nextBilling,
+              freeDailyQuota: nextBilling === 'free' ? modelMeta.freeDailyRequests || 1500 : 0,
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(modules.id, hubMod.id));
+      }
+
+      await logEmployeeAction(req, 'update', 'ai_settings', `Paramétrage IA enregistré (modèle : ${safeModel})`);
+      res.json(savedRow);
     } catch (e) {
       console.error(e);
       res.status(500).json({ error: 'Erreur sauvegarde paramétrage IA.' });

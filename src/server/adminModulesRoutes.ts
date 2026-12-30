@@ -23,7 +23,15 @@ import {
   suppliers,
 } from '../db/schema.ts';
 import { enforcePermission, hasPermission } from '../middleware/auth.ts';
-import { AVAILABLE_GEMINI_MODELS, generateScopedSeo, resolveSafeModel, type AiSeoScope } from './ai.ts';
+import {
+  findGeminiModelMeta,
+  generateScopedSeo,
+  getCachedGeminiCatalog,
+  getLiveAiTelemetrySummary,
+  resolveSafeModel,
+  syncGoogleGeminiModels,
+  type AiSeoScope,
+} from './ai.ts';
 import { buildNativeSitemapBundle, saveNativeSitemapConfig } from './nativeSitemapEngine.ts';
 import { registerNativeDropshipToolsRoutes } from './nativeDropshipToolsRoutes.ts';
 import { resolveAutoMpnForProduct } from './mpnService.ts';
@@ -510,33 +518,41 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
   });
 
   // =========================================================================
-  // 2. HUB IA CENTRALISÉ & CRÉDITS/QUOTAS (Item L)
+  // 2. HUB IA CENTRALISÉ, SYNCHRO GOOGLE & TELEMETRIE TEMPS RÉEL (Item L)
   // =========================================================================
+  api.get('/ai-hub/telemetry', async (_req, res) => {
+    try {
+      const telemetry = await getLiveAiTelemetrySummary();
+      res.json(telemetry);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur lecture télémétrie IA' });
+    }
+  });
+
+  api.post('/ai-hub/models/sync', async (_req, res) => {
+    try {
+      const syncRes = await syncGoogleGeminiModels(true);
+      const telemetry = await getLiveAiTelemetrySummary();
+      res.json({
+        ok: true,
+        models: syncRes.models,
+        lastSyncedAt: syncRes.lastSyncedAt,
+        status: syncRes.status,
+        error: syncRes.error,
+        telemetry,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Erreur synchronisation modèles Google' });
+    }
+  });
+
   api.get('/ai-hub/overview', async (req, res) => {
     try {
-      const [settingsRow] = await db.select().from(aiSettings).limit(1);
+      const forceSync = String(req.query?.sync || '') === '1';
+      const telemetry = await getLiveAiTelemetrySummary({ syncModels: forceSync });
+      const availableModels = getCachedGeminiCatalog();
       const hubMod = await getModuleRow('ai_central_hub');
-      const cfg = ((hubMod?.config as Record<string, any>) || {});
-
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
-      const startOfMonth = new Date();
-      startOfMonth.setDate(1);
-      startOfMonth.setHours(0, 0, 0, 0);
-
-      const todayRows = await db
-        .select()
-        .from(aiUsageLogs)
-        .where(gte(aiUsageLogs.createdAt, startOfDay));
-      const monthRows = await db
-        .select()
-        .from(aiUsageLogs)
-        .where(gte(aiUsageLogs.createdAt, startOfMonth));
-
-      const tokensMonth = monthRows.reduce((acc, r) => acc + Number(r.totalTokens || 0), 0);
-      const estimatedCostMonthEur = Number(
-        monthRows.reduce((acc, r) => acc + Number(r.estimatedCostEur || 0), 0).toFixed(4)
-      );
+      const cfg = (hubMod?.config as Record<string, any>) || {};
 
       const defaultEnabledFunctions: Record<string, boolean> = {
         seo_products: true,
@@ -558,19 +574,15 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
       };
 
       res.json({
-        activeModel: resolveSafeModel(String(cfg.activeModel || settingsRow?.defaultModel || 'gemini-4-hydrogen')),
-        availableModels: AVAILABLE_GEMINI_MODELS,
-        billingMode: cfg.billingMode === 'paid' ? 'paid' : 'free',
-        freeDailyQuota: Number(cfg.freeDailyQuota ?? 1500),
-        monthlyBudgetEur: Number(cfg.monthlyBudgetEur ?? 50),
-        remainingCreditsEur: Number(cfg.remainingCreditsEur ?? 25),
-        alertThresholdPct: Number(cfg.alertThresholdPct ?? 80),
+        ...telemetry,
+        activeModel: telemetry.activeModel,
+        availableModels,
+        billingMode: telemetry.effectiveBillingMode,
+        freeDailyQuota: telemetry.freeDailyRequestLimit,
+        monthlyBudgetEur: telemetry.monthlyBudgetLimitEur,
+        remainingCreditsEur: telemetry.remainingBudgetEur,
+        alertThresholdPct: telemetry.alertThresholdPct,
         enabledFunctions,
-        callsToday: todayRows.length,
-        callsMonth: monthRows.length,
-        tokensMonth,
-        estimatedCostMonthEur,
-        serverKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Erreur lecture Hub IA' });
@@ -582,10 +594,13 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
     try {
       const body = req.body || {};
       const activeModel = resolveSafeModel(String(body.activeModel || 'gemini-4-hydrogen'));
-      const billingMode = body.billingMode === 'paid' ? 'paid' : 'free';
-      const freeDailyQuota = Math.max(10, Math.min(1_000_000, Number(body.freeDailyQuota ?? 1500)));
+      const modelMeta = findGeminiModelMeta(activeModel);
+      // Si le modèle choisi est Pro/Payant, bascule automatiquement en mode facturation payante
+      const billingMode: 'free' | 'paid' =
+        modelMeta.billingType === 'paid' ? 'paid' : body.billingMode === 'paid' ? 'paid' : 'free';
+      // Calcul automatique des quotas gratuits depuis le catalogue officiel Google du modèle sélectionné
+      const freeDailyQuota = billingMode === 'free' ? modelMeta.freeDailyRequests || 1500 : 0;
       const monthlyBudgetEur = Math.max(0, Math.min(100_000, Number(body.monthlyBudgetEur ?? 50)));
-      const remainingCreditsEur = Math.max(0, Math.min(100_000, Number(body.remainingCreditsEur ?? 25)));
       const alertThresholdPct = Math.max(10, Math.min(100, Number(body.alertThresholdPct ?? 80)));
 
       // Sync aiSettings.defaultModel pour toutes les routes IA existantes
@@ -602,7 +617,6 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
         billingMode,
         freeDailyQuota,
         monthlyBudgetEur,
-        remainingCreditsEur,
         alertThresholdPct,
       };
       if (body.enabledFunctions && typeof body.enabledFunctions === 'object') {
@@ -610,8 +624,15 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
       }
 
       await saveModuleConfig('ai_central_hub', patch);
+      const telemetry = await getLiveAiTelemetrySummary();
 
-      res.json({ ok: true, activeModel, billingMode, enabledFunctions: patch.enabledFunctions });
+      res.json({
+        ok: true,
+        activeModel,
+        billingMode,
+        enabledFunctions: patch.enabledFunctions,
+        telemetry,
+      });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Erreur mise à jour Hub IA' });
     }

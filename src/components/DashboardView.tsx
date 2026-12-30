@@ -69,12 +69,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const hasTikTokMod = data.modules.some((m) => m.code === 'tiktok_shop');
   const aiHubMod = data.modules.find((m) => m.code === 'ai_central_hub');
   const aiCfg = (aiHubMod?.config || {}) as Record<string, any>;
-  const activeModel = String(aiCfg.activeModel || data.aiSettings?.defaultModel || 'gemini-4-hydrogen');
-  const billingMode = aiCfg.billingMode === 'paid' ? 'paid' : 'free';
-  const freeDailyLimit = Number(aiCfg.freeDailyQuota || 1500);
-  const callsToday = Number(aiCfg.callsToday || 0);
-  const remainingCreditsEur = Number(aiCfg.remainingCreditsEur ?? 25);
-  const monthlyBudgetEur = Number(aiCfg.monthlyBudgetEur ?? 50);
+  const telem = data.aiTelemetry;
+  const activeModel = String(telem?.activeModel || aiCfg.activeModel || data.aiSettings?.defaultModel || 'gemini-4-hydrogen');
+  const modelLabel = telem?.activeModelMeta?.label || activeModel;
+  const isNewModel = Boolean(telem?.activeModelMeta?.isNew);
+  const billingMode = telem?.effectiveBillingMode || (aiCfg.billingMode === 'paid' ? 'paid' : 'free');
+  const callsToday = telem?.callsToday ?? Number(aiCfg.callsToday || 0);
+  const freeTokLimit = telem?.freeDailyTokenLimit ?? 500_000;
+  const freeTokUsed = telem?.freeTokensUsedToday ?? Number(aiCfg.tokensToday || 0);
+  const freeTokRemaining = telem?.freeTokensRemainingToday ?? Math.max(0, freeTokLimit - freeTokUsed);
+  const freeReqLimit = telem?.freeDailyRequestLimit ?? Number(aiCfg.freeDailyQuota || 1500);
+  const paidTokensMonth = telem?.paidTokensMonth ?? Number(aiCfg.tokensMonth || 0);
+  const spentMonthEur = telem?.spentMonthEur ?? Number(aiCfg.estimatedSpendEur ?? 0);
+  const monthlyBudgetEur = telem?.monthlyBudgetLimitEur ?? Number(aiCfg.monthlyBudgetEur ?? 50);
+  const remainingBudgetEur = telem?.remainingBudgetEur ?? Math.max(0, monthlyBudgetEur - spentMonthEur);
 
   const aiCreditsBanner = (
     <div className="bg-gradient-to-r from-indigo-50 via-blue-50 to-white border border-indigo-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -83,33 +91,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <Sparkles className="w-4 h-4" />
         </div>
         <div>
-          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
-            <span>Suivi IA Centralisé — Modèle actif :</span>
-            <span className="font-mono px-2 py-0.5 rounded bg-indigo-100 text-indigo-800">{activeModel}</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-900">
+            <span>Moteur IA actif :</span>
+            <span className="font-mono px-2 py-0.5 rounded bg-indigo-100 text-indigo-800">{modelLabel}</span>
+            {isNewModel && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-200">
+                Nouveau
+              </span>
+            )}
             <span
               className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
                 billingMode === 'paid'
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-sky-100 text-sky-800'
+                  ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                  : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
               }`}
             >
-              {billingMode === 'paid' ? 'Compte Payant (Google Cloud)' : 'Offre Gratuite (Quota/jour)'}
+              {billingMode === 'paid' ? 'Payant (Google Cloud)' : 'Gratuit (Google AI)'}
             </span>
           </div>
           <div className="text-[11px] text-slate-600 mt-0.5">
             {billingMode === 'paid' ? (
               <>
-                Crédits IA restants estimés :{' '}
-                <strong className="font-mono text-emerald-700">{remainingCreditsEur.toFixed(2)} €</strong> sur budget mensuel{' '}
-                <span className="font-mono">{monthlyBudgetEur.toFixed(2)} €</span> · {callsToday} appel(s) aujourd’hui
+                Tokens payants (mois) :{' '}
+                <strong className="font-mono text-slate-900">{paidTokensMonth.toLocaleString('fr-FR')}</strong> · Montant utilisé :{' '}
+                <strong className="font-mono text-amber-700">{spentMonthEur.toFixed(4)} €</strong> · Reste avant limite Google :{' '}
+                <strong className="font-mono text-emerald-700">{remainingBudgetEur.toFixed(2)} €</strong>{' '}
+                <span className="text-slate-400">(/ {monthlyBudgetEur.toFixed(2)} €)</span>
               </>
             ) : (
               <>
-                Quota gratuit restant aujourd’hui :{' '}
-                <strong className="font-mono text-indigo-700">
-                  {Math.max(0, freeDailyLimit - callsToday)} / {freeDailyLimit}
-                </strong>{' '}
-                requêtes ({Math.round(((freeDailyLimit - callsToday) / Math.max(1, freeDailyLimit)) * 100)} % disponible)
+                Tokens gratuits (24h) :{' '}
+                <strong className="font-mono text-indigo-700">{freeTokUsed.toLocaleString('fr-FR')}</strong> utilisés ·{' '}
+                <strong className="font-mono text-emerald-700">{freeTokRemaining.toLocaleString('fr-FR')}</strong> restants{' '}
+                <span className="text-slate-400">
+                  (sur {freeTokLimit.toLocaleString('fr-FR')} tok · {callsToday}/{freeReqLimit} req)
+                </span>
               </>
             )}
           </div>
@@ -121,7 +137,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onClick={() => onNavigate('ai')}
         className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer shrink-0"
       >
-        <span>Gérer Modèles, Crédits & Aide IA</span>
+        <span>Gérer Modèles, Quotas &amp; Aide IA</span>
         <ArrowRight className="w-3.5 h-3.5" />
       </button>
     </div>

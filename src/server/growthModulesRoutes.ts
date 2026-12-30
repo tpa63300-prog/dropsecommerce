@@ -2,7 +2,7 @@ import express from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { eq, desc, inArray } from 'drizzle-orm';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import { db } from '../db/index.ts';
 import {
   products,
@@ -26,25 +26,12 @@ import {
   type VideoSceneItem,
 } from '../db/schema.ts';
 import { CONNECTOR_REGISTRY } from './connectors.ts';
-import { recordAiUsage } from './ai.ts';
+import { executeGeminiGenerateContent } from './ai.ts';
 import {
   acknowledgeModuleApiUpdate,
   getLatestModuleApiWatchState,
   runRealModuleApiWatch,
 } from './moduleApiMonitor.ts';
-
-// ============================================================================
-// UTILITAIRES SÉCURITÉ, XML/CSV & EAN-13 GS1
-// ============================================================================
-function getAiClient() {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new Error('Clé GEMINI_API_KEY non configurée côté serveur.');
-  }
-  return new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-}
 
 function xmlEscape(val: unknown): string {
   return String(val ?? '')
@@ -1183,7 +1170,7 @@ export function createGrowthModulesAdminRouter(
 
       if (parsed.data.targetType === 'product') {
         const rows = await db.select().from(products).where(inArray(products.id, parsed.data.ids));
-        const ai = parsed.data.useAi && process.env.GEMINI_API_KEY ? getAiClient() : null;
+        const useAi = parsed.data.useAi && Boolean(process.env.GEMINI_API_KEY);
 
         for (const p of rows) {
           const bName = (p.brandId ? brandById.get(p.brandId) : '') || shopName;
@@ -1205,10 +1192,12 @@ export function createGrowthModulesAdminRouter(
           let newShort = p.shortDescription || newMetaDesc;
           let imgAltBase = `${p.name} — ${bName}`;
 
-          if (ai) {
+          if (useAi) {
             try {
-              const resp = await ai.models.generateContent({
-                model: 'gemini-4-hydrogen',
+              const { response: resp } = await executeGeminiGenerateContent({
+                feature: 'product_seo',
+                employeeEmail: empEmail,
+                overrideThinkingLevel: 'LOW',
                 contents: `Optimise le SEO français de cette fiche produit e-commerce :
 Nom : ${p.name}
 Marque : ${bName}
@@ -1218,7 +1207,6 @@ Mots-clés boutique : ${String(seoCfg.targetKeywords || '')}
 Ton : ${String(seoCfg.aiTone || 'Expert e-commerce persuasif')}
 Contraintes strictes Google SEO : metaTitle <= 60 caractères, metaDescription <= 155 caractères (texte brut sans balises HTML ni symboles décoratifs).`,
                 config: {
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
                   responseMimeType: 'application/json',
                   responseSchema: {
                     type: Type.OBJECT,
@@ -1233,7 +1221,6 @@ Contraintes strictes Google SEO : metaTitle <= 60 caractères, metaDescription <
                   },
                 },
               });
-              await recordAiUsage('product_seo', 'gemini-4-hydrogen', resp, empEmail);
               const j = JSON.parse((resp.text || '{}').trim());
               if (j.metaTitle) newMetaTitle = String(j.metaTitle).trim().slice(0, 60);
               if (j.metaDescription) newMetaDesc = String(j.metaDescription).trim().slice(0, 155);
@@ -1290,7 +1277,7 @@ Contraintes strictes Google SEO : metaTitle <= 60 caractères, metaDescription <
         const catById = new Map(allCats.map((c) => [c.id, c]));
         const rows = allCats.filter((c) => parsed.data.ids.includes(c.id));
         const allProds = await db.select().from(products);
-        const ai = parsed.data.useAi && process.env.GEMINI_API_KEY ? getAiClient() : null;
+        const useAi = parsed.data.useAi && Boolean(process.env.GEMINI_API_KEY);
 
         for (const cat of rows) {
           const parent = cat.parentId ? catById.get(cat.parentId) : null;
@@ -1321,10 +1308,12 @@ Contraintes strictes Google SEO : metaTitle <= 60 caractères, metaDescription <
               ? cat.description.trim()
               : `Retrouvez toute notre gamme ${cat.name}${parent ? ` dans l'univers ${parent.name}` : ''} sur ${shopName}. Produits sélectionnés avec soin, expédition rapide et service client dédié.`;
 
-          if (ai) {
+          if (useAi) {
             try {
-              const resp = await ai.models.generateContent({
-                model: 'gemini-4-hydrogen',
+              const { response: resp } = await executeGeminiGenerateContent({
+                feature: 'product_seo',
+                employeeEmail: empEmail,
+                overrideThinkingLevel: 'LOW',
                 contents: `Optimise le SEO e-commerce français pour cette ${parent ? 'sous-catégorie' : 'catégorie'} :
 Nom : ${cat.name}
 Catégorie parente : ${parent ? parent.name : 'Catégorie racine'}
@@ -1335,7 +1324,6 @@ Description actuelle : ${(cat.description || '').slice(0, 400)}
 Mots-clés boutique : ${String(seoCfg.targetKeywords || '')}
 Consignes : metaTitle <= 60 caractères, metaDescription entre 125 et 155 caractères orientée clic, slug URL propre, description SEO riche (2 à 3 phrases claires sans balises HTML).`,
                 config: {
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
                   responseMimeType: 'application/json',
                   responseSchema: {
                     type: Type.OBJECT,
@@ -1349,7 +1337,6 @@ Consignes : metaTitle <= 60 caractères, metaDescription entre 125 et 155 caract
                   },
                 },
               });
-              await recordAiUsage('product_seo', 'gemini-4-hydrogen', resp, empEmail);
               const j = JSON.parse((resp.text || '{}').trim());
               if (j.metaTitle) newMetaTitle = String(j.metaTitle).trim().slice(0, 60);
               if (j.metaDescription) newMetaDesc = String(j.metaDescription).trim().slice(0, 155);
@@ -1400,7 +1387,7 @@ Consignes : metaTitle <= 60 caractères, metaDescription entre 125 et 155 caract
         }
       } else if (parsed.data.targetType === 'cms') {
         const rows = await db.select().from(cmsPages).where(inArray(cmsPages.id, parsed.data.ids));
-        const ai = parsed.data.useAi && process.env.GEMINI_API_KEY ? getAiClient() : null;
+        const useAi = parsed.data.useAi && Boolean(process.env.GEMINI_API_KEY);
 
         for (const pg of rows) {
           const before = computeCmsSeoScore(pg).score;
@@ -1409,16 +1396,17 @@ Consignes : metaTitle <= 60 caractères, metaDescription entre 125 et 155 caract
           let md = (rawCmsText || pg.title).slice(0, 155);
           let sl = slugifyText(pg.slug || pg.title);
 
-          if (ai) {
+          if (useAi) {
             try {
-              const resp = await ai.models.generateContent({
-                model: 'gemini-4-hydrogen',
+              const { response: resp } = await executeGeminiGenerateContent({
+                feature: 'product_seo',
+                employeeEmail: empEmail,
+                overrideThinkingLevel: 'LOW',
                 contents: `Optimise les balises SEO (metaTitle <= 60 car., metaDescription 120-155 car., slug propre) de cette page CMS :
 Titre : ${pg.title}
 Boutique : ${shopName}
 Contenu : ${rawCmsText.slice(0, 700)}`,
                 config: {
-                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
                   responseMimeType: 'application/json',
                   responseSchema: {
                     type: Type.OBJECT,
@@ -1431,7 +1419,6 @@ Contenu : ${rawCmsText.slice(0, 700)}`,
                   },
                 },
               });
-              await recordAiUsage('product_seo', 'gemini-4-hydrogen', resp, empEmail);
               const j = JSON.parse((resp.text || '{}').trim());
               if (j.metaTitle) mt = String(j.metaTitle).trim().slice(0, 60);
               if (j.metaDescription) md = String(j.metaDescription).trim().slice(0, 155);
@@ -2392,7 +2379,6 @@ Contenu : ${rawCmsText.slice(0, 700)}`,
         }
       }
 
-      const ai = getAiClient();
       const prompt = `Tu es un directeur créatif spécialiste des vidéos publicitaires e-commerce virales (TikTok, Instagram Reels, YouTube Shorts).
 Génère en FRANÇAIS un storyboard vidéo publicitaire complet de ${parsed.data.sceneCount} scènes pour :
 ${prodContext}
@@ -2408,11 +2394,12 @@ Retourne un objet JSON avec :
 - hashtags : hashtags pertinents séparés par des espaces
 - scenes : tableau de ${parsed.data.sceneCount} objets { title, durationSec (3 à 5), caption (texte incrusté court <= 55 car.), voiceText (phrase voix-off de cette scène), badgeText (petit badge promo ex: "-20%", "NOUVEAU", "LIVRAISON 48H"), transition ("zoom" | "fade" | "slide" | "cut") }.`;
 
-      const resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response: resp } = await executeGeminiGenerateContent({
+        feature: 'video_studio_ai',
         contents: prompt,
+        employeeEmail: (req as any).employee?.email || 'admin',
+        overrideThinkingLevel: 'LOW',
         config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -2442,7 +2429,6 @@ Retourne un objet JSON avec :
           },
         },
       });
-      await recordAiUsage('video_studio_ai', 'gemini-4-hydrogen', resp, (req as any).employee?.email || 'admin');
 
       const parsedJson = JSON.parse((resp.text || '{}').trim());
       const bgPalette = ['#0F172A', '#1E3A8A', '#1E293B', '#312E81', '#064E3B', '#3B0764'];

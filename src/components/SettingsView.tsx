@@ -7,6 +7,7 @@ import {
   EmployeeAllowedHours,
   EmployeePermissions,
   EmployeeTwoFactorMode,
+  GeminiModelOption,
   MarketplaceStockConfig,
   OrderLayoutBlock,
   OrderStatus,
@@ -105,6 +106,7 @@ import {
   Server,
   Sliders,
   Smartphone,
+  RefreshCw,
 } from 'lucide-react';
 
 export type SettingsTab =
@@ -376,6 +378,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // AI settings state
   const [aiCfg, setAiCfg] = useState({ ...data.aiSettings });
+  const [aiModelsCatalog, setAiModelsCatalog] = useState<GeminiModelOption[]>([]);
+  const [syncingAiCatalog, setSyncingAiCatalog] = useState(false);
+
+  useEffect(() => {
+    setAiCfg({ ...data.aiSettings });
+  }, [data.aiSettings]);
+
+  useEffect(() => {
+    if (tab !== 'ai') return;
+    apiFetch<any>('/api/ai-hub/overview')
+      .then((res) => {
+        if (Array.isArray(res?.availableModels) && res.availableModels.length > 0) {
+          setAiModelsCatalog(res.availableModels);
+        }
+      })
+      .catch(() => {});
+  }, [tab]);
 
   const handleSaveCompany = async (e?: React.FormEvent, override?: typeof company) => {
     if (e) e.preventDefault();
@@ -4252,13 +4271,92 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* 13. PARAMETRAGE IA COMPLET */}
       {tab === 'ai' && (
         <form onSubmit={handleSaveAi} className="bg-white border border-slate-200 rounded-lg p-6 space-y-5 max-w-4xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Moteur IA Global &amp; Prompts Système</h3>
+              <p className="text-[11px] text-slate-500">
+                Synchronisé avec le Hub IA : le modèle choisi ici s’applique instantanément à tout le logiciel avec ses quotas automatiques.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={syncingAiCatalog}
+              onClick={async () => {
+                setSyncingAiCatalog(true);
+                try {
+                  const res = await apiFetch<any>('/api/ai-hub/models/sync', { method: 'POST' });
+                  if (Array.isArray(res?.models) && res.models.length > 0) {
+                    setAiModelsCatalog(res.models);
+                  }
+                  onToast('Liste des modèles Google Gemini synchronisée.');
+                } catch (err: any) {
+                  onToast(err?.message || 'Erreur synchronisation Google.', 'error');
+                } finally {
+                  setSyncingAiCatalog(false);
+                }
+              }}
+              className="px-3 py-1.5 text-xs font-semibold rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingAiCatalog ? 'animate-spin' : ''}`} />
+              <span>{syncingAiCatalog ? 'Synchro Google...' : 'Synchroniser Google'}</span>
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Modèle IA par défaut</label>
-              <select value={aiCfg.defaultModel} onChange={(e) => setAiCfg({ ...aiCfg, defaultModel: e.target.value })} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white">
-                <option value="gemini-4-hydrogen">Gemini 4 Flash (Rapide & Polyvalent)</option>
-                <option value="gemini-3.1-flash-lite">Gemini Flash Lite (Haute cadence)</option>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Modèle IA par défaut (Anciens + Nouveaux Pro)</label>
+              <select
+                value={aiCfg.defaultModel}
+                onChange={(e) => setAiCfg({ ...aiCfg, defaultModel: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {(aiModelsCatalog.length > 0
+                  ? aiModelsCatalog
+                  : [
+                      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', billingType: 'free', isNew: true, freeDailyTokens: 500000, freeDailyRequests: 1500, costPer1kInputEur: 0.00014, costPer1kOutputEur: 0.00055 },
+                      { id: 'gemini-helium', label: 'Gemini Helium (4 Flash)', billingType: 'free', isNew: true, freeDailyTokens: 1000000, freeDailyRequests: 1500, costPer1kInputEur: 0.00012, costPer1kOutputEur: 0.00048 },
+                      { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Pro)', billingType: 'paid', isNew: true, freeDailyTokens: 0, freeDailyRequests: 0, costPer1kInputEur: 0.0011, costPer1kOutputEur: 0.0042 },
+                      { id: 'gemini-4-argon', label: 'Gemini 4 Argon (Pro Rapide)', billingType: 'paid', isNew: true, freeDailyTokens: 0, freeDailyRequests: 0, costPer1kInputEur: 0.0007, costPer1kOutputEur: 0.0028 },
+                      { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Pro Deep)', billingType: 'paid', isNew: true, freeDailyTokens: 0, freeDailyRequests: 0, costPer1kInputEur: 0.0018, costPer1kOutputEur: 0.0072 },
+                      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', billingType: 'free', isNew: true, freeDailyTokens: 1500000, freeDailyRequests: 1500, costPer1kInputEur: 0.00007, costPer1kOutputEur: 0.00028 },
+                      { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite', billingType: 'free', isNew: false, freeDailyTokens: 1000000, freeDailyRequests: 1500, costPer1kInputEur: 0.00007, costPer1kOutputEur: 0.00028 },
+                      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Classique)', billingType: 'free', isNew: false, freeDailyTokens: 250000, freeDailyRequests: 500, costPer1kInputEur: 0.00014, costPer1kOutputEur: 0.00055 },
+                      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Classique)', billingType: 'paid', isNew: false, freeDailyTokens: 0, freeDailyRequests: 0, costPer1kInputEur: 0.00115, costPer1kOutputEur: 0.0046 },
+                    ]
+                ).map((m: any) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} [{m.billingType === 'paid' ? 'Payant' : 'Gratuit'}
+                    {m.isNew ? ' · Nouveau' : ''}]
+                  </option>
+                ))}
               </select>
+              {(() => {
+                const chosen = aiModelsCatalog.find((m) => m.id === aiCfg.defaultModel);
+                if (!chosen) return null;
+                return (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    {chosen.isNew && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold uppercase text-[9px]">
+                        Nouveau
+                      </span>
+                    )}
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-bold uppercase text-[9px] ${
+                        chosen.billingType === 'paid'
+                          ? 'bg-purple-100 text-purple-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {chosen.billingType === 'paid' ? 'Payant' : 'Gratuit'}
+                    </span>
+                    <span className="text-slate-500 font-mono">
+                      {chosen.billingType === 'paid'
+                        ? `${(chosen.costPer1kInputEur * 1000).toFixed(2)} € / 1M in`
+                        : `${(chosen.freeDailyTokens / 1000).toLocaleString('fr-FR')}k tok/j auto`}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Niveau de raisonnement</label>
