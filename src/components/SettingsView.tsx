@@ -193,6 +193,7 @@ const RBAC_SECTIONS: { key: string; label: string }[] = [
   { key: 'customers', label: 'Clients' },
   { key: 'documents', label: 'Documents (Factures, BL, Avoirs)' },
   { key: 'suppliers', label: 'Fournisseurs & Studio Pré-Import' },
+  { key: 'accounting', label: 'Comptabilité EBP (Journaux, Écritures, Banque, TVA, FEC)' },
   { key: 'modules', label: 'Modules & Connecteurs API' },
   { key: 'settings', label: 'Paramétrage général, Pays, TVA, Employés' },
 ];

@@ -428,6 +428,62 @@ export interface AdminShortcutItem {
   visible: boolean;
 }
 
+export interface ModuleApiWatchEntry {
+  code: string;
+  name: string;
+  category: string;
+  isInstalled: boolean;
+  isEnabled: boolean;
+  installedVersion: string;
+  registryLatestVersion: string;
+  detectedLatestVersion: string;
+  probeUrl: string;
+  httpStatus: number | null;
+  status:
+    | 'baseline_initialized'
+    | 'verified_unchanged'
+    | 'update_detected'
+    | 'api_deprecation_warning'
+    | 'unreachable'
+    | 'no_endpoint';
+  updateAlertPending: boolean;
+  changeSummary: string;
+  deprecationHeader: string;
+  sunsetHeader: string;
+  apiVersionHeader: string;
+  lastCheckedAt: string;
+  acknowledgedAt?: string;
+}
+
+export interface ModuleApiWatchSdkEntry {
+  packageName: string;
+  installedVersion: string;
+  npmLatestVersion: string;
+  hasUpdate: boolean;
+  checkedAt: string;
+  error?: string;
+}
+
+export interface ModuleApiWatchState {
+  intervalDays: number;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  lastTriggerSource: 'manual' | 'weekly_scheduler' | null;
+  lastActor: string;
+  durationMs: number;
+  totalModulesScanned: number;
+  activeModulesScanned: number;
+  inactiveModulesScanned: number;
+  updatesDetectedCount: number;
+  deprecationWarningsCount: number;
+  unreachableCount: number;
+  baselineInitializedCount: number;
+  verifiedUnchangedCount: number;
+  sdks: ModuleApiWatchSdkEntry[];
+  alerts: ModuleApiWatchEntry[];
+  entries: ModuleApiWatchEntry[];
+}
+
 export interface AdminUiConfig {
   sidebarBg?: string;
   sidebarText?: string;
@@ -450,6 +506,7 @@ export interface AdminUiConfig {
   orderGridConfig?: { cols: number; rows: number; useGridLayout?: boolean };
   shopUrlsConfig?: ShopUrlsConfig;
   supplierIdentifiersPolicy?: SupplierIdentifiersEditPolicy;
+  moduleApiWatchState?: ModuleApiWatchState;
 }
 
 export interface PdfTemplate {
@@ -907,6 +964,8 @@ export interface Product {
   variants: ProductVariant[];
   supplierLinks: ProductSupplierLink[];
   features?: ProductFeatureAssignment[];
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ProductSupplierDoc {

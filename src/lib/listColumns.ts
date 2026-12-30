@@ -67,9 +67,8 @@ export const ORDER_COLUMNS_CATALOG: AdminColumnDefinition[] = [
     description: 'Boutique directe ou nom de la marketplace d’origine.',
     defaultVisible: true,
     defaultDetail: 'compact',
-    defaultClickAction: 'filter_by_value',
+    defaultClickAction: 'open_order_detail',
     allowedClickActions: [
-      { value: 'filter_by_value', label: 'Filtrer la liste sur ce canal' },
       { value: 'open_order_detail', label: 'Ouvrir la fiche commande' },
       { value: 'none', label: 'Aucun lien' },
     ],
@@ -739,6 +738,11 @@ export function resolveListColumns(
   return catalog
     .map((def, idx) => {
       const hit = savedById.get(def.id);
+      const allowedSet = new Set(def.allowedClickActions.map((a) => a.value));
+      const resolvedClickAction =
+        hit?.clickAction && allowedSet.has(hit.clickAction)
+          ? hit.clickAction
+          : def.defaultClickAction;
       return {
         id: def.id,
         visible: hit ? Boolean(hit.visible) : def.defaultVisible,
@@ -746,7 +750,7 @@ export function resolveListColumns(
         detailLevel: (hit?.detailLevel === 'compact' || hit?.detailLevel === 'detailed'
           ? hit.detailLevel
           : def.defaultDetail) as ColumnDetailLevel,
-        clickAction: (hit?.clickAction || def.defaultClickAction) as ColumnClickAction,
+        clickAction: resolvedClickAction as ColumnClickAction,
         customLabel: hit?.customLabel || '',
         def,
       };

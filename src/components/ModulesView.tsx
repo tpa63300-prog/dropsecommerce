@@ -49,6 +49,9 @@ import {
   ShoppingCart,
   LifeBuoy,
   Shield,
+  CalendarClock as CalendarWatchIcon,
+  AlertTriangle,
+  Activity,
 } from 'lucide-react';
 
 interface ModulesViewProps {
@@ -490,6 +493,9 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
   const [placementDraft, setPlacementDraft] = useState<ModulePlacementConfig | null>(null);
   const [busyCode, setBusyCode] = useState<string | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [showWatchReport, setShowWatchReport] = useState(false);
+  const [watchFilter, setWatchFilter] = useState<'all' | 'alerts' | 'unreachable' | 'ok'>('all');
+  const [watchSearch, setWatchSearch] = useState('');
 
   useEffect(() => {
     if (!initialConfigModuleCode) return;
@@ -508,13 +514,17 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
     onInitialConfigHandled?.();
   }, [initialConfigModuleCode, data.modules, onInitialConfigHandled]);
 
+  const watchState = data.company?.adminUiConfig?.moduleApiWatchState;
+  const watchEntryByCode = new Map((watchState?.entries || []).map((e) => [e.code, e]));
   const paymentCount = data.modules.filter((m) => m.category.startsWith('payment_')).length;
   const activePaymentCount = data.modules.filter((m) => m.category.startsWith('payment_') && m.isEnabled).length;
   const toInstallCount = data.modules.filter((m) => !m.isInstalled).length;
   const installedCount = data.modules.filter((m) => m.isInstalled).length;
   const enabledCount = data.modules.filter((m) => m.isInstalled && m.isEnabled).length;
   const disabledCount = data.modules.filter((m) => m.isInstalled && !m.isEnabled).length;
-  const updatesCount = data.modules.filter((m) => m.version !== m.latestVersion).length;
+  const updatesCount = data.modules.filter(
+    (m) => m.version !== m.latestVersion || Boolean(watchEntryByCode.get(m.code)?.updateAlertPending)
+  ).length;
 
   const perfumeEuCount = data.modules.filter((m) => (m.capabilities || []).includes('perfume_authentic_eu')).length;
   const filteredModules = data.modules.filter((m) => {
@@ -538,7 +548,7 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
               ? m.isInstalled && m.isEnabled
               : statusFilter === 'disabled'
                 ? m.isInstalled && !m.isEnabled
-                : m.version !== m.latestVersion;
+                : m.version !== m.latestVersion || Boolean(watchEntryByCode.get(m.code)?.updateAlertPending);
 
     const q = search.trim().toLowerCase();
     const matchQ =
@@ -570,12 +580,26 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
         updatesAvailable: number;
         message: string;
       }>('/api/modules/check-updates', { method: 'POST' });
-      onToast(res.message || `Vérification terminée : ${res.updatesAvailable} mise(s) à jour disponible(s).`);
+      onToast(res.message || `Veille réelle terminée : ${res.updatesAvailable} alerte(s).`);
+      setShowWatchReport(true);
       await onRefresh();
     } catch (e: any) {
-      onToast(e.message || 'Erreur lors de la vérification des mises à jour.', 'error');
+      onToast(e.message || 'Erreur lors de la vérification réelle des API.', 'error');
     } finally {
       setCheckingUpdates(false);
+    }
+  };
+
+  const handleAckUpdate = async (code: string) => {
+    setBusyCode(code);
+    try {
+      await apiFetch(`/api/modules/${code}/ack-update`, { method: 'POST' });
+      onToast('Alerte API / mise à jour acquittée.');
+      await onRefresh();
+    } catch (e: any) {
+      onToast(e.message || 'Erreur acquittement alerte.', 'error');
+    } finally {
+      setBusyCode(null);
     }
   };
 
@@ -705,28 +729,221 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
             <strong>{data.modules.length} modules disponibles</strong> ({enabledCount} actif{enabledCount > 1 ? 's' : ''}, {paymentCount} moyens de paiement regroupés dont {activePaymentCount} actif{activePaymentCount > 1 ? 's' : ''}).
             {updatesCount > 0 ? (
               <span className="ml-1.5 font-semibold text-amber-800">
-                · {updatesCount} mise{updatesCount > 1 ? 's' : ''} à jour disponible{updatesCount > 1 ? 's' : ''} !
+                · {updatesCount} mise{updatesCount > 1 ? 's' : ''} à jour ou alerte API détectée{updatesCount > 1 ? 's' : ''} !
               </span>
             ) : (
               <span className="ml-1.5 font-semibold text-emerald-800">
-                · Tous vos modules sont sur la dernière version sécurisée.
+                · Tous vos modules et API surveillées sont conformes.
               </span>
             )}
           </div>
         </div>
-        {updatesCount > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              setFilterCat('all');
-              setStatusFilter('updates');
-            }}
-            className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap"
+            onClick={() => setShowWatchReport((v) => !v)}
+            className="px-2.5 py-1 bg-white hover:bg-blue-100 text-blue-800 border border-blue-300 text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap flex items-center gap-1"
           >
-            Voir les {updatesCount} MAJ dispo
+            <Activity className="w-3.5 h-3.5" />
+            <span>{showWatchReport ? 'Masquer la veille hebdo (7j)' : 'Rapport veille hebdo (7j)'}</span>
           </button>
-        )}
+          {updatesCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilterCat('all');
+                setStatusFilter('updates');
+              }}
+              className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold rounded cursor-pointer whitespace-nowrap"
+            >
+              Voir les {updatesCount} MAJ / alertes
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Panneau dédié : Veille Hebdomadaire Automatique 7j (APIs fournisseurs, marketplaces, paiements, SDKs) */}
+      {(showWatchReport || (watchState?.alerts?.length || 0) > 0) && (
+        <div className="bg-white border border-slate-300 rounded-lg p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <CalendarWatchIcon className="w-4 h-4 text-blue-700" />
+                <span>Veille Hebdomadaire Automatique (tous les 7 jours) — Modules actifs, inactifs & SDKs</span>
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {watchState?.lastRunAt ? (
+                  <>
+                    Dernier contrôle réel : <strong>{new Date(watchState.lastRunAt).toLocaleString('fr-FR')}</strong> ({watchState.lastTriggerSource === 'weekly_scheduler' ? 'Planificateur 7j' : 'Manuel'})
+                    {watchState.nextRunAt && (
+                      <> · Prochain contrôle auto : <strong>{new Date(watchState.nextRunAt).toLocaleDateString('fr-FR')}</strong></>
+                    )}
+                    {' · '}Durée : {(watchState.durationMs / 1000).toFixed(1)}s
+                  </>
+                ) : (
+                  'Aucun scan HTTP/NPM enregistré pour le moment — le planificateur automatique démarre toutes les semaines ou cliquez sur « Vérifier mises à jour & sécurité ».'
+                )}
+              </p>
+            </div>
+            {watchState && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                  {watchState.totalModulesScanned} sondés ({watchState.activeModulesScanned} actifs / {watchState.inactiveModulesScanned} inactifs)
+                </span>
+                <span className={`px-2 py-0.5 rounded font-semibold ${watchState.updatesDetectedCount + watchState.deprecationWarningsCount > 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'}`}>
+                  {watchState.updatesDetectedCount} MAJ · {watchState.deprecationWarningsCount} dépréciation(s)
+                </span>
+                {watchState.unreachableCount > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-semibold">
+                    {watchState.unreachableCount} injoignable(s)
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {watchState?.sdks && watchState.sdks.length > 0 && (
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+                SDKs & Moteurs principaux (Registre NPM officiel en direct)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {watchState.sdks.map((sdk) => (
+                  <div
+                    key={sdk.packageName}
+                    className={`px-2.5 py-1.5 rounded border text-[11px] flex items-center justify-between gap-2 ${
+                      sdk.hasUpdate ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <span className="font-mono font-semibold truncate">{sdk.packageName}</span>
+                    <span className="font-mono shrink-0">
+                      {sdk.installedVersion}
+                      {sdk.hasUpdate ? ` → ${sdk.npmLatestVersion}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {showWatchReport && watchState?.entries && (
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {([
+                    ['all', `Tous (${watchState.entries.length})`],
+                    ['alerts', `Alertes / MAJ (${watchState.alerts.length})`],
+                    ['unreachable', `Injoignables (${watchState.unreachableCount})`],
+                    ['ok', `Conformes (${watchState.baselineInitializedCount + watchState.verifiedUnchangedCount})`],
+                  ] as const).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setWatchFilter(k)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                        watchFilter === k ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={watchSearch}
+                  onChange={(e) => setWatchSearch(e.target.value)}
+                  placeholder="Filtrer module / URL API..."
+                  className="px-2.5 py-1 border border-slate-300 rounded text-xs w-56"
+                />
+              </div>
+
+              <div className="max-h-72 overflow-y-auto border border-slate-200 rounded">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-slate-50 border-b border-slate-300 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="text-left px-2.5 py-1.5">Module</th>
+                      <th className="text-left px-2.5 py-1.5">État</th>
+                      <th className="text-left px-2.5 py-1.5">HTTP / API</th>
+                      <th className="text-left px-2.5 py-1.5">Constat réel</th>
+                      <th className="text-right px-2.5 py-1.5">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-300">
+                    {watchState.entries
+                      .filter((entry) => {
+                        if (watchFilter === 'alerts') return entry.updateAlertPending || entry.status === 'api_deprecation_warning';
+                        if (watchFilter === 'unreachable') return entry.status === 'unreachable';
+                        if (watchFilter === 'ok') return entry.status === 'baseline_initialized' || entry.status === 'verified_unchanged';
+                        return true;
+                      })
+                      .filter((entry) => {
+                        const q = watchSearch.trim().toLowerCase();
+                        return !q || entry.name.toLowerCase().includes(q) || entry.code.toLowerCase().includes(q) || entry.probeUrl.toLowerCase().includes(q);
+                      })
+                      .slice(0, 150)
+                      .map((entry) => (
+                        <tr key={entry.code} className="hover:bg-slate-50">
+                          <td className="px-2.5 py-1.5">
+                            <div className="font-semibold text-slate-900">{entry.name}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              {entry.isEnabled ? 'Actif' : entry.isInstalled ? 'Désactivé' : 'Inactif'} · v{entry.installedVersion}
+                            </div>
+                          </td>
+                          <td className="px-2.5 py-1.5">
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-semibold ${
+                                entry.status === 'api_deprecation_warning'
+                                  ? 'bg-red-100 text-red-800'
+                                  : entry.status === 'update_detected'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : entry.status === 'unreachable'
+                                      ? 'bg-rose-50 text-rose-700'
+                                      : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {entry.status === 'api_deprecation_warning'
+                                ? 'Dépréciation API'
+                                : entry.status === 'update_detected'
+                                  ? 'MAJ / Évolution'
+                                  : entry.status === 'unreachable'
+                                    ? 'Injoignable'
+                                    : entry.status === 'verified_unchanged'
+                                      ? 'Vérifié conforme'
+                                      : entry.status === 'baseline_initialized'
+                                        ? 'Réf. enregistrée'
+                                        : 'Local'}
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-1.5 font-mono text-slate-600">
+                            {entry.httpStatus ? `HTTP ${entry.httpStatus}` : '—'}
+                            {entry.apiVersionHeader ? ` · ${entry.apiVersionHeader}` : ''}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-slate-600 max-w-sm truncate" title={entry.changeSummary}>
+                            {entry.changeSummary}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right">
+                            {entry.updateAlertPending ? (
+                              <button
+                                type="button"
+                                disabled={busyCode === entry.code}
+                                onClick={() => handleAckUpdate(entry.code)}
+                                className="px-2 py-0.5 rounded bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
+                              >
+                                Acquitter
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Barre de filtres par STATUT (À installer / Installés / Actifs / Désactivés / Mises à jour dispo) */}
       <div className="flex flex-wrap items-center gap-2">
@@ -814,7 +1031,8 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {filteredModules.map((mod) => {
-            const hasUpdate = mod.version !== mod.latestVersion;
+            const watchEntry = watchEntryByCode.get(mod.code);
+            const hasUpdate = mod.version !== mod.latestVersion || Boolean(watchEntry?.updateAlertPending);
             const isBusy = busyCode === mod.code;
             const isPayment = mod.category.startsWith('payment_');
             const warehouseInfo = getSupplierWarehouseInfo(mod);
@@ -839,6 +1057,12 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                           {hasUpdate && (
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
                               v{mod.version} → v{mod.latestVersion}
+                            </span>
+                          )}
+                          {watchEntry?.status === 'api_deprecation_warning' && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-800 border border-red-200">
+                              <AlertTriangle className="w-3 h-3" />
+                              Dépréciation API détectée
                             </span>
                           )}
                         </div>
@@ -971,12 +1195,24 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
                   <div className="text-[11px] text-slate-400 font-mono">
                     {mod.lastSyncAt
                       ? `Dernier test : ${new Date(mod.lastSyncAt).toLocaleTimeString('fr-FR')}`
-                      : isPayment
-                        ? 'Prêt à paramétrer'
-                        : 'Prêt à synchroniser'}
+                      : watchEntry?.lastCheckedAt
+                        ? `Veille API : ${watchEntry.httpStatus ? `HTTP ${watchEntry.httpStatus}` : 'vérifiée'} (${new Date(watchEntry.lastCheckedAt).toLocaleDateString('fr-FR')})`
+                        : isPayment
+                          ? 'Prêt à paramétrer'
+                          : 'Prêt à synchroniser'}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {watchEntry?.updateAlertPending && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleAckUpdate(mod.code)}
+                        className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-semibold rounded cursor-pointer"
+                      >
+                        Acquitter alerte
+                      </button>
+                    )}
                     {!mod.isInstalled ? (
                       <>
                         {hasUpdate && (

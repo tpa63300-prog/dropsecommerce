@@ -223,6 +223,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     | 'unlinked_active_manuals'
   >('all');
   const [supplierFilter, setSupplierFilter] = useState<string>('all');
+  const [completenessFilter, setCompletenessFilter] = useState<
+    | 'all'
+    | 'ready'
+    | 'missing_photo'
+    | 'missing_ean'
+    | 'missing_price'
+    | 'missing_category'
+    | 'missing_supplier'
+    | 'missing_mpn'
+  >('all');
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
   const [previewVideoModal, setPreviewVideoModal] = useState<PreviewableVideo | null>(null);
   const [columnsModalListKey, setColumnsModalListKey] = useState<AdminListKey | null>(null);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
@@ -643,7 +654,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   useEffect(() => {
     setProductPage(1);
-  }, [deferredSearch, categoryFilter, statusFilter, supplierFilter]);
+  }, [deferredSearch, categoryFilter, statusFilter, supplierFilter, completenessFilter, dateFilter]);
 
   // Liste Catalogue principal : AUCUN brouillon (les brouillons sont strictement dans Outils Admin)
   const filteredProducts = useMemo(() => {
@@ -706,6 +717,36 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         (p.supplierLinks || []).some((sl) => String(sl.supplierId) === supplierFilter);
       if (!matchesSupplier) return false;
 
+      if (completenessFilter !== 'all') {
+        const hasPhoto = (p.images || []).length > 0;
+        const hasEan = Boolean((p.ean13 || '').trim() || (p.supplierEan13 || '').trim());
+        const hasPrice = Number(p.salePriceTtc || 0) > 0;
+        const hasCat = Boolean(p.categoryId || p.defaultCategoryId || (p.categoryIds || []).length > 0);
+        const hasSup = Boolean(p.defaultSupplierId || (p.supplierLinks || []).length > 0);
+        const hasMpn = Boolean((p.manufacturerCode || '').trim() || (p.supplierMpn || '').trim());
+        if (completenessFilter === 'ready' && (!hasPhoto || !hasEan || !hasPrice || !hasCat)) return false;
+        if (completenessFilter === 'missing_photo' && hasPhoto) return false;
+        if (completenessFilter === 'missing_ean' && hasEan) return false;
+        if (completenessFilter === 'missing_price' && hasPrice) return false;
+        if (completenessFilter === 'missing_category' && hasCat) return false;
+        if (completenessFilter === 'missing_supplier' && hasSup) return false;
+        if (completenessFilter === 'missing_mpn' && hasMpn) return false;
+      }
+
+      if (dateFilter !== 'all') {
+        const tsRaw = p.updatedAt || p.createdAt;
+        const ts = tsRaw ? new Date(tsRaw).getTime() : 0;
+        if (!ts || Number.isNaN(ts)) return false;
+        const nowMs = Date.now();
+        const maxAgeMs =
+          dateFilter === 'today'
+            ? 24 * 60 * 60 * 1000
+            : dateFilter === '7d'
+              ? 7 * 24 * 60 * 60 * 1000
+              : 30 * 24 * 60 * 60 * 1000;
+        if (nowMs - ts > maxAgeMs) return false;
+      }
+
       if (statusFilter === 'all') return true;
       if (statusFilter === 'active') return p.isActive;
       if (statusFilter === 'inactive') return !p.isActive;
@@ -735,6 +776,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     categoryFilter,
     statusFilter,
     supplierFilter,
+    completenessFilter,
+    dateFilter,
     categoryMap,
     brandMap,
     supplierMap,
@@ -1309,6 +1352,55 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 </option>
               ))}
             </select>
+            <select
+              value={completenessFilter}
+              onChange={(e) => setCompletenessFilter(e.target.value as any)}
+              className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+              title="Filtrer par complétude / éléments manquants"
+            >
+              <option value="all">Complétude (tous)</option>
+              <option value="ready">Complets (prêts à vendre)</option>
+              <option value="missing_photo">Sans photo</option>
+              <option value="missing_ean">Sans EAN-13</option>
+              <option value="missing_price">Sans prix (0 €)</option>
+              <option value="missing_category">Sans catégorie</option>
+              <option value="missing_supplier">Sans fournisseur</option>
+              <option value="missing_mpn">Sans MPN</option>
+            </select>
+            <select
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value as any)}
+              className="px-3 py-2 text-sm border border-slate-300 rounded-md bg-white text-slate-700"
+              title="Filtrer par date de création / modification"
+            >
+              <option value="all">Toutes périodes</option>
+              <option value="today">Aujourd’hui (24h)</option>
+              <option value="7d">7 derniers jours</option>
+              <option value="30d">30 derniers jours</option>
+            </select>
+            {(search.trim() !== '' ||
+              categoryFilter !== 'all' ||
+              statusFilter !== 'all' ||
+              supplierFilter !== 'all' ||
+              completenessFilter !== 'all' ||
+              dateFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setCategoryFilter('all');
+                  setStatusFilter('all');
+                  setSupplierFilter('all');
+                  setCompletenessFilter('all');
+                  setDateFilter('all');
+                }}
+                className="px-2.5 py-2 border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-md inline-flex items-center gap-1 cursor-pointer"
+                title="Réinitialiser tous les filtres"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Réinitialiser</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setColumnsModalListKey('products')}
@@ -1328,7 +1420,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 (!q || v.title.toLowerCase().includes(q) || (v.hookText || '').toLowerCase().includes(q))
             );
             return (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-slate-300">
                 <div className="px-4 py-2.5 bg-violet-50/70 border-b border-violet-200 flex items-center justify-between text-xs">
                   <span className="font-semibold text-violet-900 flex items-center gap-1.5">
                     <Film className="w-4 h-4 text-violet-700" />
@@ -1464,7 +1556,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 (!q || m.title.toLowerCase().includes(q))
             );
             return (
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-slate-300">
                 <div className="px-4 py-2.5 bg-indigo-50/70 border-b border-indigo-200 flex items-center justify-between text-xs">
                   <span className="font-semibold text-indigo-900 flex items-center gap-1.5">
                     <BookOpen className="w-4 h-4 text-indigo-700" />
@@ -1784,7 +1876,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-slate-300 text-sm">
                 {paginatedProducts.length === 0 ? (
                   <tr>
                     <td colSpan={activeProductCols.length + 2} className="py-10 text-center text-sm text-slate-500">
@@ -1856,7 +1948,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     const vendableVirtual = Math.max(0, p.virtualStock - p.bufferStock);
 
                     return (
-                      <tr key={p.id} className={`hover:bg-slate-50 transition-colors ${selectedProductIds.includes(p.id) ? 'bg-blue-50/40' : ''}`}>
+                      <tr key={p.id} className={`border-b border-slate-300 hover:bg-blue-50/35 transition-colors ${selectedProductIds.includes(p.id) ? 'bg-blue-50/50' : 'odd:bg-white even:bg-slate-50/40'}`}>
                         <td className="py-3 pl-4 pr-2 w-8">
                           <input
                             type="checkbox"

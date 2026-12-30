@@ -1082,9 +1082,36 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
             ].join('\n')
           : JSON.stringify(snapshot, null, 2);
 
+      const getBackupPassphrase = async (createIfMissing: boolean): Promise<string | null> => {
+        const direct = String(backupCfg.encryptionPassphrase || process.env.SESSION_SECRET || '').trim();
+        if (direct) return direct;
+        const [comp] = await db.select().from(companySettings).limit(1);
+        const wsCfg = ((comp?.workspaceModulesConfig || {}) as Record<string, any>);
+        if (typeof wsCfg._backupEncryptionKey === 'string' && wsCfg._backupEncryptionKey.trim()) {
+          return wsCfg._backupEncryptionKey.trim();
+        }
+        if (!createIfMissing || !comp) return null;
+        const generated = crypto.randomBytes(32).toString('base64url');
+        await db
+          .update(companySettings)
+          .set({
+            workspaceModulesConfig: {
+              ...wsCfg,
+              _backupEncryptionKey: generated,
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(companySettings.id, comp.id));
+        return generated;
+      };
+
       let encrypted = false;
       if (encryptOutput && backupCfg.encryptionEnabled !== false) {
-        const pass = String(backupCfg.encryptionPassphrase || process.env.SESSION_SECRET || 'erp-backup-default-key');
+        const pass = await getBackupPassphrase(true);
+        if (!pass) {
+          res.status(400).json({ error: 'Configurez une phrase secrète de chiffrement avant d’exporter en AES.' });
+          return;
+        }
         const salt = crypto.randomBytes(16);
         const iv = crypto.randomBytes(12);
         const key = crypto.scryptSync(pass, salt, 32);
@@ -1195,7 +1222,14 @@ export function registerAdminModulesRoutes(app: Express, api: Router): void {
         let obj = JSON.parse(raw);
         if (obj?.encrypted && obj?.algorithm === 'aes-256-gcm') {
           try {
-            const pass = String(backupCfg.encryptionPassphrase || process.env.SESSION_SECRET || 'erp-backup-default-key');
+            const [comp] = await db.select().from(companySettings).limit(1);
+            const wsCfg = ((comp?.workspaceModulesConfig || {}) as Record<string, any>);
+            const pass = String(
+              backupCfg.encryptionPassphrase || process.env.SESSION_SECRET || wsCfg._backupEncryptionKey || ''
+            ).trim();
+            if (!pass) {
+              throw new Error('Clé de déchiffrement absente');
+            }
             const key = crypto.scryptSync(pass, Buffer.from(obj.salt, 'base64'), 32);
             const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(obj.iv, 'base64'));
             decipher.setAuthTag(Buffer.from(obj.authTag, 'base64'));

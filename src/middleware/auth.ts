@@ -14,6 +14,7 @@ export const FULL_ADMIN_PERMISSIONS: EmployeePermissions = {
   customers: { read: true, write: true, delete: true },
   documents: { read: true, write: true, delete: true },
   suppliers: { read: true, write: true, delete: true },
+  accounting: { read: true, write: true, delete: true },
   modules: { read: true, write: true, delete: true },
   settings: { read: true, write: true, delete: true },
 };
@@ -46,24 +47,40 @@ export interface AuthRequest extends Request {
   employee?: EffectiveEmployee;
 }
 
+const USER_SYNC_CACHE_TTL_MS = 5 * 60 * 1000;
+const userSyncCache = new Map<string, { expiresAt: number; user: any }>();
+
 export async function getOrCreateUser(uid: string, email: string, displayName?: string) {
+  const safeName = displayName || email.split('@')[0];
+  const cacheKey = `${uid}|${email}|${safeName}`;
+  const cached = userSyncCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
   try {
     const result = await db
       .insert(users)
       .values({
         uid,
         email,
-        displayName: displayName || email.split('@')[0],
+        displayName: safeName,
         role: 'admin',
       })
       .onConflictDoUpdate({
         target: users.uid,
         set: {
           email,
-          displayName: displayName || email.split('@')[0],
+          displayName: safeName,
         },
       })
       .returning();
+    if (userSyncCache.size > 1000) {
+      userSyncCache.clear();
+    }
+    userSyncCache.set(cacheKey, {
+      expiresAt: Date.now() + USER_SYNC_CACHE_TTL_MS,
+      user: result[0],
+    });
     return result[0];
   } catch (error) {
     console.error('Database query failed during user sync:', error);

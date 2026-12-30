@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { desc, eq, ilike, inArray } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   allocateUnifiedOrderNumber,
@@ -2557,15 +2557,17 @@ export function createStorefrontPublicRouter(): Router {
       const [cust] = await db.select().from(customers).where(eq(customers.email, emailNorm)).limit(1);
       if (!cust || !cust.isActive) return res.status(404).json({ error: 'Compte client introuvable.' });
 
-      const [comp] = await db.select().from(companySettings).limit(1);
-      const authCfg = resolveCustomerAuthConfig(comp?.customerAuthConfig);
-      if (authCfg.requirePasswordOnStorefront && cust.passwordHash) {
+      const parsedProof = typeof (req.body as any)?.verificationProof === 'string' ? String((req.body as any).verificationProof) : '';
+      if (cust.passwordHash) {
         if (!parsed.data.password || !verifyPassword(parsed.data.password, cust.passwordHash)) {
           return res.status(401).json({ error: 'Authentification requise pour enregistrer vos favoris.' });
         }
+      } else if (!(parsedProof && verifyEmailVerificationProof(emailNorm, parsedProof)) && !(await isEmailVerifiedInStore(emailNorm))) {
+        return res.status(401).json({ error: 'Vérification du compte requise pour enregistrer vos favoris.' });
       }
 
       const uniqueIds = Array.from(new Set(parsed.data.productIds)).slice(0, 200);
+      const [comp] = await db.select().from(companySettings).limit(1);
       if (comp) {
         const wsCfg = ((comp.workspaceModulesConfig || {}) as Record<string, any>);
         const allWishlists = (wsCfg._customerWishlists || {}) as Record<string, number[]>;
@@ -3313,11 +3315,29 @@ export function createStorefrontPublicRouter(): Router {
       const [cust] = await db.select().from(customers).where(eq(customers.email, emailNorm)).limit(1);
       if (!cust) return res.status(404).json({ error: 'Compte client introuvable.' });
 
-      const [comp] = await db.select().from(companySettings).limit(1);
-      const requirePwd = comp?.customerAuthConfig?.requirePasswordOnStorefront ?? true;
-      if (requirePwd && cust.passwordHash) {
+      const verificationProof = typeof (req.body as any)?.verificationProof === 'string' ? String((req.body as any).verificationProof) : '';
+      const orderRefProof = typeof (req.body as any)?.orderReference === 'string' ? String((req.body as any).orderReference).trim() : '';
+      if (cust.passwordHash) {
         if (!parsed.data.currentPassword || !verifyPassword(parsed.data.currentPassword, cust.passwordHash)) {
           return res.status(401).json({ error: 'Mot de passe actuel requis pour modifier votre profil.' });
+        }
+      } else {
+        const verifiedEmailOk =
+          (verificationProof && verifyEmailVerificationProof(emailNorm, verificationProof)) ||
+          (await isEmailVerifiedInStore(emailNorm));
+        let ownsOrderRef = false;
+        if (!verifiedEmailOk && orderRefProof) {
+          const [matchedOrd] = await db
+            .select({ id: orders.id })
+            .from(orders)
+            .where(and(eq(orders.customerId, cust.id), eq(orders.reference, orderRefProof)))
+            .limit(1);
+          ownsOrderRef = Boolean(matchedOrd);
+        }
+        if (!verifiedEmailOk && !ownsOrderRef) {
+          return res.status(401).json({
+            error: 'Vérification requise (mot de passe, lien de confirmation email ou référence de commande) pour modifier ce profil.',
+          });
         }
       }
 

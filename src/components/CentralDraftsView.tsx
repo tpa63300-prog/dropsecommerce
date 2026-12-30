@@ -1136,7 +1136,7 @@ export const CentralDraftsView: React.FC<Props> = ({
                 <th className="py-2.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
+            <tbody className="divide-y divide-slate-300 text-sm">
               {paginatedRows.length === 0 ? (
                 <tr>
                   <td colSpan={activeDraftCols.length + 2} className="py-12 text-center">
@@ -1158,7 +1158,7 @@ export const CentralDraftsView: React.FC<Props> = ({
                   return (
                     <tr
                       key={row.uid}
-                      className={`hover:bg-slate-50 transition-colors ${selectedUids.includes(row.uid) ? 'bg-blue-50/40' : ''}`}
+                      className={`border-b border-slate-300 hover:bg-blue-50/35 transition-colors ${selectedUids.includes(row.uid) ? 'bg-blue-50/50' : 'odd:bg-white even:bg-slate-50/40'}`}
                     >
                       <td className="py-3 pl-4 pr-2 w-8">
                         <input

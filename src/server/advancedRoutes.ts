@@ -1,6 +1,6 @@
 import express from 'express';
 import { z } from 'zod';
-import { eq, asc, desc, ilike, or, and, gte, lte } from 'drizzle-orm';
+import { eq, asc, desc, ilike, or, and, gte, lte, inArray, sql } from 'drizzle-orm';
 import { GoogleGenAI } from '@google/genai';
 import { db } from '../db/index.ts';
 import { recordAiUsage } from './ai.ts';
@@ -28,12 +28,35 @@ import {
   customers,
   companySettings,
   modules,
+  supplierRestockOrders,
 } from '../db/schema.ts';
 import {
   enforcePermission,
+  hasPermission,
   logEmployeeAction,
   type AuthRequest,
 } from '../middleware/auth.ts';
+
+function enforceAccountingPermission(
+  req: AuthRequest,
+  res: express.Response,
+  action: 'read' | 'write' | 'delete'
+): boolean {
+  if (hasPermission(req, 'accounting', action) || hasPermission(req, 'settings', action)) {
+    return true;
+  }
+  const labels = { read: 'la consultation', write: 'la modification', delete: 'la suppression' };
+  res.status(403).json({
+    error: `Droits comptables insuffisants : votre rôle « ${req.employee?.roleName || 'Employé'} » n’autorise pas ${labels[action]} en comptabilité EBP.`,
+  });
+  return false;
+}
+
+async function getAccountingClosedUntil(): Promise<string> {
+  const [comp] = await db.select({ ws: companySettings.workspaceModulesConfig }).from(companySettings).limit(1);
+  const closed = (comp?.ws as Record<string, any> | undefined)?._accountingClosedUntil;
+  return typeof closed === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(closed) ? closed : '';
+}
 
 function parseId(raw: string | string[] | undefined): number | null {
   const val = Array.isArray(raw) ? raw[0] : raw;
@@ -726,9 +749,9 @@ export function createAdvancedAdminRouter() {
   });
 
   // =========================================================================
-  // 5. RECHERCHE GLOBALE INDEXÉE (SCALABLE MILLIERS DE RÉFÉRENCES)
+  // 5. RECHERCHE GLOBALE INDEXÉE & FILTRÉE PAR PERMISSIONS EMPLOYÉ
   // =========================================================================
-  router.get('/search', async (req, res) => {
+  router.get('/search', async (req: AuthRequest, res) => {
     const rawQ = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const limitRaw = Number(req.query.limit || 12);
     const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 12, 1), 50);
@@ -736,44 +759,82 @@ export function createAdvancedAdminRouter() {
       return res.json({ products: [], categories: [], suppliers: [], orders: [], customers: [], attributes: [] });
     }
     const pattern = `%${rawQ.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+    const canCatalog = hasPermission(req, 'catalog', 'read');
+    const canSuppliers = hasPermission(req, 'suppliers', 'read') || canCatalog;
+    const canOrders = hasPermission(req, 'orders', 'read');
+    const canCustomers = hasPermission(req, 'customers', 'read');
+
     try {
       const [prodRows, catRows, supRows, ordRows, custRows, attrRows] = await Promise.all([
-        db
-          .select({ id: products.id, sku: products.sku, ean13: products.ean13, salePriceTtc: products.salePriceTtc, depotLocation: products.depotLocation, translations: products.translations, isActive: products.isActive })
-          .from(products)
-          .where(or(ilike(products.sku, pattern), ilike(products.ean13, pattern), ilike(products.depotLocation, pattern)))
-          .limit(limit),
-        db
-          .select({ id: categories.id, name: categories.name, slug: categories.slug, isActive: categories.isActive })
-          .from(categories)
-          .where(or(ilike(categories.name, pattern), ilike(categories.slug, pattern)))
-          .limit(limit),
-        db
-          .select({ id: suppliers.id, name: suppliers.name, code: suppliers.code, currency: suppliers.currency, isActive: suppliers.isActive })
-          .from(suppliers)
-          .where(or(ilike(suppliers.name, pattern), ilike(suppliers.code, pattern)))
-          .limit(limit),
-        db
-          .select({ id: orders.id, reference: orders.reference, totalTtc: orders.totalTtc, trackingNumber: orders.trackingNumber, createdAt: orders.createdAt })
-          .from(orders)
-          .where(or(ilike(orders.reference, pattern), ilike(orders.trackingNumber, pattern)))
-          .limit(limit),
-        db
-          .select({ id: customers.id, firstName: customers.firstName, lastName: customers.lastName, email: customers.email, company: customers.company })
-          .from(customers)
-          .where(or(ilike(customers.email, pattern), ilike(customers.firstName, pattern), ilike(customers.lastName, pattern), ilike(customers.company, pattern)))
-          .limit(limit),
-        db
-          .select({ id: attributeValues.id, groupId: attributeValues.groupId, name: attributeValues.name, colorHex: attributeValues.colorHex })
-          .from(attributeValues)
-          .where(ilike(attributeValues.name, pattern))
-          .limit(limit),
+        canCatalog
+          ? db
+              .select({
+                id: products.id,
+                sku: products.sku,
+                supplierSku: products.supplierSku,
+                ean13: products.ean13,
+                salePriceTtc: products.salePriceTtc,
+                depotLocation: products.depotLocation,
+                translations: products.translations,
+                isActive: products.isActive,
+              })
+              .from(products)
+              .where(
+                or(
+                  ilike(products.sku, pattern),
+                  ilike(products.supplierSku, pattern),
+                  ilike(products.ean13, pattern),
+                  ilike(products.supplierEan13, pattern),
+                  ilike(products.manufacturerCode, pattern),
+                  ilike(products.supplierMpn, pattern),
+                  ilike(products.depotLocation, pattern),
+                  sql`coalesce(${products.translations}->'fr'->>'name', '') ILIKE ${pattern}`
+                )
+              )
+              .limit(limit)
+          : Promise.resolve([]),
+        canCatalog
+          ? db
+              .select({ id: categories.id, name: categories.name, slug: categories.slug, isActive: categories.isActive })
+              .from(categories)
+              .where(or(ilike(categories.name, pattern), ilike(categories.slug, pattern)))
+              .limit(limit)
+          : Promise.resolve([]),
+        canSuppliers
+          ? db
+              .select({ id: suppliers.id, name: suppliers.name, code: suppliers.code, currency: suppliers.currency, isActive: suppliers.isActive })
+              .from(suppliers)
+              .where(or(ilike(suppliers.name, pattern), ilike(suppliers.code, pattern)))
+              .limit(limit)
+          : Promise.resolve([]),
+        canOrders
+          ? db
+              .select({ id: orders.id, reference: orders.reference, totalTtc: orders.totalTtc, trackingNumber: orders.trackingNumber, createdAt: orders.createdAt })
+              .from(orders)
+              .where(or(ilike(orders.reference, pattern), ilike(orders.trackingNumber, pattern)))
+              .limit(limit)
+          : Promise.resolve([]),
+        canCustomers
+          ? db
+              .select({ id: customers.id, firstName: customers.firstName, lastName: customers.lastName, email: customers.email, company: customers.company })
+              .from(customers)
+              .where(or(ilike(customers.email, pattern), ilike(customers.firstName, pattern), ilike(customers.lastName, pattern), ilike(customers.company, pattern)))
+              .limit(limit)
+          : Promise.resolve([]),
+        canCatalog
+          ? db
+              .select({ id: attributeValues.id, groupId: attributeValues.groupId, name: attributeValues.name, colorHex: attributeValues.colorHex })
+              .from(attributeValues)
+              .where(ilike(attributeValues.name, pattern))
+              .limit(limit)
+          : Promise.resolve([]),
       ]);
 
       res.json({
         products: prodRows.map((p) => ({
           id: p.id,
           sku: p.sku,
+          supplierSku: p.supplierSku,
           ean13: p.ean13,
           name: (p.translations as Record<string, { name?: string }>)?.fr?.name || p.sku,
           salePriceTtc: p.salePriceTtc,
@@ -795,7 +856,15 @@ export function createAdvancedAdminRouter() {
   // =========================================================================
   // 6. MODULE COMPTABILITÉ EBP (/api/accounting/*)
   // =========================================================================
-  router.get('/accounting/overview', async (_req, res) => {
+  router.get('/accounting/overview', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'read')) return;
+    const rawPeriod = typeof req.query.period === 'string' && /^\d{4}-\d{2}$/.test(req.query.period.trim())
+      ? req.query.period.trim()
+      : '';
+    const periodCondition = rawPeriod
+      ? and(gte(accountingEntries.entryDate, `${rawPeriod}-01`), lte(accountingEntries.entryDate, `${rawPeriod}-31`))
+      : undefined;
+
     try {
       const [
         ebpMod,
@@ -807,53 +876,97 @@ export function createAdvancedAdminRouter() {
         bankLines,
         exportLogs,
         ebpMappings,
+        closedUntil,
+        aggRows,
+        balanceAggRows,
+        vatAggRows,
+        unsyncedOrdersRows,
+        unsyncedRestockRows,
       ] = await Promise.all([
         db.select().from(modules).where(eq(modules.code, 'ebp_accounting')).limit(1),
         db.select().from(accountingAccounts).orderBy(asc(accountingAccounts.accountNumber)),
         db.select().from(accountingJournals).orderBy(asc(accountingJournals.code)),
         db.select().from(accountingDocuments).orderBy(desc(accountingDocuments.createdAt)).limit(300),
-        db.select().from(accountingEntries).orderBy(desc(accountingEntries.entryDate), desc(accountingEntries.id)).limit(1000),
+        periodCondition
+          ? db.select().from(accountingEntries).where(periodCondition).orderBy(desc(accountingEntries.entryDate), desc(accountingEntries.id)).limit(1000)
+          : db.select().from(accountingEntries).orderBy(desc(accountingEntries.entryDate), desc(accountingEntries.id)).limit(1000),
         db.select().from(accountingBankStatements).orderBy(desc(accountingBankStatements.createdAt)).limit(100),
         db.select().from(accountingBankLines).orderBy(desc(accountingBankLines.txDate), asc(accountingBankLines.id)).limit(1500),
         db.select().from(accountingExportLogs).orderBy(desc(accountingExportLogs.createdAt)).limit(150),
         db.select().from(moduleMappings).where(eq(moduleMappings.moduleCode, 'ebp_accounting')).orderBy(asc(moduleMappings.id)),
+        getAccountingClosedUntil(),
+        // Agrégats SQL complets (sans limite à 1000 écritures)
+        db
+          .select({
+            entryCount: sql<number>`count(*)::int`,
+            pointedCount: sql<number>`coalesce(sum(case when ${accountingEntries.isPointed} then 1 else 0 end), 0)::int`,
+            totalDebit: sql<number>`coalesce(sum(${accountingEntries.debit}), 0)::double precision`,
+            totalCredit: sql<number>`coalesce(sum(${accountingEntries.credit}), 0)::double precision`,
+            totalSalesHt: sql<number>`coalesce(sum(case when ${accountingEntries.accountNumber} like '70%' then (${accountingEntries.credit} - ${accountingEntries.debit}) else 0 end), 0)::double precision`,
+            totalPurchasesHt: sql<number>`coalesce(sum(case when (${accountingEntries.accountNumber} like '60%' or ${accountingEntries.accountNumber} like '61%' or ${accountingEntries.accountNumber} like '62%') then (${accountingEntries.debit} - ${accountingEntries.credit}) else 0 end), 0)::double precision`,
+            vatCollected: sql<number>`coalesce(sum(case when ${accountingEntries.accountNumber} like '4457%' then (${accountingEntries.credit} - ${accountingEntries.debit}) else 0 end), 0)::double precision`,
+            vatDeductible: sql<number>`coalesce(sum(case when ${accountingEntries.accountNumber} like '4456%' then (${accountingEntries.debit} - ${accountingEntries.credit}) else 0 end), 0)::double precision`,
+          })
+          .from(accountingEntries)
+          .where(periodCondition),
+        db
+          .select({
+            accountNumber: accountingEntries.accountNumber,
+            accountLabel: sql<string>`max(${accountingEntries.accountLabel})`,
+            debit: sql<number>`coalesce(sum(${accountingEntries.debit}), 0)::double precision`,
+            credit: sql<number>`coalesce(sum(${accountingEntries.credit}), 0)::double precision`,
+          })
+          .from(accountingEntries)
+          .where(periodCondition)
+          .groupBy(accountingEntries.accountNumber)
+          .orderBy(asc(accountingEntries.accountNumber)),
+        db
+          .select({
+            rate: sql<number>`round(coalesce(${accountingEntries.vatRate}, 0)::numeric, 2)::double precision`,
+            baseHt: sql<number>`coalesce(sum(case when ${accountingEntries.accountNumber} like '70%' then (${accountingEntries.credit} - ${accountingEntries.debit}) else 0 end), 0)::double precision`,
+            vatCollected: sql<number>`coalesce(sum(case when ${accountingEntries.accountNumber} like '4457%' then (${accountingEntries.credit} - ${accountingEntries.debit}) else 0 end), 0)::double precision`,
+            vatDeductible: sql<number>`coalesce(sum(case when ${accountingEntries.accountNumber} like '4456%' then (${accountingEntries.debit} - ${accountingEntries.credit}) else 0 end), 0)::double precision`,
+          })
+          .from(accountingEntries)
+          .where(
+            and(
+              periodCondition,
+              or(
+                sql`${accountingEntries.accountNumber} like '70%'`,
+                sql`${accountingEntries.accountNumber} like '4457%'`,
+                sql`${accountingEntries.accountNumber} like '4456%'`
+              )
+            )
+          )
+          .groupBy(sql`round(coalesce(${accountingEntries.vatRate}, 0)::numeric, 2)`),
+        db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(orders)
+          .where(sql`${orders.totalTtc} > 0 and ${orders.id} not in (select distinct ${accountingEntries.orderId} from ${accountingEntries} where ${accountingEntries.orderId} is not null)`)
+          .catch(() => [{ cnt: 0 }]),
+        db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(supplierRestockOrders)
+          .where(sql`${supplierRestockOrders.status} not in ('brouillon', 'annulee') and ${supplierRestockOrders.totalTtc} > 0 and ('REST-' || ${supplierRestockOrders.orderNumber}) not in (select distinct ${accountingEntries.pieceRef} from ${accountingEntries} where ${accountingEntries.journalCode} = 'AC')`)
+          .catch(() => [{ cnt: 0 }]),
       ]);
 
-      // KPIs & French CA3 VAT summary
-      let totalSalesHt = 0;
-      let totalPurchasesHt = 0;
-      let vatCollected = 0;
-      let vatDeductible = 0;
-      let totalDebit = 0;
-      let totalCredit = 0;
-      let pointedCount = 0;
-      const vatByRate: Record<string, { rate: number; baseHt: number; vatCollected: number; vatDeductible: number }> = {};
-
-      for (const e of entries) {
-        totalDebit += Number(e.debit || 0);
-        totalCredit += Number(e.credit || 0);
-        if (e.isPointed) pointedCount++;
-        const acc = e.accountNumber || '';
-        const rateKey = String(Number(e.vatRate || 0));
-        if (acc.startsWith('70')) {
-          const ht = Number(e.credit || 0) - Number(e.debit || 0);
-          totalSalesHt += ht;
-          if (!vatByRate[rateKey]) vatByRate[rateKey] = { rate: Number(e.vatRate || 0), baseHt: 0, vatCollected: 0, vatDeductible: 0 };
-          vatByRate[rateKey].baseHt += ht;
-        } else if (acc.startsWith('60') || acc.startsWith('61') || acc.startsWith('62')) {
-          totalPurchasesHt += Number(e.debit || 0) - Number(e.credit || 0);
-        } else if (acc.startsWith('4457')) {
-          const v = Number(e.credit || 0) - Number(e.debit || 0);
-          vatCollected += v;
-          if (!vatByRate[rateKey]) vatByRate[rateKey] = { rate: Number(e.vatRate || 0), baseHt: 0, vatCollected: 0, vatDeductible: 0 };
-          vatByRate[rateKey].vatCollected += v;
-        } else if (acc.startsWith('4456')) {
-          const v = Number(e.debit || 0) - Number(e.credit || 0);
-          vatDeductible += v;
-          if (!vatByRate[rateKey]) vatByRate[rateKey] = { rate: Number(e.vatRate || 0), baseHt: 0, vatCollected: 0, vatDeductible: 0 };
-          vatByRate[rateKey].vatDeductible += v;
-        }
-      }
+      const agg = aggRows[0] || {
+        entryCount: 0,
+        pointedCount: 0,
+        totalDebit: 0,
+        totalCredit: 0,
+        totalSalesHt: 0,
+        totalPurchasesHt: 0,
+        vatCollected: 0,
+        vatDeductible: 0,
+      };
+      const totalDebit = Math.round(Number(agg.totalDebit || 0) * 100) / 100;
+      const totalCredit = Math.round(Number(agg.totalCredit || 0) * 100) / 100;
+      const totalSalesHt = Math.round(Number(agg.totalSalesHt || 0) * 100) / 100;
+      const totalPurchasesHt = Math.round(Number(agg.totalPurchasesHt || 0) * 100) / 100;
+      const vatCollected = Math.round(Number(agg.vatCollected || 0) * 100) / 100;
+      const vatDeductible = Math.round(Number(agg.vatDeductible || 0) * 100) / 100;
 
       const enrichedStatements = statements.map((st) => ({
         ...st,
@@ -869,26 +982,91 @@ export function createAdvancedAdminRouter() {
         bankStatements: enrichedStatements,
         exportLogs,
         mappings: ebpMappings,
+        closedUntil,
+        balanceRows: balanceAggRows.map((b) => {
+          const d = Math.round(Number(b.debit || 0) * 100) / 100;
+          const c = Math.round(Number(b.credit || 0) * 100) / 100;
+          return {
+            accountNumber: b.accountNumber,
+            accountLabel: b.accountLabel || b.accountNumber,
+            debit: d,
+            credit: c,
+            solde: Math.round((d - c) * 100) / 100,
+          };
+        }),
         summary: {
-          totalSalesHt: Math.round(totalSalesHt * 100) / 100,
-          totalPurchasesHt: Math.round(totalPurchasesHt * 100) / 100,
-          vatCollected: Math.round(vatCollected * 100) / 100,
-          vatDeductible: Math.round(vatDeductible * 100) / 100,
+          totalSalesHt,
+          totalPurchasesHt,
+          vatCollected,
+          vatDeductible,
           vatNetDue: Math.round((vatCollected - vatDeductible) * 100) / 100,
-          totalDebit: Math.round(totalDebit * 100) / 100,
-          totalCredit: Math.round(totalCredit * 100) / 100,
+          totalDebit,
+          totalCredit,
           isBalanced: Math.abs(totalDebit - totalCredit) < 0.02,
-          entryCount: entries.length,
-          pointedCount,
-          unpointedCount: entries.length - pointedCount,
+          entryCount: Number(agg.entryCount || 0),
+          pointedCount: Number(agg.pointedCount || 0),
+          unpointedCount: Math.max(0, Number(agg.entryCount || 0) - Number(agg.pointedCount || 0)),
           docsPendingValidation: docs.filter((d) => d.status === 'a_valider').length,
           bankLinesUnpointed: bankLines.filter((l) => !l.isPointed).length,
-          vatByRate: Object.values(vatByRate).sort((a, b) => b.rate - a.rate),
+          unsyncedOrdersCount: Number(unsyncedOrdersRows[0]?.cnt || 0),
+          unsyncedRestockCount: Number(unsyncedRestockRows[0]?.cnt || 0),
+          vatByRate: vatAggRows
+            .map((r) => ({
+              rate: Number(r.rate || 0),
+              baseHt: Math.round(Number(r.baseHt || 0) * 100) / 100,
+              vatCollected: Math.round(Number(r.vatCollected || 0) * 100) / 100,
+              vatDeductible: Math.round(Number(r.vatDeductible || 0) * 100) / 100,
+            }))
+            .filter((r) => r.baseHt !== 0 || r.vatCollected !== 0 || r.vatDeductible !== 0)
+            .sort((a, b) => b.rate - a.rate),
         },
       });
     } catch (e) {
       console.error('Accounting overview error:', e);
       res.status(500).json({ error: 'Erreur chargement du module Comptabilité EBP.' });
+    }
+  });
+
+  // Verrouillage / clôture mensuelle ou annuelle des périodes comptables
+  router.put('/accounting/period-lock', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z.object({
+      closedUntil: z.union([z.literal(''), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]),
+    }).safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Date de clôture invalide (format AAAA-MM-JJ requis).' });
+    try {
+      const currentClosed = await getAccountingClosedUntil();
+      if (currentClosed && (!s.data.closedUntil || s.data.closedUntil < currentClosed) && !req.employee?.isSuperAdmin) {
+        return res.status(403).json({
+          error: 'Seul un Super Administrateur peut déverrouiller ou reculer une période déjà clôturée.',
+        });
+      }
+      const [comp] = await db.select().from(companySettings).limit(1);
+      if (!comp) return res.status(404).json({ error: 'Paramètres société introuvables.' });
+      const wsCfg = ((comp.workspaceModulesConfig || {}) as Record<string, any>);
+      await db
+        .update(companySettings)
+        .set({
+          workspaceModulesConfig: {
+            ...wsCfg,
+            _accountingClosedUntil: s.data.closedUntil,
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(companySettings.id, comp.id));
+
+      await logEmployeeAction(
+        req,
+        'period_lock',
+        'accounting',
+        s.data.closedUntil
+          ? `Période comptable verrouillée jusqu'au ${s.data.closedUntil}`
+          : 'Verrouillage de période comptable retiré par Super Admin'
+      );
+      res.json({ closedUntil: s.data.closedUntil });
+    } catch (e) {
+      console.error('Period lock error:', e);
+      res.status(500).json({ error: 'Erreur mise à jour de la clôture comptable.' });
     }
   });
 
@@ -904,7 +1082,7 @@ export function createAdvancedAdminRouter() {
   });
 
   router.post('/accounting/accounts', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const s = accountSchema.safeParse(req.body);
     if (!s.success) return res.status(400).json({ error: 'Compte comptable invalide.' });
     try {
@@ -924,7 +1102,7 @@ export function createAdvancedAdminRouter() {
   });
 
   router.put('/accounting/accounts/:id', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     const s = accountSchema.partial().safeParse(req.body);
@@ -940,7 +1118,7 @@ export function createAdvancedAdminRouter() {
   });
 
   router.delete('/accounting/accounts/:id', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'delete')) return;
+    if (!enforceAccountingPermission(req, res, 'delete')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     try {
@@ -962,7 +1140,7 @@ export function createAdvancedAdminRouter() {
   });
 
   router.post('/accounting/journals', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const s = journalSchema.safeParse(req.body);
     if (!s.success) return res.status(400).json({ error: 'Journal invalide.' });
     try {
@@ -979,7 +1157,7 @@ export function createAdvancedAdminRouter() {
   });
 
   router.delete('/accounting/journals/:id', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'delete')) return;
+    if (!enforceAccountingPermission(req, res, 'delete')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     try {
@@ -991,7 +1169,7 @@ export function createAdvancedAdminRouter() {
     }
   });
 
-  // Entries CRUD & Pointage / Lettrage
+  // Entries CRUD, Saisie de Pièce Multi-lignes Équilibrée & Pointage / Lettrage
   const entrySchema = z.object({
     entryNumber: z.string().max(40).default(''),
     journalCode: z.string().min(1).max(10).default('VE'),
@@ -1010,10 +1188,16 @@ export function createAdvancedAdminRouter() {
   });
 
   router.post('/accounting/entries', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const s = entrySchema.safeParse(req.body);
     if (!s.success) return res.status(400).json({ error: 'Écriture comptable invalide.' });
     try {
+      const closedUntil = await getAccountingClosedUntil();
+      if (closedUntil && s.data.entryDate <= closedUntil) {
+        return res.status(409).json({
+          error: `Impossible de saisir une écriture au ${s.data.entryDate} : la période est clôturée jusqu'au ${closedUntil}.`,
+        });
+      }
       const [row] = await db.insert(accountingEntries).values({
         ...s.data,
         entryNumber: s.data.entryNumber || `EC-${Date.now().toString().slice(-6)}`,
@@ -1028,15 +1212,98 @@ export function createAdvancedAdminRouter() {
     }
   });
 
+  // Saisie d'une pièce complète multi-lignes avec contrôle strict Débit == Crédit
+  router.post('/accounting/entries/piece', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const s = z.object({
+      journalCode: z.string().min(1).max(10).default('OD'),
+      entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      pieceRef: z.string().max(80).default(''),
+      lines: z.array(
+        z.object({
+          accountNumber: z.string().min(3).max(20),
+          accountLabel: z.string().max(160).default(''),
+          auxiliaryAccount: z.string().max(40).default(''),
+          label: z.string().min(1).max(220),
+          debit: z.number().min(0).default(0),
+          credit: z.number().min(0).default(0),
+          vatRate: z.number().min(0).max(100).default(0),
+        })
+      ).min(2).max(50),
+    }).safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Pièce comptable invalide (minimum 2 lignes).' });
+
+    const totalDebit = Math.round(s.data.lines.reduce((acc, l) => acc + Number(l.debit || 0), 0) * 100) / 100;
+    const totalCredit = Math.round(s.data.lines.reduce((acc, l) => acc + Number(l.credit || 0), 0) * 100) / 100;
+    if (totalDebit <= 0 || Math.abs(totalDebit - totalCredit) >= 0.01) {
+      return res.status(400).json({
+        error: `Pièce déséquilibrée : Débit (${totalDebit.toFixed(2)} €) ≠ Crédit (${totalCredit.toFixed(2)} €).`,
+      });
+    }
+
+    try {
+      const closedUntil = await getAccountingClosedUntil();
+      if (closedUntil && s.data.entryDate <= closedUntil) {
+        return res.status(409).json({
+          error: `Période clôturée jusqu'au ${closedUntil} — saisie impossible à cette date.`,
+        });
+      }
+      const journalCode = s.data.journalCode.trim().toUpperCase();
+      const entryNumber = `${journalCode}-${Date.now().toString().slice(-6)}`;
+      const pieceRef = s.data.pieceRef.trim() || entryNumber;
+      const actor = getActorName(req);
+
+      const inserted = await db
+        .insert(accountingEntries)
+        .values(
+          s.data.lines.map((l) => ({
+            entryNumber,
+            journalCode,
+            entryDate: s.data.entryDate,
+            accountNumber: l.accountNumber.trim(),
+            accountLabel: l.accountLabel.trim(),
+            auxiliaryAccount: l.auxiliaryAccount.trim(),
+            label: l.label.trim(),
+            pieceRef,
+            debit: Math.round(Number(l.debit || 0) * 100) / 100,
+            credit: Math.round(Number(l.credit || 0) * 100) / 100,
+            vatRate: Number(l.vatRate || 0),
+            currency: 'EUR',
+            status: 'valide' as const,
+            createdBy: actor,
+          }))
+        )
+        .returning();
+
+      await logEmployeeAction(
+        req,
+        'create_piece',
+        'accounting_entry',
+        `Pièce équilibrée ${entryNumber} (${inserted.length} lignes, ${totalDebit.toFixed(2)} €)`
+      );
+      res.status(201).json({ entryNumber, totalDebit, totalCredit, lines: inserted });
+    } catch (e) {
+      console.error('Create piece error:', e);
+      res.status(500).json({ error: 'Erreur lors de la création de la pièce comptable.' });
+    }
+  });
+
   router.put('/accounting/entries/:id', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     const s = entrySchema.partial().safeParse(req.body);
     if (!s.success) return res.status(400).json({ error: 'Données invalides.' });
     try {
+      const [existing] = await db.select().from(accountingEntries).where(eq(accountingEntries.id, id)).limit(1);
+      if (!existing) return res.status(404).json({ error: 'Écriture introuvable.' });
+      const closedUntil = await getAccountingClosedUntil();
+      if (existing.status === 'exporte' || (closedUntil && existing.entryDate <= closedUntil)) {
+        return res.status(409).json({
+          error: 'Écriture verrouillée (déjà exportée en FEC/EBP ou période clôturée). Créez une écriture de contrepassation.',
+        });
+      }
       const [row] = await db.update(accountingEntries).set(s.data).where(eq(accountingEntries.id, id)).returning();
-      if (!row) return res.status(404).json({ error: 'Écriture introuvable.' });
       res.json(row);
     } catch (e) {
       console.error(e);
@@ -1045,7 +1312,7 @@ export function createAdvancedAdminRouter() {
   });
 
   router.post('/accounting/entries/:id/point', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     const s = z.object({
@@ -1069,11 +1336,20 @@ export function createAdvancedAdminRouter() {
   });
 
   router.delete('/accounting/entries/:id', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'delete')) return;
+    if (!enforceAccountingPermission(req, res, 'delete')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     try {
+      const [existing] = await db.select().from(accountingEntries).where(eq(accountingEntries.id, id)).limit(1);
+      if (!existing) return res.status(404).json({ error: 'Écriture introuvable.' });
+      const closedUntil = await getAccountingClosedUntil();
+      if (existing.status === 'exporte' || (closedUntil && existing.entryDate <= closedUntil)) {
+        return res.status(409).json({
+          error: 'Suppression bloquée : cette écriture est déjà exportée ou appartient à une période clôturée.',
+        });
+      }
       await db.delete(accountingEntries).where(eq(accountingEntries.id, id));
+      await logEmployeeAction(req, 'delete', 'accounting_entry', `Écriture supprimée : ${existing.journalCode} ${existing.accountNumber} (${existing.entryDate})`);
       res.json({ deleted: true });
     } catch (e) {
       console.error(e);
@@ -1081,39 +1357,64 @@ export function createAdvancedAdminRouter() {
     }
   });
 
-  // Auto-generate balanced VE entries from Orders using EBP mappings
+  // Auto-generate balanced VE entries from Orders using real multi-rate orderItems VAT & EBP mappings
   router.post('/accounting/entries/sync-orders', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     try {
-      const [allOrders, existingEntries, ebpMappings] = await Promise.all([
-        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(500),
+      const [allOrders, allOrderItems, existingEntries, ebpMappings, closedUntil] = await Promise.all([
+        db.select().from(orders).orderBy(asc(orders.createdAt)),
+        db.select().from(orderItems),
         db.select({ orderId: accountingEntries.orderId }).from(accountingEntries),
         db.select().from(moduleMappings).where(eq(moduleMappings.moduleCode, 'ebp_accounting')),
+        getAccountingClosedUntil(),
       ]);
       const alreadySynced = new Set(existingEntries.map((e) => e.orderId).filter(Boolean));
       const mapGet = (key: string, fallback: string) =>
         ebpMappings.find((m) => m.localKey === key && m.isActive)?.remoteKey || fallback;
 
+      const itemsByOrderId = new Map<number, Array<typeof orderItems.$inferSelect>>();
+      for (const it of allOrderItems) {
+        const list = itemsByOrderId.get(it.orderId) || [];
+        list.push(it);
+        itemsByOrderId.set(it.orderId, list);
+      }
+
       const clientAcc = mapGet('client_default', '411000');
-      const salesAcc20 = mapGet('sale_vat_20', '707100');
       const shippingAcc = mapGet('shipping_revenue', '708500');
-      const vatAcc20 = mapGet('vat_collected_20', '445712');
+
+      const salesAccForRate = (rate: number) => {
+        if (Math.abs(rate - 20) < 0.05) return mapGet('sale_vat_20', '707100');
+        if (Math.abs(rate - 10) < 0.05) return mapGet('sale_vat_10', '707200');
+        if (Math.abs(rate - 5.5) < 0.05) return mapGet('sale_vat_55', '707300');
+        if (rate === 0) return mapGet('sale_vat_0', '707900');
+        return mapGet('sale_vat_20', '707100');
+      };
+      const vatAccForRate = (rate: number) => {
+        if (Math.abs(rate - 20) < 0.05) return mapGet('vat_collected_20', '445712');
+        if (Math.abs(rate - 10) < 0.05) return mapGet('vat_collected_10', '445711');
+        if (Math.abs(rate - 5.5) < 0.05) return mapGet('vat_collected_55', '445713');
+        return '445710';
+      };
 
       let createdOrders = 0;
       let createdLines = 0;
+      let skippedClosed = 0;
       const actor = getActorName(req);
 
       for (const ord of allOrders) {
         if (alreadySynced.has(ord.id)) continue;
         const totalTtc = Math.round(Number(ord.totalTtc || 0) * 100) / 100;
         if (totalTtc <= 0) continue;
-        const shippingHt = Math.round(Number(ord.shippingHt || 0) * 100) / 100;
-        const goodsHt = Math.max(0, Math.round(Number(ord.subtotalHt || totalTtc / 1.2 - shippingHt) * 100) / 100);
-        const vatAmount = Math.max(0, Math.round((totalTtc - goodsHt - shippingHt) * 100) / 100);
         const entryDate = (ord.createdAt ? new Date(ord.createdAt) : new Date()).toISOString().slice(0, 10);
+        if (closedUntil && entryDate <= closedUntil) {
+          skippedClosed += 1;
+          continue;
+        }
         const pieceNum = `VE-${ord.reference}`;
+        const shippingHt = Math.round(Number(ord.shippingHt || 0) * 100) / 100;
+        const ordItems = itemsByOrderId.get(ord.id) || [];
 
-        const lines = [
+        const lines: Array<typeof accountingEntries.$inferInsert> = [
           {
             entryNumber: pieceNum,
             journalCode: 'VE',
@@ -1130,23 +1431,72 @@ export function createAdvancedAdminRouter() {
             status: 'valide',
             createdBy: actor,
           },
-          {
+        ];
+
+        const htByRate = new Map<number, number>();
+        const vatByRateMap = new Map<number, number>();
+        let itemsHtSum = 0;
+
+        for (const it of ordItems) {
+          const r = Number(it.taxRate ?? 20);
+          const lineHt = Math.round(Number(it.unitPriceHt || 0) * Number(it.quantity || 1) * 100) / 100;
+          const lineTtc = Math.round(Number(it.unitPriceTtc || 0) * Number(it.quantity || 1) * 100) / 100;
+          const lineVat = Math.max(0, Math.round((lineTtc - lineHt) * 100) / 100);
+          itemsHtSum += lineHt;
+          htByRate.set(r, (htByRate.get(r) || 0) + lineHt);
+          vatByRateMap.set(r, (vatByRateMap.get(r) || 0) + lineVat);
+        }
+
+        if (ordItems.length === 0 || itemsHtSum <= 0) {
+          const goodsHt = Math.max(0, Math.round(Number(ord.subtotalHt || totalTtc / 1.2 - shippingHt) * 100) / 100);
+          const vatAmt = Math.max(0, Math.round((totalTtc - goodsHt - shippingHt) * 100) / 100);
+          const rate = goodsHt + shippingHt > 0 ? Math.round((vatAmt / (goodsHt + shippingHt)) * 1000) / 10 : 20;
+          const normRate = Math.abs(rate - 20) < 1 ? 20 : Math.abs(rate - 10) < 1 ? 10 : Math.abs(rate - 5.5) < 0.8 ? 5.5 : rate === 0 ? 0 : 20;
+          htByRate.set(normRate, goodsHt);
+          vatByRateMap.set(normRate, vatAmt);
+        } else {
+          // Ajoute la TVA port et ajuste l'arrondi centime sur la tranche TVA principale pour équilibre strict D == C
+          const sumGoodsHt = Math.round(Array.from(htByRate.values()).reduce((a, b) => a + b, 0) * 100) / 100;
+          const sumItemsVat = Math.round(Array.from(vatByRateMap.values()).reduce((a, b) => a + b, 0) * 100) / 100;
+          const remainingDelta = Math.round((totalTtc - sumGoodsHt - shippingHt - sumItemsVat) * 100) / 100;
+          if (Math.abs(remainingDelta) >= 0.01) {
+            const topRate = Array.from(htByRate.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 20;
+            if (remainingDelta < -0.02) {
+              // Remise / code promo appliqué sur la commande : ajustement proportionnel HT/TVA
+              const ratio = sumGoodsHt + shippingHt > 0 ? (ord.subtotalHt || sumGoodsHt) / sumGoodsHt : 1;
+              for (const [r, val] of htByRate.entries()) {
+                htByRate.set(r, Math.round(val * ratio * 100) / 100);
+              }
+              const adjGoods = Math.round(Array.from(htByRate.values()).reduce((a, b) => a + b, 0) * 100) / 100;
+              const expectedVat = Math.max(0, Math.round((totalTtc - adjGoods - shippingHt) * 100) / 100);
+              vatByRateMap.clear();
+              vatByRateMap.set(topRate, expectedVat);
+            } else {
+              vatByRateMap.set(topRate, Math.max(0, Math.round(((vatByRateMap.get(topRate) || 0) + remainingDelta) * 100) / 100));
+            }
+          }
+        }
+
+        for (const [rate, ht] of htByRate.entries()) {
+          const roundedHt = Math.round(ht * 100) / 100;
+          if (roundedHt <= 0) continue;
+          lines.push({
             entryNumber: pieceNum,
             journalCode: 'VE',
             entryDate,
-            accountNumber: salesAcc20,
-            accountLabel: 'Ventes marchandises 20%',
+            accountNumber: salesAccForRate(rate),
+            accountLabel: `Ventes marchandises ${rate}%`,
             auxiliaryAccount: '',
-            label: `Produits HT ${ord.reference}`,
+            label: `Produits HT (${rate}%) ${ord.reference}`,
             pieceRef: ord.reference,
             debit: 0,
-            credit: goodsHt,
-            vatRate: 20,
+            credit: roundedHt,
+            vatRate: rate,
             orderId: ord.id,
             status: 'valide',
             createdBy: actor,
-          },
-        ];
+          });
+        }
 
         if (shippingHt > 0) {
           lines.push({
@@ -1167,23 +1517,32 @@ export function createAdvancedAdminRouter() {
           });
         }
 
-        if (vatAmount > 0) {
+        for (const [rate, vAmt] of vatByRateMap.entries()) {
+          const roundedVat = Math.round(vAmt * 100) / 100;
+          if (roundedVat <= 0) continue;
           lines.push({
             entryNumber: pieceNum,
             journalCode: 'VE',
             entryDate,
-            accountNumber: vatAcc20,
-            accountLabel: 'TVA collectée 20%',
+            accountNumber: vatAccForRate(rate),
+            accountLabel: `TVA collectée ${rate}%`,
             auxiliaryAccount: '',
-            label: `TVA 20% ${ord.reference}`,
+            label: `TVA ${rate}% ${ord.reference}`,
             pieceRef: ord.reference,
             debit: 0,
-            credit: vatAmount,
-            vatRate: 20,
+            credit: roundedVat,
+            vatRate: rate,
             orderId: ord.id,
             status: 'valide',
             createdBy: actor,
           });
+        }
+
+        // Garantit un équilibre parfait au centime près sur la pièce VE
+        const sumCred = Math.round(lines.reduce((s, l) => s + Number(l.credit || 0), 0) * 100) / 100;
+        const diff = Math.round((totalTtc - sumCred) * 100) / 100;
+        if (Math.abs(diff) >= 0.01 && lines.length > 1) {
+          lines[1].credit = Math.max(0, Math.round((Number(lines[1].credit || 0) + diff) * 100) / 100);
         }
 
         await db.insert(accountingEntries).values(lines);
@@ -1191,17 +1550,182 @@ export function createAdvancedAdminRouter() {
         createdLines += lines.length;
       }
 
-      await logEmployeeAction(req, 'sync', 'accounting_entries', `Synchronisation commandes -> Compta EBP : ${createdOrders} commande(s), ${createdLines} lignes`);
-      res.json({ createdOrders, createdLines });
+      await logEmployeeAction(
+        req,
+        'sync',
+        'accounting_entries',
+        `Synchronisation commandes (VE) : ${createdOrders} commande(s), ${createdLines} lignes${skippedClosed > 0 ? ` (${skippedClosed} ignorée(s) car période clôturée)` : ''}`
+      );
+      res.json({ createdOrders, createdLines, skippedClosed });
     } catch (e) {
       console.error(e);
       res.status(500).json({ error: 'Erreur synchronisation des commandes en comptabilité.' });
     }
   });
 
+  // Auto-generate balanced AC entries from Supplier Restock Orders
+  router.post('/accounting/entries/sync-purchases', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    try {
+      const [restocks, existingAc, ebpMappings, closedUntil] = await Promise.all([
+        db.select().from(supplierRestockOrders).orderBy(asc(supplierRestockOrders.createdAt)),
+        db.select({ pieceRef: accountingEntries.pieceRef }).from(accountingEntries).where(eq(accountingEntries.journalCode, 'AC')),
+        db.select().from(moduleMappings).where(eq(moduleMappings.moduleCode, 'ebp_accounting')),
+        getAccountingClosedUntil(),
+      ]);
+
+      const syncedRefs = new Set(existingAc.map((e) => e.pieceRef).filter(Boolean));
+      const mapGet = (key: string, fallback: string) =>
+        ebpMappings.find((m) => m.localKey === key && m.isActive)?.remoteKey || fallback;
+
+      const supplierAcc = mapGet('supplier_default', '401000');
+      const purchaseAcc = mapGet('purchase_goods', '607000');
+      const freightAcc = mapGet('purchase_freight', '624100');
+      const vatDedAcc = mapGet('vat_deductible', '445660');
+
+      let createdRestocks = 0;
+      let createdLines = 0;
+      let skippedClosed = 0;
+      const actor = getActorName(req);
+
+      for (const ro of restocks) {
+        if (ro.status === 'brouillon' || ro.status === 'annulee') continue;
+        const pieceRef = `REST-${ro.orderNumber}`;
+        if (syncedRefs.has(pieceRef)) continue;
+        const totalTtc = Math.round(Number(ro.totalTtc || 0) * 100) / 100;
+        if (totalTtc <= 0) continue;
+
+        const baseDate = ro.orderedAt || ro.receivedAt || ro.createdAt || new Date();
+        const entryDate = new Date(baseDate).toISOString().slice(0, 10);
+        if (closedUntil && entryDate <= closedUntil) {
+          skippedClosed += 1;
+          continue;
+        }
+
+        const goodsHt = Math.round(Number(ro.itemsTotalHt || 0) * 100) / 100;
+        const freightHt = Math.round((Number(ro.shippingCostHt || 0) + Number(ro.otherFeesHt || 0)) * 100) / 100;
+        const taxTotal = Math.max(0, Math.round(Number(ro.taxTotal || (totalTtc - goodsHt - freightHt)) * 100) / 100);
+        const auxCode = ro.supplierCode
+          ? `FOU-${ro.supplierCode.slice(0, 12).toUpperCase()}`
+          : ro.supplierId
+            ? `FOU${String(ro.supplierId).padStart(4, '0')}`
+            : 'FOUDIV';
+        const pieceNum = `AC-${ro.orderNumber}`;
+
+        const lines: Array<typeof accountingEntries.$inferInsert> = [];
+        if (goodsHt > 0) {
+          lines.push({
+            entryNumber: pieceNum,
+            journalCode: 'AC',
+            entryDate,
+            accountNumber: purchaseAcc,
+            accountLabel: 'Achats de marchandises',
+            auxiliaryAccount: '',
+            label: `Achat ${ro.supplierName} (${ro.orderNumber})`,
+            pieceRef,
+            debit: goodsHt,
+            credit: 0,
+            vatRate: Number(ro.vatRate || 20),
+            status: 'valide',
+            createdBy: actor,
+          });
+        }
+        if (freightHt > 0) {
+          lines.push({
+            entryNumber: pieceNum,
+            journalCode: 'AC',
+            entryDate,
+            accountNumber: freightAcc,
+            accountLabel: 'Transports sur achats',
+            auxiliaryAccount: '',
+            label: `Frais port/approche ${ro.orderNumber}`,
+            pieceRef,
+            debit: freightHt,
+            credit: 0,
+            vatRate: Number(ro.shippingVatRate || 20),
+            status: 'valide',
+            createdBy: actor,
+          });
+        }
+        if (taxTotal > 0) {
+          lines.push({
+            entryNumber: pieceNum,
+            journalCode: 'AC',
+            entryDate,
+            accountNumber: vatDedAcc,
+            accountLabel: 'TVA déductible sur biens et services',
+            auxiliaryAccount: '',
+            label: `TVA déductible ${ro.orderNumber}`,
+            pieceRef,
+            debit: taxTotal,
+            credit: 0,
+            vatRate: Number(ro.vatRate || 20),
+            status: 'valide',
+            createdBy: actor,
+          });
+        }
+
+        const debSum = Math.round(lines.reduce((s, l) => s + Number(l.debit || 0), 0) * 100) / 100;
+        const delta = Math.round((totalTtc - debSum) * 100) / 100;
+        if (Math.abs(delta) >= 0.01) {
+          if (lines.length > 0) {
+            lines[0].debit = Math.max(0, Math.round((Number(lines[0].debit || 0) + delta) * 100) / 100);
+          } else {
+            lines.push({
+              entryNumber: pieceNum,
+              journalCode: 'AC',
+              entryDate,
+              accountNumber: purchaseAcc,
+              accountLabel: 'Achats de marchandises',
+              auxiliaryAccount: '',
+              label: `Achat ${ro.supplierName} (${ro.orderNumber})`,
+              pieceRef,
+              debit: totalTtc,
+              credit: 0,
+              vatRate: 0,
+              status: 'valide',
+              createdBy: actor,
+            });
+          }
+        }
+
+        lines.push({
+          entryNumber: pieceNum,
+          journalCode: 'AC',
+          entryDate,
+          accountNumber: supplierAcc,
+          accountLabel: 'Fournisseurs',
+          auxiliaryAccount: auxCode,
+          label: `Fournisseur ${ro.supplierName} (${ro.orderNumber})`,
+          pieceRef,
+          debit: 0,
+          credit: totalTtc,
+          vatRate: 0,
+          status: 'valide',
+          createdBy: actor,
+        });
+
+        await db.insert(accountingEntries).values(lines);
+        createdRestocks += 1;
+        createdLines += lines.length;
+      }
+
+      await logEmployeeAction(
+        req,
+        'sync_purchases',
+        'accounting_entries',
+        `Synchronisation achats fournisseurs (AC) : ${createdRestocks} commande(s), ${createdLines} lignes`
+      );
+      res.json({ createdRestocks, createdLines, skippedClosed });
+    } catch (e) {
+      console.error('Sync purchases error:', e);
+      res.status(500).json({ error: 'Erreur synchronisation des achats fournisseurs en comptabilité.' });
+    }
+  });
+
   // Accounting Documents (Scan IA optionnel + manuel)
   router.post('/accounting/documents/scan-ai', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const s = z.object({
       fileName: z.string().default('piece.pdf'),
       fileDataUrl: z.string().default(''),
@@ -1288,7 +1812,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
   });
 
   router.post('/accounting/documents', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const s = z.object({
       docCategory: z.enum([
         'facture_achat',
@@ -1375,7 +1899,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
   });
 
   router.post('/accounting/documents/:id/validate', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     try {
@@ -1415,7 +1939,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
   });
 
   router.post('/accounting/documents/:id/point', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     const isPointed = Boolean(req.body?.isPointed);
@@ -1433,7 +1957,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
   });
 
   router.delete('/accounting/documents/:id', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'delete')) return;
+    if (!enforceAccountingPermission(req, res, 'delete')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     try {
@@ -1447,7 +1971,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
 
   // Bank Statements & Reconciliation
   router.post('/accounting/bank-statements', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const s = z.object({
       bankName: z.string().min(1).max(120),
       iban: z.string().max(48).default(''),
@@ -1511,7 +2035,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
   });
 
   router.post('/accounting/bank-lines/:id/point', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     const s = z.object({
@@ -1536,8 +2060,124 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
     }
   });
 
+  // Rapprochement bancaire automatique intelligent (montant ±0,02 €, date ±14j, référence/libellé)
+  router.post('/accounting/bank-statements/:id/auto-match', async (req: AuthRequest, res) => {
+    if (!enforceAccountingPermission(req, res, 'write')) return;
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'ID relevé invalide.' });
+    const applyMatches = Boolean(req.body?.apply);
+    try {
+      const [lines, entries] = await Promise.all([
+        db.select().from(accountingBankLines).where(and(eq(accountingBankLines.statementId, id), eq(accountingBankLines.isPointed, false))),
+        db.select().from(accountingEntries).where(eq(accountingEntries.isPointed, false)),
+      ]);
+
+      const usedEntryIds = new Set<number>();
+      const suggestions: Array<{
+        bankLineId: number;
+        bankDate: string;
+        bankLabel: string;
+        amount: number;
+        entryId: number;
+        entryDate: string;
+        entryLabel: string;
+        pieceRef: string;
+        score: number;
+      }> = [];
+
+      const toTime = (d: string) => {
+        const iso = /^\d{2}\/\d{2}\/\d{4}$/.test(d) ? `${d.slice(6, 10)}-${d.slice(3, 5)}-${d.slice(0, 2)}` : d;
+        const t = new Date(iso).getTime();
+        return Number.isFinite(t) ? t : 0;
+      };
+
+      for (const bl of lines) {
+        const absAmt = Math.abs(Number(bl.amount || 0));
+        if (absAmt <= 0) continue;
+        const isInflow = Number(bl.amount) > 0;
+        const blTime = toTime(bl.txDate);
+        const blWords = `${bl.label} ${bl.reference}`.toLowerCase().split(/\W+/).filter((w) => w.length >= 3);
+
+        let best: { entry: typeof accountingEntries.$inferSelect; score: number } | null = null;
+        for (const ent of entries) {
+          if (usedEntryIds.has(ent.id)) continue;
+          const entAmt = isInflow ? Number(ent.debit || 0) : Number(ent.credit || 0);
+          if (Math.abs(entAmt - absAmt) > 0.02) continue;
+
+          const entTime = toTime(ent.entryDate);
+          const dayDiff = blTime && entTime ? Math.abs(blTime - entTime) / 86400_000 : 7;
+          if (dayDiff > 14) continue;
+
+          let score = 60 + Math.max(0, 20 - Math.round(dayDiff));
+          const entHaystack = `${ent.label} ${ent.pieceRef} ${ent.entryNumber}`.toLowerCase();
+          if (bl.reference && entHaystack.includes(bl.reference.toLowerCase())) score += 20;
+          else if (blWords.some((w) => entHaystack.includes(w))) score += 10;
+
+          if (!best || score > best.score) {
+            best = { entry: ent, score };
+          }
+        }
+
+        if (best) {
+          usedEntryIds.add(best.entry.id);
+          suggestions.push({
+            bankLineId: bl.id,
+            bankDate: bl.txDate,
+            bankLabel: bl.label,
+            amount: bl.amount,
+            entryId: best.entry.id,
+            entryDate: best.entry.entryDate,
+            entryLabel: best.entry.label,
+            pieceRef: best.entry.pieceRef || best.entry.entryNumber,
+            score: Math.min(100, best.score),
+          });
+        }
+      }
+
+      let matchedCount = 0;
+      if (applyMatches && suggestions.length > 0) {
+        const actor = getActorName(req);
+        const now = new Date();
+        for (const m of suggestions) {
+          await Promise.all([
+            db
+              .update(accountingBankLines)
+              .set({
+                isPointed: true,
+                matchedEntryId: m.entryId,
+                pointedBy: actor,
+                pointedAt: now,
+                notes: `Rapproché auto (${m.score}%)`,
+              })
+              .where(eq(accountingBankLines.id, m.bankLineId)),
+            db
+              .update(accountingEntries)
+              .set({
+                isPointed: true,
+                pointedBy: actor,
+                pointedAt: now,
+              })
+              .where(eq(accountingEntries.id, m.entryId)),
+          ]);
+          matchedCount += 1;
+        }
+        await logEmployeeAction(
+          req,
+          'auto_match',
+          'accounting_bank',
+          `Rapprochement bancaire auto relevé #${id} : ${matchedCount} ligne(s) rapprochée(s)`
+        );
+      }
+
+      res.json({ matchedCount, suggestions });
+    } catch (e) {
+      console.error('Bank auto-match error:', e);
+      res.status(500).json({ error: 'Erreur lors du rapprochement bancaire automatique.' });
+    }
+  });
+
   router.delete('/accounting/bank-statements/:id', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'delete')) return;
+    if (!enforceAccountingPermission(req, res, 'delete')) return;
     const id = parseId(req.params.id);
     if (!id) return res.status(400).json({ error: 'ID invalide.' });
     try {
@@ -1551,7 +2191,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
 
   // Exports EBP OpenLine CSV, EBP TXT, FEC DGFiP
   router.get('/accounting/export', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'read')) return;
+    if (!enforceAccountingPermission(req, res, 'read')) return;
     const format = typeof req.query.format === 'string' ? req.query.format : 'ebp_csv';
     const start = typeof req.query.start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.start) ? req.query.start : '';
     const end = typeof req.query.end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.end) ? req.query.end : '';
@@ -1671,7 +2311,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
 
   // Audit de conformité FEC DGFiP (art. A.47 A-1 LPF)
   router.get('/accounting/fec/validate', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'read')) return;
+    if (!enforceAccountingPermission(req, res, 'read')) return;
     try {
       const [compRow] = await db.select().from(companySettings).limit(1);
       const [ebpRow] = await db.select().from(modules).where(eq(modules.code, 'ebp_accounting')).limit(1);
@@ -1734,7 +2374,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
 
   // Factur-X & e-Invoicing B2B — Liste des factures / commandes éligibles
   router.get('/accounting/facturx/orders', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'read')) return;
+    if (!enforceAccountingPermission(req, res, 'read')) return;
     try {
       const [compRow] = await db.select().from(companySettings).limit(1);
       const [ebpRow] = await db.select().from(modules).where(eq(modules.code, 'ebp_accounting')).limit(1);
@@ -1792,7 +2432,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown) avec ces clés exactes :
 
   // Factur-X & e-Invoicing B2B — Génération XML CII EN 16931 / Basic WL / Extended
   router.post('/accounting/facturx/generate', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const s = z.object({
       orderId: z.number().int().positive(),
       profile: z.enum(['EN16931', 'BASIC_WL', 'EXTENDED']).default('EN16931'),
@@ -2019,7 +2659,7 @@ ${lineItemsXml}
 
   // Log client-side generated PDF exports (TVA CA3, Inventaire valorisé)
   router.post('/accounting/export-logs', async (req: AuthRequest, res) => {
-    if (!enforcePermission(req, res, 'settings', 'write')) return;
+    if (!enforceAccountingPermission(req, res, 'write')) return;
     const s = z.object({
       format: z.string().min(1).max(40),
       fileName: z.string().min(1).max(180),

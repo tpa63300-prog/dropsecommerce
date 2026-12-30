@@ -27,6 +27,11 @@ import {
 } from '../db/schema.ts';
 import { CONNECTOR_REGISTRY } from './connectors.ts';
 import { recordAiUsage } from './ai.ts';
+import {
+  acknowledgeModuleApiUpdate,
+  getLatestModuleApiWatchState,
+  runRealModuleApiWatch,
+} from './moduleApiMonitor.ts';
 
 // ============================================================================
 // UTILITAIRES SÉCURITÉ, XML/CSV & EAN-13 GS1
@@ -726,41 +731,59 @@ export function createGrowthModulesAdminRouter(
   };
 
   // -------------------------------------------------------------------------
-  // 1. MODULE UPDATES & SECURITY AUDIT CHECK
+  // 1. MODULE UPDATES & REAL WEEKLY API WATCH CHECK
   // -------------------------------------------------------------------------
   router.post('/modules/check-updates', async (req, res) => {
     if (!enforcePermission(req, res, 'modules', 'read')) return;
     try {
-      const dbMods = await db.select().from(modules);
-      let updatesAvailable = 0;
-      const updatedList: Array<{ code: string; name: string; version: string; latestVersion: string; changelog: string }> = [];
-
-      for (const m of dbMods) {
-        const def = CONNECTOR_REGISTRY[m.code];
-        if (!def) continue;
-        if (m.latestVersion !== def.latestVersion) {
-          await db.update(modules).set({ latestVersion: def.latestVersion }).where(eq(modules.id, m.id));
-        }
-        if (m.version !== def.latestVersion) {
-          updatesAvailable += 1;
-          updatedList.push({
-            code: m.code,
-            name: m.name,
-            version: m.version,
-            latestVersion: def.latestVersion,
-            changelog: def.changelog || 'Correctifs de sécurité et compatibilité API.',
-          });
-        }
-      }
+      const actor = String((req as any)?.employee?.name || (req as any)?.dbUser?.email || 'Admin');
+      const watchState = await runRealModuleApiWatch('manual', actor);
+      const updatedList = watchState.alerts.map((a) => ({
+        code: a.code,
+        name: a.name,
+        version: a.installedVersion,
+        latestVersion: a.detectedLatestVersion || a.registryLatestVersion,
+        status: a.status,
+        changelog: a.changeSummary,
+      }));
+      const totalAlerts = watchState.updatesDetectedCount + watchState.deprecationWarningsCount;
       res.json({
-        checkedAt: new Date().toISOString(),
-        totalModules: dbMods.length,
-        updatesAvailable,
+        checkedAt: watchState.lastRunAt,
+        nextRunAt: watchState.nextRunAt,
+        totalModules: watchState.totalModulesScanned,
+        updatesAvailable: totalAlerts,
         updates: updatedList,
+        watchState,
+        message: `Veille réelle terminée (${watchState.totalModulesScanned} modules actifs & inactifs + ${watchState.sdks.length} SDKs) : ${watchState.updatesDetectedCount} MAJ, ${watchState.deprecationWarningsCount} dépréciation(s), ${watchState.unreachableCount} injoignable(s).`,
       });
     } catch (err) {
       console.error('[modules/check-updates]', err);
-      res.status(500).json({ error: 'Erreur lors de la vérification des mises à jour.' });
+      res.status(500).json({ error: 'Erreur lors de la vérification réelle des API et mises à jour.' });
+    }
+  });
+
+  router.get('/modules/api-watch-report', async (req, res) => {
+    if (!enforcePermission(req, res, 'modules', 'read')) return;
+    try {
+      const state = await getLatestModuleApiWatchState();
+      res.json({ watchState: state });
+    } catch (err) {
+      console.error('[modules/api-watch-report]', err);
+      res.status(500).json({ error: 'Erreur chargement du rapport de veille API.' });
+    }
+  });
+
+  router.post('/modules/:code/ack-update', async (req, res) => {
+    if (!enforcePermission(req, res, 'modules', 'write')) return;
+    try {
+      const code = String(req.params.code || '').trim();
+      const actor = String((req as any)?.employee?.name || (req as any)?.dbUser?.email || 'Admin');
+      const watchState = await acknowledgeModuleApiUpdate(code, actor);
+      await logEmployeeAction(req, 'ack_update', `module:${code}`, `Alerte API / MAJ acquittée pour ${code}`);
+      res.json({ ok: true, watchState });
+    } catch (err) {
+      console.error('[modules/:code/ack-update]', err);
+      res.status(500).json({ error: 'Erreur lors de l’acquittement de l’alerte module.' });
     }
   });
 

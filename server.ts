@@ -188,6 +188,7 @@ import {
 import { createEnterpriseScaleAdminRouter } from './src/server/enterpriseScaleRoutes.ts';
 import { createMpnAdminRouter } from './src/server/mpnRoutes.ts';
 import { resolveAutoMpnForProduct } from './src/server/mpnService.ts';
+import { startWeeklyModuleApiMonitor } from './src/server/moduleApiMonitor.ts';
 
 function sanitizeMetaDescriptionServer(raw: string | undefined | null): string {
   if (!raw) return '';
@@ -233,6 +234,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOADS_DIR = path.resolve(__dirname, 'uploads');
 const VIDEOS_DIR = path.resolve(UPLOADS_DIR, 'videos');
+let lastEmployeeLogPurgeMs = 0;
 
 function parseId(raw: string | string[] | undefined): number | null {
   const val = Array.isArray(raw) ? raw[0] : raw;
@@ -349,24 +351,22 @@ function isPrivateOrReservedIp(ip: string): boolean {
 }
 
 async function startServer() {
-  if (isProductionMigrationHost()) {
-    try {
-      const mig = await runProductionMigrations();
-      if (mig.ok) {
-        console.log(`[DB] ${mig.message}`);
-      } else {
-        console.error(`[DB] Migration non bloquante échouée: ${mig.error}`);
-      }
-    } catch (migErr) {
-      console.error('[DB] Erreur inattendue lors de la migration de démarrage:', migErr);
+  try {
+    const mig = await runProductionMigrations();
+    if (mig.ok) {
+      console.log(`[DB] ${mig.message}`);
+    } else {
+      console.error(`[DB] Migration non bloquante échouée: ${mig.error}`);
     }
+  } catch (migErr) {
+    console.error('[DB] Erreur inattendue lors de la migration de démarrage:', migErr);
   }
 
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Compression HTTP Gzip native pour accélérer /api/bootstrap, le catalogue vitrine et les vues JSON/texte
+  // Compression HTTP Gzip asynchrone non bloquante pour accélérer /api/bootstrap et les vues JSON
   app.use((req, res, next) => {
     const acceptEncoding = String(req.headers['accept-encoding'] || '');
     if (!acceptEncoding.includes('gzip') || req.method === 'HEAD') {
@@ -382,12 +382,17 @@ async function startServer() {
         if (raw.length < 1024) {
           return origJson(body);
         }
-        const compressed = zlib.gzipSync(raw, { level: 6 });
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Vary', 'Accept-Encoding');
-        res.setHeader('Content-Length', String(compressed.length));
-        return res.end(compressed);
+        zlib.gzip(raw, { level: 6 }, (err, compressed) => {
+          if (err || !compressed || res.headersSent) {
+            return origJson(body);
+          }
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', String(compressed.length));
+          res.end(compressed);
+        });
+        return res;
       } catch {
         return origJson(body);
       }
@@ -499,10 +504,14 @@ async function startServer() {
       const companyRows = await db.select().from(companySettings).limit(1);
       const companyCfg = companyRows[0] || null;
 
-      // Auto-purge employee logs if enabled
+      // Auto-purge employee logs throttled to once per hour
       if (companyCfg?.autoPurgeLogs && companyCfg.logRetentionDays > 0) {
-        const cutoff = new Date(Date.now() - companyCfg.logRetentionDays * 24 * 60 * 60 * 1000);
-        await db.delete(employeeLogs).where(lt(employeeLogs.createdAt, cutoff));
+        const nowMs = Date.now();
+        if (nowMs - lastEmployeeLogPurgeMs >= 3600_000) {
+          lastEmployeeLogPurgeMs = nowMs;
+          const cutoff = new Date(nowMs - companyCfg.logRetentionDays * 24 * 60 * 60 * 1000);
+          await db.delete(employeeLogs).where(lt(employeeLogs.createdAt, cutoff)).catch(() => {});
+        }
       }
 
       // Exécution par vagues maîtrisées (compatible PostgreSQL DEV 5 connexions sur Clever Cloud tout en restant rapide)
@@ -5519,6 +5528,7 @@ export class ErrorOverlay extends HTMLElement {}
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Back-office serveur actif sur http://0.0.0.0:${PORT}`);
     startInternalCronScheduler();
+    startWeeklyModuleApiMonitor();
     void ensureLegacyOrderReferencesUnifiedOnce();
     void ensureOrderAddressesRepairedOnce();
   });

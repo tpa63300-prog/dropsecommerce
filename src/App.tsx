@@ -1045,9 +1045,13 @@ export default function App() {
           .map((c) => `cust:${c.id}`);
       }
       case 'modules': {
-        return (data.modules || [])
-          .filter((m) => m.isInstalled && Boolean((m.config as any)?._updateAvailable))
-          .map((m) => `mod:${m.code}:${String((m.config as any)?._latestVersion || 'update')}`);
+        const watchAlerts = (data.company?.adminUiConfig?.moduleApiWatchState?.alerts || [])
+          .filter((a) => a.updateAlertPending)
+          .map((a) => `watch:${a.code}:${a.detectedLatestVersion || a.status}`);
+        const modVersionUpdates = (data.modules || [])
+          .filter((m) => (m.isInstalled && Boolean((m.config as any)?._updateAvailable)) || m.version !== m.latestVersion)
+          .map((m) => `mod:${m.code}:${m.latestVersion || String((m.config as any)?._latestVersion || 'update')}`);
+        return Array.from(new Set([...watchAlerts, ...modVersionUpdates]));
       }
       default:
         return [];
@@ -2443,8 +2447,8 @@ export default function App() {
                   onRefresh={loadBootstrap}
                   onToast={showToast}
                   requestDelete={setDeleteReq}
-                  canWrite={canWrite('settings')}
-                  canDelete={canDelete('settings')}
+                  canWrite={canWrite('accounting') || canWrite('settings')}
+                  canDelete={canDelete('accounting') || canDelete('settings')}
                   onOpenMatching={() => handleNavigate('marketplaces_google')}
                 />
               )}

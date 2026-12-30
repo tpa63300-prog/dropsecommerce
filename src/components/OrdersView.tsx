@@ -523,7 +523,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 <th className="py-2.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
+            <tbody className="divide-y divide-slate-300 text-sm">
               {sortedFilteredOrders.length === 0 ? (
                 <tr>
                   <td colSpan={activeOrderCols.length + 1} className="py-10 text-center text-sm text-slate-500">
@@ -585,7 +585,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     <tr
                       key={order.id}
                       onClick={() => setSelectedOrderId(order.id)}
-                      className="hover:bg-slate-50 cursor-pointer transition-colors"
+                      className="border-b border-slate-300 odd:bg-white even:bg-slate-50/40 hover:bg-blue-50/40 cursor-pointer transition-colors"
                     >
                       {activeOrderCols.map((col) => {
                         const det = col.detailLevel === 'detailed';
@@ -655,19 +655,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                               <td
                                 key={col.id}
                                 className="py-3 px-4 text-xs"
-                                onClick={
-                                  act === 'filter_by_value'
-                                    ? (e) => {
-                                        e.stopPropagation();
-                                        setChannelFilter(order.marketplaceSource);
-                                        onToast(`Filtre canal : ${MARKETPLACE_LABELS[order.marketplaceSource] || order.marketplaceSource}`);
-                                      }
-                                    : act === 'none'
-                                      ? (e) => e.stopPropagation()
-                                      : undefined
-                                }
+                                onClick={act === 'none' ? (e) => e.stopPropagation() : undefined}
                               >
-                                <div className={`font-medium text-slate-800 ${act === 'filter_by_value' ? 'hover:text-blue-700 hover:underline' : ''}`}>
+                                <div className="font-medium text-slate-800">
                                   {MARKETPLACE_LABELS[order.marketplaceSource] || order.marketplaceSource}
                                 </div>
                                 {det && order.marketplaceOrderId && (

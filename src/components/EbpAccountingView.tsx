@@ -45,6 +45,10 @@ import {
   AlertCircle,
   Search,
   Save,
+  Lock,
+  Unlock,
+  Wand2,
+  Layers,
 } from 'lucide-react';
 
 interface AccountingOverview {
@@ -56,6 +60,14 @@ interface AccountingOverview {
   bankStatements: AccountingBankStatement[];
   exportLogs: AccountingExportLog[];
   mappings: ModuleMapping[];
+  closedUntil?: string;
+  balanceRows?: Array<{
+    accountNumber: string;
+    accountLabel: string;
+    debit: number;
+    credit: number;
+    solde: number;
+  }>;
   summary: {
     totalSalesHt: number;
     totalPurchasesHt: number;
@@ -70,6 +82,8 @@ interface AccountingOverview {
     unpointedCount: number;
     docsPendingValidation: number;
     bankLinesUnpointed: number;
+    unsyncedOrdersCount?: number;
+    unsyncedRestockCount?: number;
     vatByRate: Array<{ rate: number; baseHt: number; vatCollected: number; vatDeductible: number }>;
   };
 }
@@ -248,11 +262,23 @@ export function EbpAccountingView({
   });
   const [scanningAi, setScanningAi] = useState(false);
 
-  // Entries filter & manual form
+  // Entries filter & manual / multi-line balanced piece form
+  const [overviewPeriod, setOverviewPeriod] = useState<string>('all');
+  const [lockDateInput, setLockDateInput] = useState<string>('');
   const [entrySearch, setEntrySearch] = useState('');
   const [entryJournalFilter, setEntryJournalFilter] = useState('all');
   const [entryPointedFilter, setEntryPointedFilter] = useState<'all' | 'pointed' | 'unpointed'>('all');
   const [showNewEntry, setShowNewEntry] = useState(false);
+  const [showNewPiece, setShowNewPiece] = useState(false);
+  const [newPiece, setNewPiece] = useState({
+    journalCode: 'OD',
+    entryDate: new Date().toISOString().slice(0, 10),
+    pieceRef: '',
+    lines: [
+      { accountNumber: '607000', label: '', debit: 0, credit: 0, vatRate: 20 },
+      { accountNumber: '401000', label: '', debit: 0, credit: 0, vatRate: 0 },
+    ],
+  });
   const [newEntry, setNewEntry] = useState({
     journalCode: 'OD',
     entryDate: new Date().toISOString().slice(0, 10),
@@ -266,7 +292,7 @@ export function EbpAccountingView({
     vatRate: 20,
   });
 
-  // Bank statement import
+  // Bank statement import & auto-match
   const [bankForm, setBankForm] = useState({
     bankName: 'Banque principale',
     iban: '',
@@ -277,6 +303,19 @@ export function EbpAccountingView({
     csvText: '',
   });
   const [selectedStatementId, setSelectedStatementId] = useState<number | null>(null);
+  const [autoMatchSuggestions, setAutoMatchSuggestions] = useState<
+    Array<{
+      bankLineId: number;
+      bankDate: string;
+      bankLabel: string;
+      amount: number;
+      entryId: number;
+      entryDate: string;
+      entryLabel: string;
+      pieceRef: string;
+      score: number;
+    }> | null
+  >(null);
 
   // VAT CA3 period label
   const [vatPeriod, setVatPeriod] = useState(new Date().toISOString().slice(0, 7));
@@ -307,17 +346,17 @@ export function EbpAccountingView({
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<AccountingOverview>('/api/accounting/overview');
+      const qs = overviewPeriod !== 'all' ? `?period=${encodeURIComponent(overviewPeriod)}` : '';
+      const res = await apiFetch<AccountingOverview>(`/api/accounting/overview${qs}`);
       setOverview(res);
-      if (!selectedStatementId && res.bankStatements.length > 0) {
-        setSelectedStatementId(res.bankStatements[0].id);
-      }
+      setLockDateInput(res.closedUntil || '');
+      setSelectedStatementId((prev) => prev ?? res.bankStatements[0]?.id ?? null);
     } catch (e: unknown) {
       onToast(e instanceof Error ? e.message : 'Erreur chargement comptabilité EBP.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [onToast, selectedStatementId]);
+  }, [onToast, overviewPeriod]);
 
   useEffect(() => {
     loadOverview();
@@ -327,7 +366,7 @@ export function EbpAccountingView({
     if (!canWrite) return onToast('Droits insuffisants.', 'error');
     setBusy(true);
     try {
-      const r = await apiFetch<{ createdOrders: number; createdLines: number }>(
+      const r = await apiFetch<{ createdOrders: number; createdLines: number; skippedClosed?: number }>(
         '/api/accounting/entries/sync-orders',
         { method: 'POST' }
       );
@@ -335,10 +374,100 @@ export function EbpAccountingView({
       onToast(
         r.createdOrders > 0
           ? `${r.createdOrders} commande(s) synchronisée(s) (${r.createdLines} écritures VE équilibrées).`
-          : 'Toutes les commandes sont déjà synchronisées en comptabilité.'
+          : r.skippedClosed
+            ? `${r.skippedClosed} commande(s) sur période déjà clôturée ignorée(s).`
+            : 'Toutes les commandes sont déjà synchronisées en comptabilité.'
       );
     } catch (e: unknown) {
       onToast(e instanceof Error ? e.message : 'Erreur synchronisation.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const syncPurchasesToAccounting = async () => {
+    if (!canWrite) return onToast('Droits insuffisants.', 'error');
+    setBusy(true);
+    try {
+      const r = await apiFetch<{ createdRestocks: number; createdLines: number; skippedClosed?: number }>(
+        '/api/accounting/entries/sync-purchases',
+        { method: 'POST' }
+      );
+      await loadOverview();
+      onToast(
+        r.createdRestocks > 0
+          ? `${r.createdRestocks} achat(s) fournisseur synchronisé(s) (${r.createdLines} écritures AC équilibrées).`
+          : r.skippedClosed
+            ? `${r.skippedClosed} achat(s) sur période clôturée ignoré(s).`
+            : 'Tous les achats fournisseurs confirmés sont déjà synchronisés.'
+      );
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : 'Erreur synchronisation achats.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const savePeriodLock = async (closedUntilValue: string) => {
+    if (!canWrite) return onToast('Droits insuffisants.', 'error');
+    setBusy(true);
+    try {
+      const r = await apiFetch<{ closedUntil: string }>('/api/accounting/period-lock', {
+        method: 'PUT',
+        body: JSON.stringify({ closedUntil: closedUntilValue }),
+      });
+      await loadOverview();
+      onToast(
+        r.closedUntil
+          ? `Période comptable verrouillée jusqu'au ${r.closedUntil}.`
+          : 'Verrouillage de période retiré.'
+      );
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : 'Erreur verrouillage période.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveBalancedPiece = async () => {
+    if (!canWrite) return onToast('Droits insuffisants.', 'error');
+    const cleanLines = newPiece.lines.filter((l) => l.accountNumber.trim() && (l.debit > 0 || l.credit > 0));
+    if (cleanLines.length < 2) {
+      return onToast('Une pièce comptable requiert au moins 2 lignes avec compte et montant.', 'error');
+    }
+    const totD = Math.round(cleanLines.reduce((acc, l) => acc + Number(l.debit || 0), 0) * 100) / 100;
+    const totC = Math.round(cleanLines.reduce((acc, l) => acc + Number(l.credit || 0), 0) * 100) / 100;
+    if (Math.abs(totD - totC) >= 0.01) {
+      return onToast(`Pièce déséquilibrée : Débit (${totD.toFixed(2)} €) ≠ Crédit (${totC.toFixed(2)} €).`, 'error');
+    }
+    setBusy(true);
+    try {
+      const r = await apiFetch<{ entryNumber: string; lines: AccountingEntry[] }>('/api/accounting/entries/piece', {
+        method: 'POST',
+        body: JSON.stringify({
+          journalCode: newPiece.journalCode,
+          entryDate: newPiece.entryDate,
+          pieceRef: newPiece.pieceRef,
+          lines: cleanLines.map((l) => ({
+            ...l,
+            label: l.label.trim() || newPiece.pieceRef || `Pièce ${newPiece.journalCode}`,
+          })),
+        }),
+      });
+      setShowNewPiece(false);
+      setNewPiece({
+        journalCode: 'OD',
+        entryDate: new Date().toISOString().slice(0, 10),
+        pieceRef: '',
+        lines: [
+          { accountNumber: '607000', label: '', debit: 0, credit: 0, vatRate: 20 },
+          { accountNumber: '401000', label: '', debit: 0, credit: 0, vatRate: 0 },
+        ],
+      });
+      await loadOverview();
+      onToast(`Pièce équilibrée ${r.entryNumber} enregistrée (${r.lines.length} lignes).`);
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : 'Erreur saisie de pièce.', 'error');
     } finally {
       setBusy(false);
     }
@@ -521,21 +650,57 @@ export function EbpAccountingView({
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
+
+    const parseMoney = (raw: string) => {
+      const cleaned = raw.replace(/[\s\u00A0€]/g, '').replace(',', '.');
+      if (!cleaned) return 0;
+      const n = Number(cleaned);
+      return Number.isFinite(n) ? n : NaN;
+    };
+
     const parsedLines = rawLines
-      .map((line) => {
+      .map((line, idx) => {
         const sep = line.includes(';') ? ';' : ',';
         const cols = line.split(sep).map((c) => c.replace(/^"|"$/g, '').trim());
         if (cols.length < 3) return null;
-        const amount = Number(cols[2].replace(/\s/g, '').replace(',', '.'));
-        if (!Number.isFinite(amount)) return null;
+        if (idx === 0 && /date|libell|montant|debit|credit/i.test(cols.join(' '))) {
+          return null;
+        }
+        let rawDate = cols[0].slice(0, 16);
+        const frMatch = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(rawDate);
+        if (frMatch) {
+          rawDate = `${frMatch[3]}-${frMatch[2]}-${frMatch[1]}`;
+        }
+
+        let amount = NaN;
+        let reference = '';
+        // Support format français 4+ colonnes : Date;Libellé;Débit;Crédit(;Réf)
+        if (cols.length >= 4) {
+          const c2 = parseMoney(cols[2]);
+          const c3 = parseMoney(cols[3]);
+          if (Number.isFinite(c2) && Number.isFinite(c3) && (cols[2] !== '' || cols[3] !== '') && !/[a-zA-Z]/.test(cols[3])) {
+            amount = Math.round((c3 - Math.abs(c2)) * 100) / 100;
+            reference = (cols[4] || '').slice(0, 60);
+          }
+        }
+        if (!Number.isFinite(amount)) {
+          amount = parseMoney(cols[2]);
+          reference = (cols[3] || '').slice(0, 60);
+        }
+        if (!Number.isFinite(amount) || amount === 0) return null;
+
         return {
-          txDate: cols[0].slice(0, 16),
-          label: cols[1].slice(0, 220),
+          txDate: rawDate,
+          label: cols[1].slice(0, 220) || 'Opération bancaire',
           amount,
-          reference: (cols[3] || '').slice(0, 60),
+          reference,
         };
       })
       .filter((x): x is { txDate: string; label: string; amount: number; reference: string } => Boolean(x));
+
+    if (parsedLines.length === 0) {
+      return onToast('Aucune ligne bancaire valide détectée dans le CSV.', 'error');
+    }
 
     setBusy(true);
     try {
@@ -552,11 +717,43 @@ export function EbpAccountingView({
         }),
       });
       setSelectedStatementId(created.id);
+      setAutoMatchSuggestions(null);
       setBankForm((b) => ({ ...b, csvText: '', fileName: '' }));
       await loadOverview();
       onToast(`Relevé importé avec ${parsedLines.length} ligne(s).`);
     } catch (e: unknown) {
       onToast(e instanceof Error ? e.message : 'Erreur import relevé.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runBankAutoMatch = async (apply: boolean) => {
+    if (!activeStatement) return;
+    if (!canWrite) return onToast('Droits insuffisants.', 'error');
+    setBusy(true);
+    try {
+      const r = await apiFetch<{
+        matchedCount: number;
+        suggestions: NonNullable<typeof autoMatchSuggestions>;
+      }>(`/api/accounting/bank-statements/${activeStatement.id}/auto-match`, {
+        method: 'POST',
+        body: JSON.stringify({ apply }),
+      });
+      if (apply) {
+        setAutoMatchSuggestions(null);
+        await loadOverview();
+        onToast(`${r.matchedCount} ligne(s) bancaire(s) et écriture(s) rapprochée(s) automatiquement.`);
+      } else {
+        setAutoMatchSuggestions(r.suggestions);
+        onToast(
+          r.suggestions.length > 0
+            ? `${r.suggestions.length} correspondance(s) détectée(s) — vérifiez puis cliquez sur « Appliquer ».`
+            : 'Aucune correspondance évidente trouvée sur ce relevé.'
+        );
+      }
+    } catch (e: unknown) {
+      onToast(e instanceof Error ? e.message : 'Erreur rapprochement automatique.', 'error');
     } finally {
       setBusy(false);
     }
@@ -692,24 +889,71 @@ export function EbpAccountingView({
       <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Landmark className="w-4 h-4 text-[#1D4ED8]" />
-              Comptabilité EBP — Gestion, Pointage, TVA CA3 & Export FEC
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-[#1D4ED8]" />
+                Comptabilité EBP — Gestion, Pointage, TVA CA3 & Export FEC
+              </h2>
+              {overview?.closedUntil && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
+                  <Lock className="w-3 h-3" />
+                  Clôturée jusqu&apos;au {overview.closedUntil}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500 mt-0.5">
               Module officiel compatible EBP Comptabilité OpenLine, PCG France et norme FEC DGFiP.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={overviewPeriod}
+              onChange={(e) => setOverviewPeriod(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white font-medium text-slate-700"
+              title="Filtrer la comptabilité par mois"
+            >
+              <option value="all">Toutes les périodes</option>
+              {Array.from({ length: 12 }).map((_, idx) => {
+                const d = new Date();
+                d.setMonth(d.getMonth() - idx);
+                const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                const lbl = d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+                return (
+                  <option key={ym} value={ym}>
+                    {lbl.charAt(0).toUpperCase() + lbl.slice(1)} ({ym})
+                  </option>
+                );
+              })}
+            </select>
             {canWrite && (
-              <button
-                onClick={syncOrdersToAccounting}
-                disabled={busy}
-                className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-semibold rounded-md hover:bg-emerald-700 flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                Synchroniser les commandes (VE)
-              </button>
+              <>
+                <button
+                  onClick={syncOrdersToAccounting}
+                  disabled={busy}
+                  className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-semibold rounded-md hover:bg-emerald-700 flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  <span>Synchroniser ventes (VE)</span>
+                  {(s?.unsyncedOrdersCount || 0) > 0 && (
+                    <span className="px-1.5 py-0.5 bg-white/20 rounded text-[10px] font-bold">
+                      {s?.unsyncedOrdersCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  onClick={syncPurchasesToAccounting}
+                  disabled={busy}
+                  className="px-3 py-1.5 bg-indigo-600 text-white text-xs font-semibold rounded-md hover:bg-indigo-700 flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  <span>Synchroniser achats (AC)</span>
+                  {(s?.unsyncedRestockCount || 0) > 0 && (
+                    <span className="px-1.5 py-0.5 bg-white/20 rounded text-[10px] font-bold">
+                      {s?.unsyncedRestockCount}
+                    </span>
+                  )}
+                </button>
+              </>
             )}
             <button
               onClick={loadOverview}
@@ -790,6 +1034,109 @@ export function EbpAccountingView({
       {/* TAB 1: SYNTHESE */}
       {tab === 'overview' && s && (
         <div className="space-y-4">
+          {/* Parcours guidé pour l'équipe comptable */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Parcours comptable quotidien &amp; clôture mensuelle (5 étapes)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Suivez ces étapes dans l&apos;ordre pour tenir une comptabilité EBP propre, rapprochée et prête pour votre expert-comptable.
+                </p>
+              </div>
+              {overviewPeriod !== 'all' && (
+                <span className="text-[11px] font-mono font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                  Période filtrée : {overviewPeriod}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+              <div className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="font-bold text-slate-900">1. Synchro Ventes &amp; Achats</div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    {(s.unsyncedOrdersCount || 0) + (s.unsyncedRestockCount || 0) > 0
+                      ? `${s.unsyncedOrdersCount || 0} vente(s) VE et ${s.unsyncedRestockCount || 0} achat(s) AC à intégrer`
+                      : 'Toutes les commandes & achats sont à jour'}
+                  </div>
+                </div>
+                {canWrite && (
+                  <button
+                    onClick={async () => {
+                      await syncOrdersToAccounting();
+                      await syncPurchasesToAccounting();
+                    }}
+                    disabled={busy}
+                    className="w-full py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded text-[11px] disabled:opacity-50"
+                  >
+                    Tout synchroniser
+                  </button>
+                )}
+              </div>
+
+              <div className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="font-bold text-slate-900">2. Justificatifs &amp; Factures</div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    {s.docsPendingValidation} pièce(s) fournisseur en attente de validation
+                  </div>
+                </div>
+                <button
+                  onClick={() => setTab('documents')}
+                  className="w-full py-1 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-semibold rounded text-[11px]"
+                >
+                  Valider les pièces
+                </button>
+              </div>
+
+              <div className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="font-bold text-slate-900">3. Rapprochement bancaire</div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    {s.bankLinesUnpointed} ligne(s) bancaire(s) à rapprocher
+                  </div>
+                </div>
+                <button
+                  onClick={() => setTab('bank')}
+                  className="w-full py-1 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-semibold rounded text-[11px]"
+                >
+                  Ouvrir la banque
+                </button>
+              </div>
+
+              <div className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="font-bold text-slate-900">4. Pointage &amp; TVA CA3</div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    {s.unpointedCount} écriture(s) à pointer · TVA {formatEur(s.vatNetDue)}
+                  </div>
+                </div>
+                <button
+                  onClick={() => setTab('vat')}
+                  className="w-full py-1 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-semibold rounded text-[11px]"
+                >
+                  Vérifier la CA3
+                </button>
+              </div>
+
+              <div className="border border-slate-200 rounded-md p-2.5 bg-slate-50/70 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="font-bold text-slate-900">5. Export EBP / FEC</div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    {overview?.closedUntil ? `Clôturée au ${overview.closedUntil}` : 'Aucune période clôturée'}
+                  </div>
+                </div>
+                <button
+                  onClick={() => setTab('exports')}
+                  className="w-full py-1 bg-[#1D4ED8] hover:bg-blue-700 text-white font-semibold rounded text-[11px]"
+                >
+                  Exporter &amp; Auditer
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {(() => {
               const usdCur = (data.currencies || []).find((c) => c.isoCode === 'USD' && c.isActive) || findCurrency(data.currencies, 'USD');
@@ -844,7 +1191,7 @@ export function EbpAccountingView({
             })()}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
             <div className="bg-white border border-slate-200 rounded-lg p-4 flex items-center justify-between">
               <div>
                 <div className="font-bold text-slate-800">Pointage écritures</div>
@@ -877,6 +1224,79 @@ export function EbpAccountingView({
               <button onClick={() => setTab('bank')} className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded font-semibold">
                 Rapprocher
               </button>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2">
+              <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                {overview?.closedUntil ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Unlock className="w-3.5 h-3.5 text-slate-400" />}
+                Verrouillage / Clôture de période
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={lockDateInput}
+                  onChange={(e) => setLockDateInput(e.target.value)}
+                  disabled={!canWrite}
+                  className="flex-1 min-w-0 px-2 py-1 border border-slate-300 rounded font-mono text-[11px]"
+                />
+                {canWrite && (
+                  <button
+                    onClick={() => savePeriodLock(lockDateInput)}
+                    disabled={busy}
+                    className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded text-[11px]"
+                  >
+                    Appliquer
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Balance Générale par compte */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden text-xs">
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <span className="font-bold text-slate-800">
+                Balance Générale des comptes ({(overview.balanceRows || []).length} compte(s) mouvementé(s))
+              </span>
+              <span className="text-[11px] text-slate-500 font-mono">
+                {s.entryCount} écriture(s) comptabilisée(s)
+              </span>
+            </div>
+            <div className="overflow-x-auto max-h-80">
+              <table className="w-full">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Compte PCG</th>
+                    <th className="px-3 py-2 text-left">Libellé du compte</th>
+                    <th className="px-3 py-2 text-right">Total Débit</th>
+                    <th className="px-3 py-2 text-right">Total Crédit</th>
+                    <th className="px-3 py-2 text-right">Solde (D − C)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-300">
+                  {(overview.balanceRows || []).map((row) => (
+                    <tr key={row.accountNumber} className="hover:bg-slate-50">
+                      <td className="px-3 py-2 font-mono font-bold text-[#1D4ED8]">{row.accountNumber}</td>
+                      <td className="px-3 py-2 text-slate-800">{row.accountLabel}</td>
+                      <td className="px-3 py-2 text-right font-mono">{formatEur(row.debit)}</td>
+                      <td className="px-3 py-2 text-right font-mono">{formatEur(row.credit)}</td>
+                      <td
+                        className={`px-3 py-2 text-right font-mono font-bold ${
+                          row.solde > 0.01 ? 'text-slate-900' : row.solde < -0.01 ? 'text-emerald-700' : 'text-slate-400'
+                        }`}
+                      >
+                        {formatEur(row.solde)}
+                      </td>
+                    </tr>
+                  ))}
+                  {(overview.balanceRows || []).length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                        Aucun mouvement comptable sur cette période.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -1104,7 +1524,7 @@ export function EbpAccountingView({
                   <th className="text-right px-3 py-2">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-300">
                 {(overview?.documents || [])
                   .filter((d) => docSourceFilter === 'all' || Boolean(d.restockOrderId || d.restockOrderNumber))
                   .map((d) => (
@@ -1228,15 +1648,172 @@ export function EbpAccountingView({
               </select>
             </div>
             {canWrite && (
-              <button
-                onClick={() => setShowNewEntry((v) => !v)}
-                className="px-3 py-1.5 bg-[#1D4ED8] text-white font-semibold rounded flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Nouvelle écriture manuelle
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => {
+                    setShowNewPiece((v) => !v);
+                    setShowNewEntry(false);
+                  }}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded flex items-center gap-1"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Saisir une pièce équilibrée
+                </button>
+                <button
+                  onClick={() => {
+                    setShowNewEntry((v) => !v);
+                    setShowNewPiece(false);
+                  }}
+                  className="px-3 py-1.5 bg-[#1D4ED8] text-white font-semibold rounded flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Ligne simple
+                </button>
+              </div>
             )}
           </div>
+
+          {showNewPiece && canWrite && (() => {
+            const totD = Math.round(newPiece.lines.reduce((a, l) => a + Number(l.debit || 0), 0) * 100) / 100;
+            const totC = Math.round(newPiece.lines.reduce((a, l) => a + Number(l.credit || 0), 0) * 100) / 100;
+            const pieceOk = totD > 0 && Math.abs(totD - totC) < 0.01;
+            return (
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-slate-900">Saisie de pièce comptable multi-lignes (Débit = Crédit obligatoire)</div>
+                  <div className={`font-mono font-bold px-2 py-0.5 rounded ${pieceOk ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                    Débit : {formatEur(totD)} · Crédit : {formatEur(totC)} · Écart : {formatEur(Math.abs(totD - totC))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block font-semibold mb-1">Journal</label>
+                    <select
+                      value={newPiece.journalCode}
+                      onChange={(e) => setNewPiece({ ...newPiece, journalCode: e.target.value })}
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white font-mono"
+                    >
+                      {(overview?.journals || []).map((j) => (
+                        <option key={j.code} value={j.code}>{j.code} — {j.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Date de pièce</label>
+                    <input
+                      type="date"
+                      value={newPiece.entryDate}
+                      onChange={(e) => setNewPiece({ ...newPiece, entryDate: e.target.value })}
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Référence pièce</label>
+                    <input
+                      value={newPiece.pieceRef}
+                      onChange={(e) => setNewPiece({ ...newPiece, pieceRef: e.target.value })}
+                      placeholder="ex: FAC-2026-019"
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  {newPiece.lines.map((ln, idx) => (
+                    <div key={idx} className="grid grid-cols-2 md:grid-cols-12 gap-2 items-center">
+                      <input
+                        value={ln.accountNumber}
+                        onChange={(e) => {
+                          const lines = [...newPiece.lines];
+                          lines[idx] = { ...ln, accountNumber: e.target.value };
+                          setNewPiece({ ...newPiece, lines });
+                        }}
+                        placeholder="Compte PCG"
+                        className="md:col-span-2 px-2 py-1 border border-slate-300 rounded bg-white font-mono"
+                      />
+                      <input
+                        value={ln.label}
+                        onChange={(e) => {
+                          const lines = [...newPiece.lines];
+                          lines[idx] = { ...ln, label: e.target.value };
+                          setNewPiece({ ...newPiece, lines });
+                        }}
+                        placeholder="Libellé de ligne"
+                        className="md:col-span-4 px-2 py-1 border border-slate-300 rounded bg-white"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={ln.debit}
+                        onChange={(e) => {
+                          const lines = [...newPiece.lines];
+                          lines[idx] = { ...ln, debit: Number(e.target.value) };
+                          setNewPiece({ ...newPiece, lines });
+                        }}
+                        placeholder="Débit €"
+                        className="md:col-span-2 px-2 py-1 border border-slate-300 rounded bg-white font-mono"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={ln.credit}
+                        onChange={(e) => {
+                          const lines = [...newPiece.lines];
+                          lines[idx] = { ...ln, credit: Number(e.target.value) };
+                          setNewPiece({ ...newPiece, lines });
+                        }}
+                        placeholder="Crédit €"
+                        className="md:col-span-2 px-2 py-1 border border-slate-300 rounded bg-white font-mono"
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={ln.vatRate}
+                        onChange={(e) => {
+                          const lines = [...newPiece.lines];
+                          lines[idx] = { ...ln, vatRate: Number(e.target.value) };
+                          setNewPiece({ ...newPiece, lines });
+                        }}
+                        placeholder="TVA %"
+                        className="md:col-span-1 px-2 py-1 border border-slate-300 rounded bg-white font-mono"
+                      />
+                      <button
+                        type="button"
+                        disabled={newPiece.lines.length <= 2}
+                        onClick={() =>
+                          setNewPiece({ ...newPiece, lines: newPiece.lines.filter((_, i) => i !== idx) })
+                        }
+                        className="md:col-span-1 p-1 text-red-600 hover:bg-red-50 rounded disabled:opacity-30 justify-self-end"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewPiece({
+                        ...newPiece,
+                        lines: [...newPiece.lines, { accountNumber: '445660', label: '', debit: 0, credit: 0, vatRate: 20 }],
+                      })
+                    }
+                    className="px-2.5 py-1 border border-slate-300 bg-white hover:bg-slate-50 rounded font-semibold"
+                  >
+                    + Ajouter une ligne
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveBalancedPiece}
+                    disabled={busy || !pieceOk}
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded disabled:opacity-50"
+                  >
+                    Valider la pièce équilibrée
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {showNewEntry && canWrite && (
             <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3 grid grid-cols-2 md:grid-cols-8 gap-2 items-end text-xs">
@@ -1288,8 +1865,12 @@ export function EbpAccountingView({
                   <th className="px-2 py-2 text-right">Suppr.</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredEntries.slice(0, 250).map((e) => (
+              <tbody className="divide-y divide-slate-300">
+                {filteredEntries.slice(0, 250).map((e) => {
+                  const isLocked =
+                    e.status === 'exporte' ||
+                    Boolean(overview?.closedUntil && e.entryDate <= overview.closedUntil);
+                  return (
                   <tr key={e.id} className={e.isPointed ? 'bg-emerald-50/30' : 'hover:bg-slate-50'}>
                     <td className="px-2 py-2 text-center">
                       <button onClick={() => togglePointEntry(e)} title="Pointer / dépointer cette écriture">
@@ -1304,35 +1885,51 @@ export function EbpAccountingView({
                     <td className="px-2 py-2 font-mono font-bold text-[#1D4ED8]">{e.journalCode}</td>
                     <td className="px-3 py-2 font-mono">{e.accountNumber}</td>
                     <td className="px-3 py-2 font-mono text-slate-500">{e.pieceRef || e.entryNumber}</td>
-                    <td className="px-3 py-2 text-slate-900">{e.label}</td>
+                    <td className="px-3 py-2 text-slate-900">
+                      <span className="inline-flex items-center gap-1.5">
+                        {isLocked && (
+                          <span title="Écriture verrouillée (exportée ou période clôturée)">
+                            <Lock className="w-3 h-3 text-amber-600 shrink-0" />
+                          </span>
+                        )}
+                        <span>{e.label}</span>
+                      </span>
+                    </td>
                     <td className="px-3 py-2 text-right font-mono">{e.debit > 0 ? formatEur(e.debit) : ''}</td>
                     <td className="px-3 py-2 text-right font-mono">{e.credit > 0 ? formatEur(e.credit) : ''}</td>
                     <td className="px-3 py-2 text-[11px] text-slate-500">{e.pointedBy || '—'}</td>
                     <td className="px-2 py-2 text-right">
-                      <button
-                        onClick={() =>
-                          requestDelete({
-                            title: 'Supprimer cette écriture comptable',
-                            itemName: `${e.journalCode} ${e.accountNumber}`,
-                            description: e.label,
-                            canDelete,
-                            onConfirm: async () => {
-                              await apiFetch(`/api/accounting/entries/${e.id}`, { method: 'DELETE' });
-                              await loadOverview();
-                            },
-                          })
-                        }
-                        className="p-1 text-red-600 hover:bg-red-50 rounded"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {isLocked ? (
+                        <span className="inline-block p-1 text-slate-300" title="Écriture verrouillée">
+                          <Lock className="w-3.5 h-3.5" />
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() =>
+                            requestDelete({
+                              title: 'Supprimer cette écriture comptable',
+                              itemName: `${e.journalCode} ${e.accountNumber}`,
+                              description: e.label,
+                              canDelete,
+                              onConfirm: async () => {
+                                await apiFetch(`/api/accounting/entries/${e.id}`, { method: 'DELETE' });
+                                await loadOverview();
+                              },
+                            })
+                          }
+                          className="p-1 text-red-600 hover:bg-red-50 rounded"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {filteredEntries.length === 0 && (
                   <tr>
                     <td colSpan={10} className="px-4 py-10 text-center text-slate-400">
-                      Aucune écriture. Cliquez sur « Synchroniser les commandes (VE) » pour générer vos premières écritures automatiquement.
+                      Aucune écriture. Cliquez sur « Synchroniser ventes (VE) » ou « Synchroniser achats (AC) » pour générer vos écritures.
                     </td>
                   </tr>
                 )}
@@ -1369,11 +1966,26 @@ export function EbpAccountingView({
                     className="px-2.5 py-1.5 border border-slate-300 rounded font-mono"
                   />
                 </div>
+                <label className="flex items-center gap-2 px-2.5 py-1.5 border border-dashed border-slate-400 rounded cursor-pointer hover:bg-slate-50 text-[11px] text-slate-700">
+                  <Upload className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                  <span className="truncate">{bankForm.fileName || 'Charger un fichier relevé .CSV / .TXT…'}</span>
+                  <input
+                    type="file"
+                    accept=".csv,.txt,text/csv,text/plain"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      const txt = await f.text();
+                      setBankForm((prev) => ({ ...prev, fileName: f.name, csvText: txt }));
+                    }}
+                  />
+                </label>
                 <textarea
                   rows={5}
                   value={bankForm.csvText}
                   onChange={(e) => setBankForm({ ...bankForm, csvText: e.target.value })}
-                  placeholder={'Collez vos lignes CSV (Date;Libellé;Montant;Réf) :\n2026-11-02;VIREMENT STRIPE;1240.50;STR01\n2026-11-04;FACTURE BIGBUY;-412.00;BB88'}
+                  placeholder={'CSV accepté (Montant unique ou Débit;Crédit) :\n2026-11-02;VIREMENT STRIPE;1240.50;STR01\n04/11/2026;FACTURE BIGBUY;412.00;;BB88'}
                   className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono text-[11px]"
                 />
                 <button
@@ -1386,11 +1998,14 @@ export function EbpAccountingView({
               </div>
             )}
 
-            <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+            <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-300">
               {(overview?.bankStatements || []).map((st) => (
                 <div
                   key={st.id}
-                  onClick={() => setSelectedStatementId(st.id)}
+                  onClick={() => {
+                    setSelectedStatementId(st.id);
+                    setAutoMatchSuggestions(null);
+                  }}
                   className={`p-3 cursor-pointer flex items-center justify-between ${
                     activeStatement?.id === st.id ? 'bg-blue-50 border-l-4 border-[#1D4ED8]' : 'hover:bg-slate-50'
                   }`}
@@ -1429,48 +2044,98 @@ export function EbpAccountingView({
 
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-lg overflow-x-auto">
             {activeStatement ? (
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="px-3 py-2 text-center">Rapproché</th>
-                    <th className="px-3 py-2 text-left">Date</th>
-                    <th className="px-3 py-2 text-left">Libellé bancaire</th>
-                    <th className="px-3 py-2 text-right">Montant</th>
-                    <th className="px-3 py-2 text-left">Pointé par</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {(activeStatement.lines || []).map((l) => (
-                    <tr key={l.id} className={l.isPointed ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}>
-                      <td className="px-3 py-2 text-center">
+              <div className="space-y-0">
+                <div className="px-3 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-slate-800">
+                    {activeStatement.bankName} — {activeStatement.periodLabel}
+                  </div>
+                  {canWrite && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => runBankAutoMatch(false)}
+                        disabled={busy}
+                        className="px-2.5 py-1 bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 rounded font-semibold flex items-center gap-1"
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        Analyser rapprochement auto
+                      </button>
+                      {autoMatchSuggestions && autoMatchSuggestions.length > 0 && (
                         <button
-                          onClick={async () => {
-                            await apiFetch(`/api/accounting/bank-lines/${l.id}/point`, {
-                              method: 'POST',
-                              body: JSON.stringify({ isPointed: !l.isPointed }),
-                            });
-                            await loadOverview();
-                          }}
+                          type="button"
+                          onClick={() => runBankAutoMatch(true)}
+                          disabled={busy}
+                          className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold"
                         >
-                          {l.isPointed ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 inline" />
-                          ) : (
-                            <Circle className="w-4 h-4 text-slate-300 hover:text-blue-600 inline" />
-                          )}
+                          Appliquer ({autoMatchSuggestions.length})
                         </button>
-                      </td>
-                      <td className="px-3 py-2 font-mono">{l.txDate}</td>
-                      <td className="px-3 py-2 font-medium text-slate-900">
-                        {l.label} {l.reference ? <span className="text-slate-400 font-mono">({l.reference})</span> : null}
-                      </td>
-                      <td className={`px-3 py-2 text-right font-mono font-bold ${l.amount >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
-                        {l.amount >= 0 ? '+' : ''}{formatEur(l.amount)}
-                      </td>
-                      <td className="px-3 py-2 text-[11px] text-slate-500">{l.pointedBy || '—'}</td>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {autoMatchSuggestions && autoMatchSuggestions.length > 0 && (
+                  <div className="px-3 py-2 bg-indigo-50/70 border-b border-indigo-200 space-y-1 text-[11px]">
+                    <div className="font-bold text-indigo-900">
+                      Correspondances proposées ({autoMatchSuggestions.length}) :
+                    </div>
+                    {autoMatchSuggestions.slice(0, 8).map((m) => (
+                      <div key={m.bankLineId} className="flex flex-wrap items-center justify-between gap-2 text-slate-700">
+                        <span>
+                          <strong className="font-mono">{m.bankDate}</strong> {m.bankLabel} ({formatEur(m.amount)}) ↔{' '}
+                          <strong className="font-mono">{m.pieceRef}</strong> {m.entryLabel}
+                        </span>
+                        <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-800 rounded font-mono font-bold">
+                          {m.score}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2 text-center">Rapproché</th>
+                      <th className="px-3 py-2 text-left">Date</th>
+                      <th className="px-3 py-2 text-left">Libellé bancaire</th>
+                      <th className="px-3 py-2 text-right">Montant</th>
+                      <th className="px-3 py-2 text-left">Pointé par</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-300">
+                    {(activeStatement.lines || []).map((l) => (
+                      <tr key={l.id} className={l.isPointed ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}>
+                        <td className="px-3 py-2 text-center">
+                          <button
+                            onClick={async () => {
+                              await apiFetch(`/api/accounting/bank-lines/${l.id}/point`, {
+                                method: 'POST',
+                                body: JSON.stringify({ isPointed: !l.isPointed }),
+                              });
+                              await loadOverview();
+                            }}
+                          >
+                            {l.isPointed ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 inline" />
+                            ) : (
+                              <Circle className="w-4 h-4 text-slate-300 hover:text-blue-600 inline" />
+                            )}
+                          </button>
+                        </td>
+                        <td className="px-3 py-2 font-mono">{l.txDate}</td>
+                        <td className="px-3 py-2 font-medium text-slate-900">
+                          {l.label} {l.reference ? <span className="text-slate-400 font-mono">({l.reference})</span> : null}
+                        </td>
+                        <td className={`px-3 py-2 text-right font-mono font-bold ${l.amount >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                          {l.amount >= 0 ? '+' : ''}{formatEur(l.amount)}
+                        </td>
+                        <td className="px-3 py-2 text-[11px] text-slate-500">{l.pointedBy || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             ) : (
               <div className="p-12 text-center text-slate-400">Importez ou sélectionnez un relevé bancaire à gauche.</div>
             )}
@@ -2133,7 +2798,7 @@ export function EbpAccountingView({
                   <th className="px-3 py-2 text-left">Opérateur</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-300">
                 {(overview?.exportLogs || []).map((log) => (
                   <tr key={log.id} className="hover:bg-slate-50">
                     <td className="px-3 py-2 font-mono text-slate-500">{new Date(log.createdAt).toLocaleString('fr-FR')}</td>
