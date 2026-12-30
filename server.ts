@@ -230,7 +230,7 @@ function parseId(raw: string | string[] | undefined): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-const ALLOWED_NOTIFICATION_MENUS = ['orders', 'sav', 'reviews', 'customers', 'modules'] as const;
+const ALLOWED_NOTIFICATION_MENUS = ['orders', 'sav', 'reviews', 'sales_tools', 'customers', 'modules'] as const;
 
 interface StoredMenuNotificationSeenEntry {
   seenAt: string;
