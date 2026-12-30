@@ -1978,7 +1978,10 @@ export default function App() {
                     return (
                       <button
                         type="button"
-                        onClick={() => handleNavigate('ai')}
+                        onClick={() => {
+                          setSidebarTabTarget({ menuId: 'sales_tools', tabId: 'ai', subTabId: null });
+                          setSection('sales_tools');
+                        }}
                         title={tooltipText}
                         className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                           billingMode === 'paid'

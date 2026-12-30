@@ -699,6 +699,25 @@ export interface GeminiModelOption {
   supportedThinkingLevels?: ('MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH')[];
 }
 
+export interface AiModelUsageBreakdown {
+  modelId: string;
+  label: string;
+  shortLabel: string;
+  family: string;
+  isNew: boolean;
+  billingType: 'free' | 'paid';
+  callsToday: number;
+  callsMonth: number;
+  promptTokensMonth: number;
+  completionTokensMonth: number;
+  totalTokensToday: number;
+  totalTokensMonth: number;
+  estimatedCostTodayEur: number;
+  estimatedCostMonthEur: number;
+  sharePct: number;
+  lastUsedAt: string | null;
+}
+
 export interface AiTelemetrySummary {
   activeModel: string;
   activeModelMeta: GeminiModelOption;
@@ -715,6 +734,10 @@ export interface AiTelemetrySummary {
   callsMonth: number;
   tokensToday: number;
   tokensMonth: number;
+  promptTokensToday: number;
+  completionTokensToday: number;
+  promptTokensMonth: number;
+  completionTokensMonth: number;
   paidTokensToday: number;
   paidTokensMonth: number;
   spentTodayEur: number;
@@ -723,6 +746,26 @@ export interface AiTelemetrySummary {
   monthlyBudgetLimitEur: number;
   remainingBudgetEur: number;
   alertThresholdPct: number;
+  dailyResetAt: string;
+  secondsUntilDailyReset: number;
+  monthlyResetAt: string;
+  daysUntilMonthlyReset: number;
+  avgTokensPerCallMonth: number;
+  projectedMonthTokens: number;
+  projectedMonthEur: number;
+  newModelsCallsToday: number;
+  newModelsTokensToday: number;
+  legacyModelsCallsToday: number;
+  legacyModelsTokensToday: number;
+  newModelsCallsMonth: number;
+  newModelsTokensMonth: number;
+  legacyModelsCallsMonth: number;
+  legacyModelsTokensMonth: number;
+  freeModelsTokensMonth: number;
+  paidModelsTokensMonth: number;
+  modelsUsage: AiModelUsageBreakdown[];
+  topFeaturesMonth: Array<{ feature: string; calls: number; totalTokens: number; costEur: number }>;
+  topEmployeesMonth: Array<{ employee: string; calls: number; totalTokens: number }>;
   serverKeyConfigured: boolean;
   modelsLastSyncedAt: string | null;
   googleSyncStatus: 'ok' | 'cached' | 'offline_catalog' | 'no_key';

@@ -12,6 +12,8 @@ import {
   moduleLogs,
   modules,
   seoAuditLogs,
+  visitorActivityLogs,
+  visitorSessions,
   webhookIdempotencyEvents,
 } from '../db/schema.ts';
 import { hasPermission, type AuthRequest } from '../middleware/auth.ts';
@@ -25,6 +27,8 @@ export type LogSectionId =
   | 'accounting_export_logs'
   | 'seo_audit_logs'
   | 'ai_usage_logs'
+  | 'visitor_activity_logs'
+  | 'visitor_sessions'
   | 'webhook_idempotency_events'
   | 'email_logs'
   | 'system_update_logs'
@@ -38,6 +42,8 @@ export const ALL_LOG_SECTION_IDS: LogSectionId[] = [
   'accounting_export_logs',
   'seo_audit_logs',
   'ai_usage_logs',
+  'visitor_activity_logs',
+  'visitor_sessions',
   'webhook_idempotency_events',
   'email_logs',
   'system_update_logs',
@@ -210,6 +216,8 @@ export function createLogManagementAdminRouter(
         accBounds,
         seoBounds,
         aiBounds,
+        visitorLogsBounds,
+        visitorSessionsBounds,
         webhookBounds,
         compRows,
         modRows,
@@ -222,6 +230,8 @@ export function createLogManagementAdminRouter(
         queryTableBounds(accountingExportLogs, accountingExportLogs.createdAt),
         queryTableBounds(seoAuditLogs, seoAuditLogs.createdAt),
         queryTableBounds(aiUsageLogs, aiUsageLogs.createdAt),
+        queryTableBounds(visitorActivityLogs, visitorActivityLogs.createdAt),
+        queryTableBounds(visitorSessions, visitorSessions.lastSeenAt),
         queryTableBounds(webhookIdempotencyEvents, webhookIdempotencyEvents.processedAt),
         db.select().from(companySettings).limit(1),
         db.select({ code: modules.code, name: modules.name, category: modules.category, config: modules.config }).from(modules),
@@ -330,8 +340,24 @@ export function createLogManagementAdminRouter(
           label: 'Journaux Consommation & Appels IA',
           description: 'Suivi détaillé des tokens et coûts estimés des appels Gemini (SEO, OCR, SAV, traductions).',
           category: 'native' as const,
-          locationHint: 'Tableau de bord IA / Paramétrage IA',
+          locationHint: 'Outils de ventes › IA / SEO & Tableau de bord',
           ...aiBounds,
+        },
+        {
+          id: 'visitor_activity_logs' as LogSectionId,
+          label: 'Journaux Visiteurs en ligne & Robots (Passages pages)',
+          description: 'Traces détaillées des pages vues sur la vitrine par les clients, visiteurs IP et robots (Googlebot, IA, SEO).',
+          category: 'native' as const,
+          locationHint: 'Outils de ventes › Visiteurs en ligne › Logs & Purge',
+          ...visitorLogsBounds,
+        },
+        {
+          id: 'visitor_sessions' as LogSectionId,
+          label: 'Historique des Sessions Visiteurs & Robots',
+          description: 'Sessions agrégées (IP, géolocalisation, compte client, navigateur, appareil, robot identifié).',
+          category: 'native' as const,
+          locationHint: 'Outils de ventes › Visiteurs en ligne › Historique',
+          ...visitorSessionsBounds,
         },
         {
           id: 'webhook_idempotency_events' as LogSectionId,
@@ -459,6 +485,12 @@ export function createLogManagementAdminRouter(
             break;
           case 'ai_usage_logs':
             await deleteSqlTable('ai_usage_logs', aiUsageLogs, aiUsageLogs.createdAt);
+            break;
+          case 'visitor_activity_logs':
+            await deleteSqlTable('visitor_activity_logs', visitorActivityLogs, visitorActivityLogs.createdAt);
+            break;
+          case 'visitor_sessions':
+            await deleteSqlTable('visitor_sessions', visitorSessions, visitorSessions.lastSeenAt);
             break;
           case 'webhook_idempotency_events':
             await deleteSqlTable(

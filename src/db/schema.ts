@@ -2449,6 +2449,79 @@ export const accountingFixedAssets = pgTable('accounting_fixed_assets', {
   index('idx_acc_fixed_assets_status').on(t.status),
 ]);
 
+// ============================================================================
+// VISITEURS EN LIGNE & ROBOTS (Temps réel, Clients, IP, Géolocalisation & Historique)
+// ============================================================================
+export const visitorSessions = pgTable('visitor_sessions', {
+  id: serial('id').primaryKey(),
+  sessionKey: text('session_key').notNull().unique(),
+  visitorType: text('visitor_type').notNull().default('human'), // human | bot | suspicious
+  botName: text('bot_name').notNull().default(''),
+  botCategory: text('bot_category').notNull().default(''), // search_engine | ai_crawler | social_preview | seo_tool | monitoring | scraper | ''
+  customerId: integer('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+  customerName: text('customer_name').notNull().default(''),
+  customerEmail: text('customer_email').notNull().default(''),
+  ipAddress: text('ip_address').notNull().default(''),
+  countryCode: text('country_code').notNull().default(''),
+  countryName: text('country_name').notNull().default(''),
+  region: text('region').notNull().default(''),
+  city: text('city').notNull().default(''),
+  latitude: doublePrecision('latitude'),
+  longitude: doublePrecision('longitude'),
+  isp: text('isp').notNull().default(''),
+  userAgent: text('user_agent').notNull().default(''),
+  deviceType: text('device_type').notNull().default('desktop'), // desktop | mobile | tablet | bot
+  browser: text('browser').notNull().default(''),
+  os: text('os').notNull().default(''),
+  languageIso: text('language_iso').notNull().default('fr'),
+  source: text('source').notNull().default('direct'),
+  referrer: text('referrer').notNull().default(''),
+  entryPath: text('entry_path').notNull().default('/'),
+  currentPath: text('current_path').notNull().default('/'),
+  currentPageTitle: text('current_page_title').notNull().default(''),
+  currentPageType: text('current_page_type').notNull().default('home'),
+  currentProductId: integer('current_product_id'),
+  pageViewsCount: integer('page_views_count').notNull().default(1),
+  cartItemsCount: integer('cart_items_count').notNull().default(0),
+  cartTotalTtc: doublePrecision('cart_total_ttc').notNull().default(0),
+  firstSeenAt: timestamp('first_seen_at').defaultNow().notNull(),
+  lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_visitor_sessions_last_seen').on(t.lastSeenAt),
+  index('idx_visitor_sessions_type').on(t.visitorType),
+  index('idx_visitor_sessions_customer').on(t.customerId),
+  index('idx_visitor_sessions_ip').on(t.ipAddress),
+]);
+
+export const visitorActivityLogs = pgTable('visitor_activity_logs', {
+  id: serial('id').primaryKey(),
+  sessionId: integer('session_id').references(() => visitorSessions.id, { onDelete: 'cascade' }),
+  sessionKey: text('session_key').notNull(),
+  visitorType: text('visitor_type').notNull().default('human'), // human | bot | suspicious
+  botName: text('bot_name').notNull().default(''),
+  customerId: integer('customer_id'),
+  customerEmail: text('customer_email').notNull().default(''),
+  ipAddress: text('ip_address').notNull().default(''),
+  locationLabel: text('location_label').notNull().default(''),
+  countryCode: text('country_code').notNull().default(''),
+  pageType: text('page_type').notNull().default('home'),
+  path: text('path').notNull().default('/'),
+  pageTitle: text('page_title').notNull().default(''),
+  productId: integer('product_id'),
+  categoryId: integer('category_id'),
+  referrer: text('referrer').notNull().default(''),
+  userAgent: text('user_agent').notNull().default(''),
+  deviceType: text('device_type').notNull().default('desktop'),
+  durationSec: integer('duration_sec').notNull().default(0),
+  eventType: text('event_type').notNull().default('pageview'), // pageview | heartbeat | cart_update | bot_hit
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_visitor_logs_created').on(t.createdAt),
+  index('idx_visitor_logs_session').on(t.sessionKey),
+  index('idx_visitor_logs_type').on(t.visitorType),
+  index('idx_visitor_logs_customer').on(t.customerId),
+]);
+
 // Relations
 export const productsRelations = relations(products, ({ one, many }) => ({
   category: one(categories, { fields: [products.categoryId], references: [categories.id] }),

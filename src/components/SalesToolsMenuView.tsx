@@ -8,6 +8,7 @@ import {
   BellRing,
   Blocks,
   PackageCheck,
+  Users,
 } from 'lucide-react';
 import type { BootstrapData } from '../types/erp.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
@@ -17,6 +18,7 @@ import { AiAssistantView } from './AiAssistantView.tsx';
 import { AbandonedCartsAdminPanel } from './AbandonedCartsAdminPanel.tsx';
 import { StockAlertsAdminPanel } from './StockAlertsAdminPanel.tsx';
 import { WavePickingTab } from './WavePickingTab.tsx';
+import { OnlineVisitorsTab } from './OnlineVisitorsTab.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { getAttachedTabModules, type AdminMenuId } from '../lib/modulePlacement.ts';
 import { buildUnifiedMenuTabs, getTabButtonPresentation } from '../lib/adminMenus.ts';
@@ -28,7 +30,8 @@ export type SalesToolsTab =
   | 'ai'
   | 'abandoned_carts'
   | 'stock_alerts'
-  | 'wave_picking';
+  | 'wave_picking'
+  | 'online_visitors';
 
 interface Props {
   data: BootstrapData;
@@ -51,6 +54,7 @@ const NATIVE_SALES_TOOL_IDS = new Set<string>([
   'abandoned_carts',
   'stock_alerts',
   'wave_picking',
+  'online_visitors',
 ]);
 
 export const SalesToolsMenuView: React.FC<Props> = ({
@@ -118,6 +122,11 @@ export const SalesToolsMenuView: React.FC<Props> = ({
             id: 'wave_picking' as const,
             label: 'Préparation Chariot (Wave Picking)',
             icon: <PackageCheck className="w-3.5 h-3.5" />,
+          },
+          {
+            id: 'online_visitors' as const,
+            label: 'Visiteurs en ligne',
+            icon: <Users className="w-3.5 h-3.5" />,
           },
         ],
         uiCfg,
@@ -254,6 +263,13 @@ export const SalesToolsMenuView: React.FC<Props> = ({
         <WavePickingTab
           data={data}
           onRefresh={onRefresh}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canWrite={canWrite}
+          canDelete={canDelete}
+        />
+      ) : activeTabItem?.id === 'online_visitors' ? (
+        <OnlineVisitorsTab
           onToast={onToast}
           requestDelete={requestDelete}
           canWrite={canWrite}

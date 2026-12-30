@@ -26,6 +26,7 @@ import {
   aiUsageLogs,
   supplierImportDrafts,
 } from '../db/schema.ts';
+import { findGeminiModelMeta, getLiveAiTelemetrySummary } from './ai.ts';
 
 function isPrivateIp(ip: string): boolean {
   if (net.isIPv4(ip)) {
@@ -709,34 +710,79 @@ export function createAnalyticsAndClipperAdminRouter(
       const aiMonthTokens = aiThisMonth.reduce((s, a) => s + Number(a.totalTokens || 0), 0);
 
       const aiByFeatureMap = new Map<string, { feature: string; calls: number; promptTokens: number; completionTokens: number; totalTokens: number; costEur: number }>();
-      const aiByModelMap = new Map<string, { model: string; calls: number; totalTokens: number; costEur: number }>();
+      const aiByModelMap = new Map<
+        string,
+        {
+          model: string;
+          label: string;
+          isNew: boolean;
+          billingType: 'free' | 'paid';
+          family: string;
+          calls: number;
+          promptTokens: number;
+          completionTokens: number;
+          totalTokens: number;
+          costEur: number;
+        }
+      >();
       const aiByEmployeeMap = new Map<string, { employee: string; calls: number; totalTokens: number }>();
       let aiEstimatedCostEur = 0;
+      let newModelsTokens = 0;
+      let legacyModelsTokens = 0;
+      let newModelsCalls = 0;
+      let legacyModelsCalls = 0;
+
       for (const a of aiInRange) {
+        const meta = findGeminiModelMeta(a.model);
         const storedCost = Number(a.estimatedCostEur || 0);
-        const fallbackCost = (Number(a.promptTokens || 0) / 1000) * costPer1kIn + (Number(a.completionTokens || 0) / 1000) * costPer1kOut;
+        const fallbackCost =
+          (Number(a.promptTokens || 0) / 1000) * meta.costPer1kInputEur +
+          (Number(a.completionTokens || 0) / 1000) * meta.costPer1kOutputEur;
         const c = storedCost > 0 ? storedCost : fallbackCost;
+        const tot = Number(a.totalTokens || 0);
         aiEstimatedCostEur += c;
+        if (meta.isNew) {
+          newModelsTokens += tot;
+          newModelsCalls += 1;
+        } else {
+          legacyModelsTokens += tot;
+          legacyModelsCalls += 1;
+        }
+
         const fCur = aiByFeatureMap.get(a.feature) || { feature: a.feature, calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, costEur: 0 };
         fCur.calls += 1;
         fCur.promptTokens += Number(a.promptTokens || 0);
         fCur.completionTokens += Number(a.completionTokens || 0);
-        fCur.totalTokens += Number(a.totalTokens || 0);
+        fCur.totalTokens += tot;
         fCur.costEur += c;
         aiByFeatureMap.set(a.feature, fCur);
 
-        const mCur = aiByModelMap.get(a.model) || { model: a.model, calls: 0, totalTokens: 0, costEur: 0 };
+        const mCur = aiByModelMap.get(a.model) || {
+          model: a.model,
+          label: meta.label,
+          isNew: meta.isNew,
+          billingType: meta.billingType,
+          family: meta.family,
+          calls: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          costEur: 0,
+        };
         mCur.calls += 1;
-        mCur.totalTokens += Number(a.totalTokens || 0);
+        mCur.promptTokens += Number(a.promptTokens || 0);
+        mCur.completionTokens += Number(a.completionTokens || 0);
+        mCur.totalTokens += tot;
         mCur.costEur += c;
         aiByModelMap.set(a.model, mCur);
 
         const eKey = a.employeeEmail || 'admin';
         const eCur = aiByEmployeeMap.get(eKey) || { employee: eKey, calls: 0, totalTokens: 0 };
         eCur.calls += 1;
-        eCur.totalTokens += Number(a.totalTokens || 0);
+        eCur.totalTokens += tot;
         aiByEmployeeMap.set(eKey, eCur);
       }
+      const liveAiTelemetry = await getLiveAiTelemetrySummary().catch(() => null);
 
       // Payments, Risk & Refunds
       const payMethodMap = new Map<string, { name: string; count: number; revenueTtc: number }>();
@@ -872,7 +918,12 @@ export function createAnalyticsAndClipperAdminRouter(
           totalTokens: aiTotalTokens,
           estimatedCostEur: Number(aiEstimatedCostEur.toFixed(4)),
           currentMonthTokens: aiMonthTokens,
-          monthlyBudget: Number(cfg.monthlyAiTokenBudget || 500000),
+          monthlyBudget: Number(cfg.monthlyAiTokenBudget || liveAiTelemetry?.freeDailyTokenLimit || 500000),
+          newModelsTokens,
+          legacyModelsTokens,
+          newModelsCalls,
+          legacyModelsCalls,
+          telemetry: liveAiTelemetry,
           byFeature: Array.from(aiByFeatureMap.values()).sort((a, b) => b.totalTokens - a.totalTokens),
           byModel: Array.from(aiByModelMap.values()).sort((a, b) => b.totalTokens - a.totalTokens),
           byEmployee: Array.from(aiByEmployeeMap.values()).sort((a, b) => b.totalTokens - a.totalTokens),

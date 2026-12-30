@@ -134,7 +134,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       <button
         type="button"
-        onClick={() => onNavigate('ai')}
+        onClick={() => onNavigate('sales_tools', undefined)}
         className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer shrink-0"
       >
         <span>Gérer Modèles, Quotas &amp; Aide IA</span>

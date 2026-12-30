@@ -150,10 +150,12 @@ import {
   recordTrackedEmployeeSession,
 } from './src/server/securityRoutes.ts';
 import { createWavePickingAdminRouter } from './src/server/wavePickingRoutes.ts';
+import { createAnalyticsAndClipperAdminRouter } from './src/server/analyticsAndClipperRoutes.ts';
 import {
-  createPublicAnalyticsRouter,
-  createAnalyticsAndClipperAdminRouter,
-} from './src/server/analyticsAndClipperRoutes.ts';
+  createPublicVisitorTrackingRouter,
+  createVisitorTrackingAdminRouter,
+  passiveBotTrackerMiddleware,
+} from './src/server/visitorTrackingRoutes.ts';
 import {
   createPublicGoogleFeedsRouter,
   createGrowthModulesAdminRouter,
@@ -5511,15 +5513,19 @@ async function startServer() {
   api.use(createLogManagementAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createSecurityAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createWavePickingAdminRouter(enforcePermission, logEmployeeAction));
+  api.use(createVisitorTrackingAdminRouter(enforcePermission, logEmployeeAction));
   registerEmailSettingsRoutes(api, enforcePermission, logEmployeeAction);
   registerPaymentWebhookRoutes(app, api, enforcePermission);
   registerAdminModulesRoutes(app, api);
+
+  // Capture passive des robots (Googlebot, Bingbot, GPTBot...) sur les pages publiques
+  app.use(passiveBotTrackerMiddleware);
 
   // Public Storefront, CRON & Google Feeds APIs (mounted before protected /api router)
   app.use('/api/cron', createPublicCronRouter());
   app.use('/api/storefront', createStorefrontPublicRouter());
   app.use('/api/storefront', createNativeCommercePublicRouter());
-  app.use('/api/storefront', createPublicAnalyticsRouter());
+  app.use('/api/storefront', createPublicVisitorTrackingRouter());
   app.use('/api/storefront', createPublicReviewsRouter());
   app.use('/api/feeds', createPublicGoogleFeedsRouter());
   app.use('/api/webhooks/tiktok', createTikTokWebhookRouter());

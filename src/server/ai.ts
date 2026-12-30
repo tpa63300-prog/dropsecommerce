@@ -47,6 +47,26 @@ export interface LiveAiTelemetrySummary {
   monthlyBudgetLimitEur: number;
   remainingBudgetEur: number;
   alertThresholdPct: number;
+  dailyResetAt: string;
+  secondsUntilDailyReset: number;
+  monthlyResetAt: string;
+  daysUntilMonthlyReset: number;
+  avgTokensPerCallMonth: number;
+  projectedMonthTokens: number;
+  projectedMonthEur: number;
+  newModelsCallsToday: number;
+  newModelsTokensToday: number;
+  legacyModelsCallsToday: number;
+  legacyModelsTokensToday: number;
+  newModelsCallsMonth: number;
+  newModelsTokensMonth: number;
+  legacyModelsCallsMonth: number;
+  legacyModelsTokensMonth: number;
+  freeModelsTokensMonth: number;
+  paidModelsTokensMonth: number;
+  modelsUsage: any[];
+  topFeaturesMonth: any[];
+  topEmployeesMonth: any[];
   serverKeyConfigured: boolean;
   modelsLastSyncedAt: string | null;
   googleSyncStatus: 'ok' | 'cached' | 'offline_catalog' | 'no_key';
@@ -577,11 +597,17 @@ export async function getLiveAiTelemetrySummary(options?: { syncModels?: boolean
     ]);
   }
 
-  const startOfDay = new Date();
+  const now = new Date();
+  const startOfDay = new Date(now);
   startOfDay.setHours(0, 0, 0, 0);
-  const startOfMonth = new Date();
-  startOfMonth.setDate(1);
-  startOfMonth.setHours(0, 0, 0, 0);
+  const nextDailyReset = new Date(startOfDay);
+  nextDailyReset.setDate(nextDailyReset.getDate() + 1);
+
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+  const nextMonthlyReset = new Date(now.getFullYear(), now.getMonth() + 1, 1, 0, 0, 0, 0);
+
+  const secondsUntilDailyReset = Math.max(0, Math.floor((nextDailyReset.getTime() - now.getTime()) / 1000));
+  const daysUntilMonthlyReset = Math.max(1, Math.ceil((nextMonthlyReset.getTime() - now.getTime()) / 86400_000));
 
   const [[settingsRow], [hubMod], todayRows, monthRows] = await Promise.all([
     db.select().from(aiSettings).limit(1),
@@ -604,45 +630,160 @@ export async function getLiveAiTelemetrySummary(options?: { syncModels?: boolean
   const freeDailyTokenLimit = effectiveBillingMode === 'free' ? activeModelMeta.freeDailyTokens || 500_000 : 0;
 
   let tokensToday = 0;
+  let promptTokensToday = 0;
+  let completionTokensToday = 0;
   let paidTokensToday = 0;
   let spentTodayEurRaw = 0;
   let billedTodayEurRaw = 0;
+  let newModelsCallsToday = 0;
+  let newModelsTokensToday = 0;
+  let legacyModelsCallsToday = 0;
+  let legacyModelsTokensToday = 0;
+
+  interface ModelAcc {
+    modelId: string;
+    label: string;
+    shortLabel: string;
+    family: string;
+    isNew: boolean;
+    billingType: 'free' | 'paid';
+    callsToday: number;
+    callsMonth: number;
+    promptTokensMonth: number;
+    completionTokensMonth: number;
+    totalTokensToday: number;
+    totalTokensMonth: number;
+    estimatedCostTodayEur: number;
+    estimatedCostMonthEur: number;
+    lastUsedMs: number;
+  }
+  const modelMap = new Map<string, ModelAcc>();
+  const ensureModelAcc = (rawModel: string) => {
+    const cleanId = String(rawModel || activeModel).replace(/^models\//, '').trim() || activeModel;
+    const meta = findGeminiModelMeta(cleanId);
+    const key = cleanId.toLowerCase();
+    let cur = modelMap.get(key);
+    if (!cur) {
+      cur = {
+        modelId: cleanId,
+        label: meta.label,
+        shortLabel: meta.shortLabel,
+        family: meta.family,
+        isNew: meta.isNew,
+        billingType: meta.billingType,
+        callsToday: 0,
+        callsMonth: 0,
+        promptTokensMonth: 0,
+        completionTokensMonth: 0,
+        totalTokensToday: 0,
+        totalTokensMonth: 0,
+        estimatedCostTodayEur: 0,
+        estimatedCostMonthEur: 0,
+        lastUsedMs: 0,
+      };
+      modelMap.set(key, cur);
+    }
+    return { cur, meta };
+  };
 
   for (const r of todayRows) {
+    const pTok = Number(r.promptTokens || 0);
+    const cTok = Number(r.completionTokens || 0);
     const t = Number(r.totalTokens || 0);
-    const meta = findGeminiModelMeta(r.model);
+    const { cur, meta } = ensureModelAcc(r.model);
     const cost =
       Number(r.estimatedCostEur || 0) > 0
         ? Number(r.estimatedCostEur)
-        : (Number(r.promptTokens || 0) / 1000) * meta.costPer1kInputEur +
-          (Number(r.completionTokens || 0) / 1000) * meta.costPer1kOutputEur;
+        : (pTok / 1000) * meta.costPer1kInputEur + (cTok / 1000) * meta.costPer1kOutputEur;
+
     tokensToday += t;
+    promptTokensToday += pTok;
+    completionTokensToday += cTok;
     spentTodayEurRaw += cost;
     if (effectiveBillingMode === 'paid' || meta.billingType === 'paid') {
       paidTokensToday += t;
       billedTodayEurRaw += cost;
     }
+    if (meta.isNew) {
+      newModelsCallsToday += 1;
+      newModelsTokensToday += t;
+    } else {
+      legacyModelsCallsToday += 1;
+      legacyModelsTokensToday += t;
+    }
+    cur.callsToday += 1;
+    cur.totalTokensToday += t;
+    cur.estimatedCostTodayEur += cost;
   }
 
   let tokensMonth = 0;
+  let promptTokensMonth = 0;
+  let completionTokensMonth = 0;
   let paidTokensMonth = 0;
   let estimatedCostMonthEurRaw = 0;
   let billedMonthEurRaw = 0;
+  let newModelsCallsMonth = 0;
+  let newModelsTokensMonth = 0;
+  let legacyModelsCallsMonth = 0;
+  let legacyModelsTokensMonth = 0;
+  let freeModelsTokensMonth = 0;
+  let paidModelsTokensMonth = 0;
+
+  const featMap = new Map<string, { feature: string; calls: number; totalTokens: number; costEur: number }>();
+  const empMap = new Map<string, { employee: string; calls: number; totalTokens: number }>();
 
   for (const r of monthRows) {
+    const pTok = Number(r.promptTokens || 0);
+    const cTok = Number(r.completionTokens || 0);
     const t = Number(r.totalTokens || 0);
-    const meta = findGeminiModelMeta(r.model);
+    const { cur, meta } = ensureModelAcc(r.model);
     const cost =
       Number(r.estimatedCostEur || 0) > 0
         ? Number(r.estimatedCostEur)
-        : (Number(r.promptTokens || 0) / 1000) * meta.costPer1kInputEur +
-          (Number(r.completionTokens || 0) / 1000) * meta.costPer1kOutputEur;
+        : (pTok / 1000) * meta.costPer1kInputEur + (cTok / 1000) * meta.costPer1kOutputEur;
+
     tokensMonth += t;
+    promptTokensMonth += pTok;
+    completionTokensMonth += cTok;
     estimatedCostMonthEurRaw += cost;
     if (effectiveBillingMode === 'paid' || meta.billingType === 'paid') {
       paidTokensMonth += t;
       billedMonthEurRaw += cost;
     }
+    if (meta.billingType === 'paid') {
+      paidModelsTokensMonth += t;
+    } else {
+      freeModelsTokensMonth += t;
+    }
+    if (meta.isNew) {
+      newModelsCallsMonth += 1;
+      newModelsTokensMonth += t;
+    } else {
+      legacyModelsCallsMonth += 1;
+      legacyModelsTokensMonth += t;
+    }
+    cur.callsMonth += 1;
+    cur.promptTokensMonth += pTok;
+    cur.completionTokensMonth += cTok;
+    cur.totalTokensMonth += t;
+    cur.estimatedCostMonthEur += cost;
+    const ms = new Date(r.createdAt).getTime();
+    if (Number.isFinite(ms) && ms > cur.lastUsedMs) {
+      cur.lastUsedMs = ms;
+    }
+
+    const featKey = String(r.feature || 'other');
+    const fCur = featMap.get(featKey) || { feature: featKey, calls: 0, totalTokens: 0, costEur: 0 };
+    fCur.calls += 1;
+    fCur.totalTokens += t;
+    fCur.costEur += cost;
+    featMap.set(featKey, fCur);
+
+    const empKey = String(r.employeeEmail || 'admin');
+    const eCur = empMap.get(empKey) || { employee: empKey, calls: 0, totalTokens: 0 };
+    eCur.calls += 1;
+    eCur.totalTokens += t;
+    empMap.set(empKey, eCur);
   }
 
   const freeRequestsUsedToday = todayRows.length;
@@ -656,6 +797,39 @@ export async function getLiveAiTelemetrySummary(options?: { syncModels?: boolean
   const spentMonthEur = Number(billedMonthEurRaw.toFixed(4));
   const spentTodayEur = Number(billedTodayEurRaw.toFixed(4));
   const remainingBudgetEur = Math.max(0, Number((monthlyBudgetLimitEur - spentMonthEur).toFixed(4)));
+
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const elapsedDays = Math.max(1, now.getDate());
+  const avgTokensPerCallMonth = monthRows.length > 0 ? Math.round(tokensMonth / monthRows.length) : 0;
+  const projectedMonthTokens = Math.round((tokensMonth / elapsedDays) * daysInMonth);
+  const projectedMonthEur = Number(((billedMonthEurRaw / elapsedDays) * daysInMonth).toFixed(4));
+
+  const modelsUsage = Array.from(modelMap.values())
+    .map((m) => ({
+      modelId: m.modelId,
+      label: m.label,
+      shortLabel: m.shortLabel,
+      family: m.family,
+      isNew: m.isNew,
+      billingType: m.billingType,
+      callsToday: m.callsToday,
+      callsMonth: m.callsMonth,
+      promptTokensMonth: m.promptTokensMonth,
+      completionTokensMonth: m.completionTokensMonth,
+      totalTokensToday: m.totalTokensToday,
+      totalTokensMonth: m.totalTokensMonth,
+      estimatedCostTodayEur: Number(m.estimatedCostTodayEur.toFixed(4)),
+      estimatedCostMonthEur: Number(m.estimatedCostMonthEur.toFixed(4)),
+      sharePct: tokensMonth > 0 ? Number(((m.totalTokensMonth / tokensMonth) * 100).toFixed(1)) : 0,
+      lastUsedAt: m.lastUsedMs > 0 ? new Date(m.lastUsedMs).toISOString() : null,
+    }))
+    .sort((a, b) => b.totalTokensMonth - a.totalTokensMonth || b.callsMonth - a.callsMonth);
+
+  const topFeaturesMonth = Array.from(featMap.values())
+    .map((f) => ({ ...f, costEur: Number(f.costEur.toFixed(4)) }))
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+
+  const topEmployeesMonth = Array.from(empMap.values()).sort((a, b) => b.totalTokens - a.totalTokens);
 
   return {
     activeModel,
@@ -681,6 +855,26 @@ export async function getLiveAiTelemetrySummary(options?: { syncModels?: boolean
     monthlyBudgetLimitEur,
     remainingBudgetEur,
     alertThresholdPct: Math.max(10, Math.min(100, Number(hubCfg.alertThresholdPct ?? 80))),
+    dailyResetAt: nextDailyReset.toISOString(),
+    secondsUntilDailyReset,
+    monthlyResetAt: nextMonthlyReset.toISOString(),
+    daysUntilMonthlyReset,
+    avgTokensPerCallMonth,
+    projectedMonthTokens,
+    projectedMonthEur,
+    newModelsCallsToday,
+    newModelsTokensToday,
+    legacyModelsCallsToday,
+    legacyModelsTokensToday,
+    newModelsCallsMonth,
+    newModelsTokensMonth,
+    legacyModelsCallsMonth,
+    legacyModelsTokensMonth,
+    freeModelsTokensMonth,
+    paidModelsTokensMonth,
+    modelsUsage,
+    topFeaturesMonth,
+    topEmployeesMonth,
     serverKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
     modelsLastSyncedAt: lastModelsSyncAtMs ? new Date(lastModelsSyncAtMs).toISOString() : null,
     googleSyncStatus: lastGoogleSyncStatus,
