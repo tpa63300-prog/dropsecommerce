@@ -395,7 +395,7 @@ export async function finalizeVerifiedOrderPayment(params: {
       taxTotal: order.taxTotal,
       totalTtc: order.totalTtc,
       status: 'payee',
-      notes: `Facture émise automatiquement après paiement (${params.verificationSource} — TX ${params.externalTransactionId})`,
+      notes: '',
     });
   }
 

@@ -2,6 +2,10 @@ import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'r
 import { AdminPaginationBar } from './AdminPaginationBar.tsx';
 import { AdminStickyActionBar } from './AdminStickyActionBar.tsx';
 import {
+  normalizePrivateNoteSpacing,
+  prependPrivateNoteEntry,
+} from '../lib/privateNoteFormat.ts';
+import {
   BootstrapData,
   Order,
   OrderPaymentDetails,
@@ -1097,7 +1101,7 @@ const OrderDetailView: React.FC<{
   );
   const [carrierId, setCarrierId] = useState<number | null>(order.carrierId);
   const [trackingNumber, setTrackingNumber] = useState(order.trackingNumber);
-  const [internalNote, setInternalNote] = useState(order.internalNote || '');
+  const [internalNote, setInternalNote] = useState(() => normalizePrivateNoteSpacing(order.internalNote));
   const [quickNoteLine, setQuickNoteLine] = useState('');
   const [newLinkName, setNewLinkName] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
@@ -1149,7 +1153,7 @@ const OrderDetailView: React.FC<{
   });
 
   useEffect(() => {
-    setInternalNote(order.internalNote || '');
+    setInternalNote(normalizePrivateNoteSpacing(order.internalNote));
   }, [order.id, order.internalNote]);
 
   useEffect(() => {
@@ -1373,7 +1377,9 @@ const OrderDetailView: React.FC<{
         body: JSON.stringify({
           carrierId,
           trackingNumber,
-          internalNote: overrideNote !== undefined ? overrideNote : internalNote,
+          internalNote: normalizePrivateNoteSpacing(
+            overrideNote !== undefined ? overrideNote : internalNote
+          ),
           itemUpdates: Object.entries(itemEdits).map(([id, val]) => ({
             id: Number(id),
             ...val,
@@ -1400,7 +1406,7 @@ const OrderDetailView: React.FC<{
     const ts = formatOrderNoteTs();
     const actor = data.currentEmployee?.name || 'Admin';
     const line = `- ${ts} : ${actor} — ${clean}`;
-    const nextNote = internalNote.trim() ? `${line}\n${internalNote.trimStart()}` : line;
+    const nextNote = prependPrivateNoteEntry(internalNote, line);
     setInternalNote(nextNote);
     setQuickNoteLine('');
     await handleSaveShippingAndItems(nextNote);
@@ -1535,7 +1541,7 @@ const OrderDetailView: React.FC<{
 
             <div className="p-4 space-y-3">
               <textarea
-                rows={4}
+                rows={6}
                 value={internalNote}
                 onChange={(e) => setInternalNote(e.target.value)}
                 placeholder="- JJ/MM/AAAA HHhMM : Les événements les plus récents de la commande apparaissent en haut..."
@@ -3460,7 +3466,7 @@ const OrderDetailView: React.FC<{
                           ? `email relais ${MARKETPLACE_LABELS[order.marketplaceSource] || order.marketplaceSource}`
                           : `email ${order.customer?.email || 'client boutique'}`;
                         const line = `- ${ts} : Notice PDF « ${m.title} » envoyée en pièce jointe (${channelLabel}).`;
-                        setInternalNote((prev) => (prev.trim() ? `${line}\n${prev.trimStart()}` : line));
+                        setInternalNote((prev) => prependPrivateNoteEntry(prev, line));
                         onToast(`Mode d’emploi PDF « ${m.title} » envoyé en pièce jointe par ${channelLabel}.`);
                       }}
                       className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"

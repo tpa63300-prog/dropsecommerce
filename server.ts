@@ -90,6 +90,10 @@ import {
   logEmployeeAction,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import {
+  normalizePrivateNoteSpacing,
+  prependPrivateNoteEntry,
+} from './src/lib/privateNoteFormat.ts';
 import { ensureSeeded, DEFAULT_ORDER_LAYOUT } from './src/server/seed.ts';
 import { calculateProductPricing } from './src/server/pricing.ts';
 import { CONNECTOR_REGISTRY } from './src/server/connectors.ts';
@@ -2924,10 +2928,9 @@ async function startServer() {
 
   function appendPrivateNoteEvent(existing: string | null | undefined, eventText: string): string {
     const cleanEvent = eventText.replace(/\r?\n/g, ' ').trim();
-    if (!cleanEvent) return existing || '';
+    if (!cleanEvent) return normalizePrivateNoteSpacing(existing);
     const line = `- ${formatFrNoteTimestamp()} : ${cleanEvent}`;
-    const prev = (existing || '').trim();
-    return prev ? `${line}\n${prev}` : line;
+    return prependPrivateNoteEntry(existing, line);
   }
 
   function normalizeMarketplaceKey(raw: string | null | undefined): string {
@@ -3255,7 +3258,7 @@ async function startServer() {
         totalTtc: createdOrder.totalTtc,
         status: initialStatus?.isPaid ? 'payee' : 'emise',
         overrideDocNumber: ref,
-        notes: `Bon de commande généré automatiquement pour ${createdOrder.reference}`,
+        notes: '',
       });
 
       if (initialStatus) {
@@ -3278,7 +3281,7 @@ async function startServer() {
             taxTotal: createdOrder.taxTotal,
             totalTtc: createdOrder.totalTtc,
             status: initialStatus.isPaid ? 'payee' : 'emise',
-            notes: `Facture générée automatiquement pour ${createdOrder.reference}`,
+            notes: '',
           });
         }
 
@@ -3336,7 +3339,10 @@ async function startServer() {
       }
 
       const actor = req.employee?.name || req.employee?.email || 'Admin';
-      let nextNote = s.data.internalNote !== undefined ? s.data.internalNote : existingOrder.internalNote;
+      let nextNote =
+        s.data.internalNote !== undefined
+          ? normalizePrivateNoteSpacing(s.data.internalNote)
+          : normalizePrivateNoteSpacing(existingOrder.internalNote);
       const trackingChanged =
         (s.data.trackingNumber !== undefined && s.data.trackingNumber.trim() !== (existingOrder.trackingNumber || '').trim() && s.data.trackingNumber.trim() !== '') ||
         (s.data.carrierId !== undefined && s.data.carrierId !== existingOrder.carrierId && s.data.carrierId !== null);
@@ -3724,7 +3730,7 @@ async function startServer() {
           taxTotal: ord.taxTotal,
           totalTtc: ord.totalTtc,
           status: status.isPaid ? 'payee' : 'emise',
-          notes: `Généré lors du passage au statut « ${status.name} »`,
+          notes: '',
         });
       }
 

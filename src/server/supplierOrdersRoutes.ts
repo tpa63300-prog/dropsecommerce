@@ -1,4 +1,5 @@
 import { Router, type Response } from 'express';
+import { prependPrivateNoteEntry } from '../lib/privateNoteFormat.ts';
 import { eq, asc, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import crypto from 'crypto';
@@ -393,9 +394,7 @@ async function appendOrderInternalNote(orderId: number, message: string, employe
   const cleanMsg = message.replace(/\r?\n/g, ' ').trim();
   const actorPrefix = employeeName ? `${employeeName} — ` : '';
   const line = `- ${formatFrTimestamp()} : ${actorPrefix}${cleanMsg}`;
-  const updatedNote = ord.internalNote && ord.internalNote.trim().length > 0
-    ? `${line}\n${ord.internalNote.trimStart()}`
-    : line;
+  const updatedNote = prependPrivateNoteEntry(ord.internalNote, line);
   await db
     .update(orders)
     .set({ internalNote: updatedNote, updatedAt: new Date() })

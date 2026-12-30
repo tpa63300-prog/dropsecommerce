@@ -2034,7 +2034,7 @@ export function createStorefrontPublicRouter(): Router {
         taxTotal,
         totalTtc: finalTotalTtc,
         status: 'emise',
-        notes: `Bon de commande client généré automatiquement (${ref})`,
+        notes: '',
         overrideDocNumber: ref,
       });
 
@@ -2283,7 +2283,7 @@ export function createStorefrontPublicRouter(): Router {
             taxTotal: order.taxTotal,
             totalTtc: order.totalTtc,
             status: 'payee',
-            notes: `Facture confirmée après paiement — ${order.paymentMethodName} (TX ${transactionId})`,
+            notes: '',
           });
 
           await syncOrderStatusAttachments({

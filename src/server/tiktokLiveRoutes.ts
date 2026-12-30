@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { prependPrivateNoteEntry } from '../lib/privateNoteFormat.ts';
 import crypto from 'crypto';
 import { eq, desc, inArray } from 'drizzle-orm';
 import { z } from 'zod';
@@ -1697,9 +1698,7 @@ export function createTikTokLiveAdminRouter(enforcePermission: EnforceFn, logEmp
             allStatuses.find((s) => /annul/i.test(s.name) || /cancel/i.test(s.code || '')) || null;
           const stamp = now.toLocaleString('fr-FR');
           const privateLine = `[ANNULATION LIVE TIKTOK — ${stamp} par ${actor}] Motif client : ${reason}`;
-          const nextNote = linkedOrder.internalNote
-            ? `${linkedOrder.internalNote}\n${privateLine}`
-            : privateLine;
+          const nextNote = prependPrivateNoteEntry(linkedOrder.internalNote, privateLine);
 
           await db
             .update(orders)

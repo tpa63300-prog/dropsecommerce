@@ -895,7 +895,7 @@ async function backfillUpgrades(): Promise<void> {
         totalHt: o.subtotalHt + o.shippingHt,
         taxTotal: o.taxTotal,
         totalTtc: o.totalTtc,
-        notes: `Facture générée automatiquement pour la commande ${o.reference}`,
+        notes: '',
       });
       if (o.trackingNumber) {
         docsToInsert.push({
@@ -907,7 +907,7 @@ async function backfillUpgrades(): Promise<void> {
           totalHt: o.subtotalHt,
           taxTotal: o.taxTotal,
           totalTtc: o.totalTtc,
-          notes: `Bon de livraison associé au suivi ${o.trackingNumber}`,
+          notes: '',
         });
       }
     }
