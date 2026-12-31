@@ -1979,7 +1979,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          setSidebarTabTarget({ menuId: 'sales_tools', tabId: 'ai', subTabId: null });
+                          setSidebarTabTarget({ menuId: 'sales_tools', tabId: 'ai', subTabId: 'hub' });
                           setSection('sales_tools');
                         }}
                         title={tooltipText}
