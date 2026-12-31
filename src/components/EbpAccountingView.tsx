@@ -938,8 +938,8 @@ export function EbpAccountingView({
             >
               <option value="all">Toutes les périodes</option>
               {Array.from({ length: 12 }).map((_, idx) => {
-                const d = new Date();
-                d.setMonth(d.getMonth() - idx);
+                const now = new Date();
+                const d = new Date(now.getFullYear(), now.getMonth() - idx, 1);
                 const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
                 const lbl = d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
                 return (
