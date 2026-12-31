@@ -2490,7 +2490,159 @@ export interface ShippingPackage {
   isDefault: boolean;
   isActive: boolean;
   sortOrder: number;
+  consumableId?: number | null;
+  stockCurrent?: number | null;
+  alertThreshold?: number | null;
   createdAt: string;
+}
+
+export type ConsumableCategory =
+  | 'envelope'
+  | 'extra_flat'
+  | 'box'
+  | 'tube'
+  | 'tape'
+  | 'label_roll'
+  | 'toner'
+  | 'protection'
+  | 'other';
+
+export interface ConsumableSupplier {
+  id: number;
+  code: string;
+  name: string;
+  websiteUrl: string;
+  contactEmail: string;
+  contactPhone: string;
+  accountNumberEbp: string;
+  auxiliaryAccount: string;
+  notes: string;
+  isDefault: boolean;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface ConsumableItem {
+  id: number;
+  sku: string;
+  name: string;
+  category: ConsumableCategory;
+  supplierId: number | null;
+  supplierName?: string;
+  supplierWebsiteUrl?: string;
+  supplierProductRef: string;
+  supplierProductUrl: string;
+  photoUrl: string;
+  purchasePriceHt: number;
+  vatRate: number;
+  purchasePriceTtc: number;
+  unitLabel: string;
+  packQuantity: number;
+  stockCurrent: number;
+  stockIncoming: number;
+  alertThreshold: number;
+  maxLengthCm: number;
+  maxWidthCm: number;
+  maxHeightCm: number;
+  tareWeightGrams: number;
+  maxWeightKg: number;
+  isLettreSuivieCompatible: boolean;
+  useInShippingHub: boolean;
+  accountingAccount: string;
+  notes: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ConsumableOrderStatus =
+  | 'a_commander'
+  | 'en_cours'
+  | 'expediee'
+  | 'recue_partiel'
+  | 'recue'
+  | 'annulee';
+
+export interface ConsumableOrderItem {
+  id: number;
+  consumableOrderId: number;
+  consumableId: number | null;
+  sku: string;
+  name: string;
+  supplierProductRef: string;
+  supplierProductUrl: string;
+  qtyOrdered: number;
+  qtyReceived: number;
+  unitPriceHt: number;
+  vatRate: number;
+  unitPriceTtc: number;
+  lineTotalHt: number;
+  lineTotalTtc: number;
+}
+
+export interface ConsumableOrder {
+  id: number;
+  orderNumber: string;
+  supplierId: number | null;
+  supplierName: string;
+  supplierWebsiteUrl?: string;
+  status: ConsumableOrderStatus;
+  supplierOrderRef: string;
+  carrierName: string;
+  trackingNumber: string;
+  trackingUrl: string;
+  shippingCostHt: number;
+  vatRate: number;
+  totalHt: number;
+  taxTotal: number;
+  totalTtc: number;
+  ebpSynced: boolean;
+  ebpPieceRef: string;
+  ebpAccountingDocId: number | null;
+  expectedDate: string;
+  receivedAt: string | null;
+  notes: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  items: ConsumableOrderItem[];
+}
+
+export type ConsumableAlertLocation =
+  | 'header_banner'
+  | 'sales_tools_badge'
+  | 'dashboard_widget'
+  | 'login_toast';
+
+export interface ConsumableAlertsSettings {
+  enabled: boolean;
+  lowStockEmailEnabled: boolean;
+  displayLocations: ConsumableAlertLocation[];
+  notifyAllEmployees: boolean;
+  notifyEmployeeIds: number[];
+  autoDecrementOnLabel: boolean;
+  autoBookEbpOnOrderOrReceipt: 'on_order' | 'on_receipt' | 'manual';
+}
+
+export interface ConsumableActiveAlertsResponse {
+  enabled: boolean;
+  shouldShowToCurrentEmployee: boolean;
+  displayLocations: ConsumableAlertLocation[];
+  lowStockItems: Array<{
+    id: number;
+    sku: string;
+    name: string;
+    category: ConsumableCategory;
+    stockCurrent: number;
+    stockIncoming: number;
+    alertThreshold: number;
+    unitLabel: string;
+    supplierName: string;
+    supplierProductUrl: string;
+    photoUrl: string;
+  }>;
+  settings: ConsumableAlertsSettings;
 }
 
 export interface ShippingLabelRecord {

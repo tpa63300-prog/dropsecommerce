@@ -10,6 +10,7 @@ import {
   PackageCheck,
   PackagePlus,
   Users,
+  Boxes,
 } from 'lucide-react';
 import type { BootstrapData } from '../types/erp.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
@@ -21,6 +22,7 @@ import { StockAlertsAdminPanel } from './StockAlertsAdminPanel.tsx';
 import { WavePickingTab } from './WavePickingTab.tsx';
 import { ShippingLabelsTab } from './ShippingLabelsTab.tsx';
 import { OnlineVisitorsTab } from './OnlineVisitorsTab.tsx';
+import { ConsumablesTab } from './ConsumablesTab.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { getAttachedTabModules, type AdminMenuId } from '../lib/modulePlacement.ts';
 import { buildUnifiedMenuTabs, getTabButtonPresentation } from '../lib/adminMenus.ts';
@@ -34,7 +36,8 @@ export type SalesToolsTab =
   | 'stock_alerts'
   | 'wave_picking'
   | 'shipping_labels'
-  | 'online_visitors';
+  | 'online_visitors'
+  | 'consumables';
 
 interface Props {
   data: BootstrapData;
@@ -50,6 +53,7 @@ interface Props {
   canDelete: boolean;
   canWriteOrders?: boolean;
   canDeleteOrders?: boolean;
+  consumablesLowStockBadgeCount?: number;
   roleName: string;
   onNavigateMenu: (menuId: AdminMenuId) => void;
 }
@@ -64,6 +68,7 @@ const NATIVE_SALES_TOOL_IDS = new Set<string>([
   'wave_picking',
   'shipping_labels',
   'online_visitors',
+  'consumables',
 ]);
 
 export const SalesToolsMenuView: React.FC<Props> = ({
@@ -80,6 +85,7 @@ export const SalesToolsMenuView: React.FC<Props> = ({
   canDelete,
   canWriteOrders,
   canDeleteOrders,
+  consumablesLowStockBadgeCount,
   roleName,
   onNavigateMenu,
 }) => {
@@ -147,11 +153,20 @@ export const SalesToolsMenuView: React.FC<Props> = ({
             label: 'Visiteurs en ligne',
             icon: <Users className="w-3.5 h-3.5" />,
           },
+          {
+            id: 'consumables' as const,
+            label: 'Consommables',
+            icon: <Boxes className="w-3.5 h-3.5" />,
+            count:
+              consumablesLowStockBadgeCount && consumablesLowStockBadgeCount > 0
+                ? consumablesLowStockBadgeCount
+                : undefined,
+          },
         ],
         uiCfg,
         pinnedModules
       ),
-    [uiCfg, pinnedModules, pendingReviewsCount]
+    [uiCfg, pinnedModules, pendingReviewsCount, consumablesLowStockBadgeCount]
   );
 
   const [selectedTabId, setSelectedTabId] = useState<string>(() =>
@@ -313,6 +328,15 @@ export const SalesToolsMenuView: React.FC<Props> = ({
           requestDelete={requestDelete}
           canWrite={canWrite}
           canDelete={canDelete}
+        />
+      ) : activeTabItem?.id === 'consumables' ? (
+        <ConsumablesTab
+          data={data}
+          onRefresh={onRefresh}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canWrite={canWriteOrders ?? canWrite}
+          canDelete={canDeleteOrders ?? canDelete}
         />
       ) : null}
     </div>

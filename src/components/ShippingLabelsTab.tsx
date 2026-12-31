@@ -27,7 +27,8 @@ import {
   PlugZap,
   Calculator,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api.ts';
+import { apiFetch, getNativeAdminToken } from '../lib/api.ts';
+import { auth } from '../lib/firebase.ts';
 import { formatDateFr, formatDateTimeFr } from '../lib/dateFormat.ts';
 import { downloadShippingLabelsPdf, downloadShippingManifestPdf } from '../lib/shippingLabelPdf.ts';
 import {
@@ -277,6 +278,77 @@ export const ShippingLabelsTab: React.FC<Props> = ({
     laposteOkapiKey?: string;
   }>({});
   const [testConnectionResult, setTestConnectionResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [liveMethods, setLiveMethods] = useState<Array<{ id: number; name: string; carrier: string; minWeightKg: number; maxWeightKg: number }>>([]);
+  const [loadingLiveMethods, setLoadingLiveMethods] = useState(false);
+
+  // Recherche Points Relais (Sendcloud / Sandbox)
+  const [pickupPoints, setPickupPoints] = useState<
+    Array<{ id: string; name: string; address: string; postalCode: string; city: string; carrier: string; distanceMeters: number }>
+  >([]);
+  const [pickupPointsSource, setPickupPointsSource] = useState<'sendcloud' | 'sandbox' | null>(null);
+  const [loadingPickupPoints, setLoadingPickupPoints] = useState(false);
+
+  const handleDownloadOfficialPdf = async (lbl: ShippingLabelRecord) => {
+    try {
+      let token = getNativeAdminToken();
+      if (!token && auth.currentUser) {
+        token = await auth.currentUser.getIdToken();
+      }
+      if (!token) {
+        onToast('Session expirée : reconnectez-vous pour télécharger le PDF officiel.', 'error');
+        return;
+      }
+      const resp = await fetch(`/api/shipping-hub/labels/${lbl.id}/official-pdf`, {
+        credentials: 'include',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+      if (!resp.ok) {
+        const errJson = (await resp.json().catch(() => ({}))) as any;
+        throw new Error(errJson?.error || `HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `etiquette-officielle-${lbl.orderReference || lbl.labelNumber}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+      onToast(`PDF officiel transporteur téléchargé (${lbl.orderReference}).`);
+    } catch (err: any) {
+      onToast(err?.message || 'Impossible de récupérer le PDF officiel transporteur.', 'error');
+    }
+  };
+
+  const handleSearchPickupPoints = async (ord: HubOrder, draft: OrderDispatchDraft) => {
+    setLoadingPickupPoints(true);
+    try {
+      const res = await apiFetch<{
+        source: 'sendcloud' | 'sandbox';
+        points: Array<{ id: string; name: string; address: string; postalCode: string; city: string; carrier: string; distanceMeters: number }>;
+      }>('/api/shipping-hub/pickup-points', {
+        method: 'POST',
+        body: JSON.stringify({
+          postalCode: draft.recipient.postalCode,
+          countryIso: draft.recipient.countryIso || 'FR',
+          city: draft.recipient.city,
+          serviceCode: draft.serviceCode,
+        }),
+      });
+      setPickupPoints(res.points || []);
+      setPickupPointsSource(res.source || null);
+      if (!res.points || res.points.length === 0) {
+        onToast('Aucun point relais trouvé pour ce code postal.', 'error');
+      }
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur recherche points relais.', 'error');
+      setPickupPoints([]);
+    } finally {
+      setLoadingPickupPoints(false);
+    }
+  };
 
   const buildDraftForOrder = useCallback((ord: HubOrder): OrderDispatchDraft => {
     const rec = ord.recipient;
@@ -409,6 +481,8 @@ export const ShippingLabelsTab: React.FC<Props> = ({
     const d = draftsByOrder[editingOrder.id] || buildDraftForOrder(editingOrder);
     void refreshModalQuotes(d, editingOrder);
     setAddressValidationMsg(null);
+    setPickupPoints([]);
+    setPickupPointsSource(null);
   }, [editingOrder, buildDraftForOrder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const packagesById = useMemo(
@@ -569,7 +643,12 @@ export const ShippingLabelsTab: React.FC<Props> = ({
         })
         .filter(Boolean);
 
-      const res = await apiFetch<{ labels: ShippingLabelRecord[]; updatedOrdersCount: number; emailsSentCount: number }>(
+      const res = await apiFetch<{
+        labels: ShippingLabelRecord[];
+        updatedOrdersCount: number;
+        emailsSentCount: number;
+        decrementedConsumablesCount?: number;
+      }>(
         '/api/shipping-hub/generate',
         {
           method: 'POST',
@@ -586,8 +665,21 @@ export const ShippingLabelsTab: React.FC<Props> = ({
         `${res.labels.length} étiquette(s) affranchie(s) ! ${res.updatedOrdersCount} commande(s) mise(s) à jour · ${res.emailsSentCount} e-mail(s) suivi envoyé(s).`
       );
 
+      if (typeof window !== 'undefined' && (res.decrementedConsumablesCount || 0) > 0) {
+        window.dispatchEvent(new CustomEvent('erp-consumables-updated'));
+      }
+
       if (autoDownloadPdf && res.labels.length > 0) {
-        await downloadShippingLabelsPdf(res.labels, data.company, labelFormat);
+        const officialLabels = res.labels.filter((l) => l.externalLabelUrl);
+        if (officialLabels.length > 0) {
+          for (const ol of officialLabels) {
+            await handleDownloadOfficialPdf(ol);
+          }
+        }
+        const localLabels = res.labels.filter((l) => !l.externalLabelUrl);
+        if (localLabels.length > 0) {
+          await downloadShippingLabelsPdf(localLabels, data.company, labelFormat);
+        }
       }
 
       setSelectedOrderIds([]);
@@ -825,6 +917,21 @@ export const ShippingLabelsTab: React.FC<Props> = ({
     }
   };
 
+  const handleLoadLiveMethods = async () => {
+    setLoadingLiveMethods(true);
+    try {
+      const res = await apiFetch<{
+        methods: Array<{ id: number; name: string; carrier: string; minWeightKg: number; maxWeightKg: number }>;
+      }>('/api/shipping-hub/live-methods');
+      setLiveMethods(res.methods || []);
+      onToast(`${(res.methods || []).length} méthode(s) Sendcloud récupérée(s).`);
+    } catch (err: any) {
+      onToast(err?.message || 'Impossible de charger les méthodes Sendcloud.', 'error');
+    } finally {
+      setLoadingLiveMethods(false);
+    }
+  };
+
   const internalReadyCount = useMemo(
     () => (overview?.orders || []).filter((o) => !o.hasActiveLabel && o.storageKind === 'internal_only').length,
     [overview?.orders]
@@ -999,6 +1106,34 @@ export const ShippingLabelsTab: React.FC<Props> = ({
       {/* ===================================================================== */}
       {subTab === 'dispatch' && (
         <div className="space-y-3">
+          {overview?.settings?.environment === 'production' ? (
+            <div className="bg-emerald-50 border border-emerald-300 rounded-lg px-3.5 py-2 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <strong>MODE PRODUCTION ACTIF ({overview.settings.activeProvider?.toUpperCase()}) :</strong> chaque affranchissement débite réellement votre compte {overview.settings.activeProvider?.toUpperCase()} et génère le vrai PDF officiel du transporteur.
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubTab('settings')}
+                className="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-900 font-semibold hover:bg-emerald-100 cursor-pointer"
+              >
+                Basculer Sandbox / API
+              </button>
+            </div>
+          ) : (
+            <div className="bg-amber-50 border border-amber-300 rounded-lg px-3.5 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <strong>MODE BAC À SABLE (SANDBOX) :</strong> aucun débit transporteur réel. Passez en <strong>Production</strong> dans Connecteurs API quand vos clés Sendcloud / Packlink PRO sont prêtes.
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubTab('settings')}
+                className="px-2.5 py-1 rounded bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer"
+              >
+                Configurer API Réelle
+              </button>
+            </div>
+          )}
+
           {/* Barre de filtres avancés magasinier */}
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3 text-xs">
             <div className="grid grid-cols-1 md:grid-cols-6 gap-2">
@@ -1305,11 +1440,16 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                           <option value="">Colis sur mesure</option>
                           {(overview?.packages || [])
                             .filter((p) => p.isActive)
-                            .map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name} ({formatEur(p.packagingCostHt)})
-                              </option>
-                            ))}
+                            .map((p) => {
+                              const hasStock = typeof p.stockCurrent === 'number';
+                              const isLow = hasStock && typeof p.alertThreshold === 'number' && p.stockCurrent! <= p.alertThreshold;
+                              const stockStr = hasStock ? ` · Stock: ${p.stockCurrent}${isLow ? ' ⚠️' : ''}` : '';
+                              return (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({formatEur(p.packagingCostHt)}{stockStr})
+                                </option>
+                              );
+                            })}
                         </select>
                         <div className="flex items-center gap-1.5 text-[11px]">
                           <label className="text-slate-500">Poids (kg) :</label>
@@ -1371,16 +1511,28 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                           </button>
                         </div>
                         {ord.latestLabel && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void downloadShippingLabelsPdf([ord.latestLabel!], data.company, labelFormat)
-                            }
-                            className="text-[11px] text-teal-700 hover:underline font-semibold cursor-pointer inline-flex items-center gap-1"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>Réimprimer PDF</span>
-                          </button>
+                          <div className="flex flex-col items-end gap-0.5">
+                            {ord.latestLabel.externalLabelUrl && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadOfficialPdf(ord.latestLabel!)}
+                                className="text-[11px] text-emerald-700 hover:underline font-bold cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>PDF Transporteur Officiel</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void downloadShippingLabelsPdf([ord.latestLabel!], data.company, labelFormat)
+                              }
+                              className="text-[11px] text-teal-700 hover:underline font-semibold cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Réimprimer PDF</span>
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -1737,7 +1889,18 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                       )}
                     </td>
                     <td className="py-2.5 px-3 align-top text-right space-y-1">
-                      <div className="flex justify-end gap-1">
+                      <div className="flex justify-end gap-1 flex-wrap">
+                        {lbl.externalLabelUrl && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadOfficialPdf(lbl)}
+                            className="px-2 py-1 border border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 rounded text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                            title="Télécharger le vrai PDF officiel renvoyé par le transporteur"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>PDF Officiel</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void downloadShippingLabelsPdf([lbl], data.company, '10x15')}
@@ -1863,21 +2026,28 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                     <th className="py-2 px-3">Emballage</th>
                     <th className="py-2 px-3">Dimensions max</th>
                     <th className="py-2 px-3">Tare / Max</th>
+                    <th className="py-2 px-3">Stock</th>
                     <th className="py-2 px-3">Coût HT</th>
                     <th className="py-2 px-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {(overview?.packages || []).map((pkg) => (
+                  {(overview?.packages || []).map((pkg) => {
+                    const hasStock = typeof pkg.stockCurrent === 'number';
+                    const isLow = hasStock && typeof pkg.alertThreshold === 'number' && pkg.stockCurrent! <= pkg.alertThreshold;
+                    return (
                     <tr key={pkg.id} className="hover:bg-slate-50">
                       <td className="py-2 px-3">
-                        <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                        <div className="font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
                           <span>{pkg.name}</span>
                           {pkg.isLettreSuivieCompatible && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">≤ 3 cm</span>
                           )}
                           {pkg.isDefault && (
                             <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold">Défaut</span>
+                          )}
+                          {pkg.consumableId && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">Consommable</span>
                           )}
                         </div>
                         <div className="font-mono text-[10px] text-slate-500">{pkg.code}</div>
@@ -1887,6 +2057,15 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                       </td>
                       <td className="py-2 px-3 font-mono">
                         {pkg.tareWeightGrams} g · max {pkg.maxWeightKg} kg
+                      </td>
+                      <td className="py-2 px-3 font-mono">
+                        {hasStock ? (
+                          <span className={`px-1.5 py-0.5 rounded font-bold ${isLow ? 'bg-rose-100 text-rose-800' : 'bg-emerald-50 text-emerald-800'}`}>
+                            {pkg.stockCurrent} u{isLow ? ' (Bas)' : ''}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
                       </td>
                       <td className="py-2 px-3 font-mono font-bold">{formatEur(pkg.packagingCostHt)}</td>
                       <td className="py-2 px-3 text-right space-x-1.5">
@@ -1922,7 +2101,8 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                         )}
                       </td>
                     </tr>
-                  ))}
+                  );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2171,6 +2351,36 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                 }`}
               >
                 {testConnectionResult.text}
+              </div>
+            )}
+
+            {settingsForm.activeProvider === 'sendcloud' && (
+              <div className="p-3 rounded-lg bg-blue-50/60 border border-blue-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-blue-950">
+                    Diagnostic méthodes Sendcloud actives sur votre compte (Colissimo, Chronopost, Mondial Relay)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingLiveMethods}
+                    onClick={() => void handleLoadLiveMethods()}
+                    className="px-3 py-1 bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded cursor-pointer disabled:opacity-45"
+                  >
+                    {loadingLiveMethods ? 'Chargement...' : 'Vérifier méthodes réelles Sendcloud'}
+                  </button>
+                </div>
+                {liveMethods.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto pt-1">
+                    {liveMethods.slice(0, 18).map((m) => (
+                      <div key={m.id} className="px-2 py-1 rounded bg-white border border-blue-100 text-[11px]">
+                        <div className="font-bold text-slate-900 truncate">{m.name}</div>
+                        <div className="text-slate-500 font-mono">
+                          #{m.id} · {m.carrier} ({m.minWeightKg}-{m.maxWeightKg} kg)
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2485,11 +2695,15 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                           className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
                         >
                           <option value="">Dimensions personnalisées</option>
-                          {overview.packages.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name}
-                            </option>
-                          ))}
+                          {overview.packages.map((p) => {
+                            const hasStock = typeof p.stockCurrent === 'number';
+                            const isLow = hasStock && typeof p.alertThreshold === 'number' && p.stockCurrent! <= p.alertThreshold;
+                            return (
+                              <option key={p.id} value={p.id}>
+                                {p.name}{hasStock ? ` (Stock: ${p.stockCurrent}${isLow ? ' ⚠️' : ''})` : ''}
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
                       <div>
@@ -2570,21 +2784,67 @@ export const ShippingLabelsTab: React.FC<Props> = ({
                     </div>
 
                     {svcMeta?.isPickupPoint && (
-                      <div className="grid grid-cols-2 gap-2 pt-1 bg-amber-50 p-2 rounded border border-amber-200">
-                        <input
-                          type="text"
-                          placeholder="ID Point Relais (ex: FR-084219)"
-                          value={draft.pickupPointId}
-                          onChange={(e) => updateOrderDraft(editingOrder.id, { pickupPointId: e.target.value })}
-                          className="px-2 py-1 border border-amber-300 rounded bg-white font-mono"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Nom / Enseigne du Point Relais"
-                          value={draft.pickupPointName}
-                          onChange={(e) => updateOrderDraft(editingOrder.id, { pickupPointName: e.target.value })}
-                          className="px-2 py-1 border border-amber-300 rounded bg-white"
-                        />
+                      <div className="space-y-2 pt-1 bg-amber-50 p-2.5 rounded border border-amber-200">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-amber-950 text-[11px]">
+                            Point Relais / Locker ({draft.recipient.postalCode} {draft.recipient.city})
+                          </span>
+                          <button
+                            type="button"
+                            disabled={loadingPickupPoints}
+                            onClick={() => void handleSearchPickupPoints(editingOrder, draft)}
+                            className="px-2.5 py-1 rounded bg-amber-700 hover:bg-amber-800 text-white font-semibold text-[11px] cursor-pointer disabled:opacity-45"
+                          >
+                            {loadingPickupPoints ? 'Recherche...' : 'Rechercher points relais autour du CP'}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            placeholder="ID Point Relais (ex: FR-084219)"
+                            value={draft.pickupPointId}
+                            onChange={(e) => updateOrderDraft(editingOrder.id, { pickupPointId: e.target.value })}
+                            className="px-2 py-1 border border-amber-300 rounded bg-white font-mono"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Nom / Enseigne du Point Relais"
+                            value={draft.pickupPointName}
+                            onChange={(e) => updateOrderDraft(editingOrder.id, { pickupPointName: e.target.value })}
+                            className="px-2 py-1 border border-amber-300 rounded bg-white"
+                          />
+                        </div>
+                        {pickupPoints.length > 0 && (
+                          <div className="max-h-36 overflow-y-auto space-y-1 pt-1">
+                            <div className="text-[10px] text-amber-800 font-semibold">
+                              Source : {pickupPointsSource === 'sendcloud' ? 'API officielle Sendcloud' : 'Simulation Sandbox locale'} — cliquez pour sélectionner :
+                            </div>
+                            {pickupPoints.map((pt) => (
+                              <button
+                                key={pt.id}
+                                type="button"
+                                onClick={() =>
+                                  updateOrderDraft(editingOrder.id, {
+                                    pickupPointId: pt.id,
+                                    pickupPointName: `${pt.name} (${pt.address}, ${pt.postalCode} ${pt.city})`,
+                                  })
+                                }
+                                className={`w-full text-left px-2 py-1.5 rounded border text-[11px] cursor-pointer flex items-center justify-between ${
+                                  draft.pickupPointId === pt.id
+                                    ? 'bg-amber-200 border-amber-500 font-bold'
+                                    : 'bg-white border-amber-200 hover:bg-amber-100'
+                                }`}
+                              >
+                                <span className="truncate">
+                                  <strong>{pt.name}</strong> — {pt.address}, {pt.postalCode} {pt.city}
+                                </span>
+                                <span className="font-mono text-[10px] text-slate-600 shrink-0 ml-2">
+                                  #{pt.id} · {pt.distanceMeters}m
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
 

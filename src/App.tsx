@@ -2,7 +2,14 @@ import React, { useState, useEffect, useCallback, useRef, useMemo, startTransiti
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth } from './lib/firebase.ts';
 import { apiFetch, getSimulatedEmployeeId, setSimulatedEmployeeId, setNativeAdminToken } from './lib/api.ts';
-import { BootstrapData, type AdminShortcutItem, type AiTelemetrySummary, type Supplier, type SupplierImportDraft } from './types/erp.ts';
+import {
+  BootstrapData,
+  type AdminShortcutItem,
+  type AiTelemetrySummary,
+  type ConsumableActiveAlertsResponse,
+  type Supplier,
+  type SupplierImportDraft,
+} from './types/erp.ts';
 import { AuthGate } from './components/AuthGate.tsx';
 import { InstallWizardView, type InstallStatusPayload } from './components/InstallWizardView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
@@ -101,6 +108,7 @@ import {
   ChevronRight,
   Plus,
   ExternalLink,
+  Boxes,
 } from 'lucide-react';
 
 type NativeNavSection =
@@ -185,7 +193,8 @@ export default function App() {
       secCandidate === 'stock_alerts' ||
       secCandidate === 'wave_picking' ||
       secCandidate === 'shipping_labels' ||
-      secCandidate === 'online_visitors'
+      secCandidate === 'online_visitors' ||
+      secCandidate === 'consumables'
     ) {
       return { section: 'sales_tools', orderId: null, catalogTab: secCandidate };
     }
@@ -294,6 +303,8 @@ export default function App() {
     isSuperAdmin: boolean;
   } | null>(null);
   const [ackingUpdateNotice, setAckingUpdateNotice] = useState(false);
+  const [consumablesAlerts, setConsumablesAlerts] = useState<ConsumableActiveAlertsResponse | null>(null);
+  const consumablesLoginToastShownRef = useRef(false);
 
   // État individuel par employé des notifications de menu déjà vues (synchronisé avec PostgreSQL)
   const [menuSeenMap, setMenuSeenMap] = useState<
@@ -506,6 +517,45 @@ export default function App() {
       window.clearInterval(clk);
     };
   }, [isAdminAuthenticated, storefrontMode, employeeLocked, refreshTikTokLiveStatus]);
+
+  // Alertes stock bas Consommables (bandeau haut, badge onglet, widget dashboard, notification connexion)
+  const refreshConsumablesAlerts = useCallback(async () => {
+    if (!isAdminAuthenticated || storefrontMode || employeeLocked) return;
+    try {
+      const res = await apiFetch<ConsumableActiveAlertsResponse>('/api/consumables/alerts/active');
+      setConsumablesAlerts(res || null);
+      if (
+        res?.shouldShowToCurrentEmployee &&
+        res.displayLocations.includes('login_toast') &&
+        res.lowStockItems.length > 0 &&
+        !consumablesLoginToastShownRef.current
+      ) {
+        consumablesLoginToastShownRef.current = true;
+        const top = res.lowStockItems
+          .slice(0, 2)
+          .map((it) => `${it.name} (${it.stockCurrent})`)
+          .join(', ');
+        showToast(
+          `Stock bas consommables : il ne reste que ${top}${
+            res.lowStockItems.length > 2 ? ` (+${res.lowStockItems.length - 2})` : ''
+          }`,
+          'error'
+        );
+      }
+    } catch {
+      // Silencieux si module non encore initialisé
+    }
+  }, [isAdminAuthenticated, storefrontMode, employeeLocked, showToast]);
+
+  useEffect(() => {
+    if (!isAdminAuthenticated || storefrontMode || employeeLocked || !data?.currentEmployee?.id) return;
+    void refreshConsumablesAlerts();
+    const onUpdated = () => {
+      void refreshConsumablesAlerts();
+    };
+    window.addEventListener('erp-consumables-updated', onUpdated);
+    return () => window.removeEventListener('erp-consumables-updated', onUpdated);
+  }, [isAdminAuthenticated, storefrontMode, employeeLocked, data?.currentEmployee?.id, refreshConsumablesAlerts]);
 
   // Détection universelle des champs en cours d'édition / paramétrage non enregistrés dans <main>
   useEffect(() => {
@@ -1737,6 +1787,41 @@ export default function App() {
           </div>
         )}
 
+        {consumablesAlerts?.shouldShowToCurrentEmployee &&
+          consumablesAlerts.displayLocations.includes('header_banner') &&
+          consumablesAlerts.lowStockItems.length > 0 && (
+            <div className="bg-rose-50 border-b border-rose-200 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950">
+              <div className="flex items-center gap-2 min-w-0">
+                <Boxes className="w-4 h-4 text-rose-600 shrink-0" />
+                <span className="truncate">
+                  <strong>Alerte Consommables ({consumablesAlerts.lowStockItems.length}) :</strong>{' '}
+                  {consumablesAlerts.lowStockItems
+                    .slice(0, 3)
+                    .map((it) => `il ne reste que ${it.stockCurrent} ${it.name}`)
+                    .join(' · ')}
+                  {consumablesAlerts.lowStockItems.length > 3
+                    ? ` (+${consumablesAlerts.lowStockItems.length - 3} autre(s))`
+                    : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarTabTarget({
+                    menuId: 'sales_tools',
+                    tabId: 'consumables',
+                    subTabId: null,
+                    tabLabel: 'Consommables',
+                  });
+                  handleNavigate('sales_tools');
+                }}
+                className="px-2.5 py-1 bg-rose-700 hover:bg-rose-800 text-white rounded text-[11px] font-semibold cursor-pointer shrink-0"
+              >
+                Voir &amp; Commander
+              </button>
+            </div>
+          )}
+
         {(() => {
           const allVisibleShortcuts: AdminShortcutItem[] = (uiCfg.topLinks || []).filter(
             (l) => l.visible !== false
@@ -2421,6 +2506,16 @@ export default function App() {
                     handleNavigate('modules');
                   }}
                   onOpenTikTokLive={() => setTiktokLiveModalOpen(true)}
+                  consumablesAlerts={consumablesAlerts}
+                  onOpenConsumables={() => {
+                    setSidebarTabTarget({
+                      menuId: 'sales_tools',
+                      tabId: 'consumables',
+                      subTabId: null,
+                      tabLabel: 'Consommables',
+                    });
+                    handleNavigate('sales_tools');
+                  }}
                 />
               )}
               {section === 'catalog' && (
@@ -2545,6 +2640,12 @@ export default function App() {
                   canDelete={canDelete('catalog')}
                   canWriteOrders={canWrite('orders') || canWrite('catalog')}
                   canDeleteOrders={canDelete('orders') || canDelete('catalog')}
+                  consumablesLowStockBadgeCount={
+                    consumablesAlerts?.shouldShowToCurrentEmployee &&
+                    consumablesAlerts.displayLocations.includes('sales_tools_badge')
+                      ? consumablesAlerts.lowStockItems.length
+                      : 0
+                  }
                   roleName={emp?.roleName || 'Administrateur'}
                   onNavigateMenu={(menuId) => handleNavigate(menuId)}
                 />

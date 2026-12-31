@@ -134,6 +134,7 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
     { id: 'wave_picking', label: 'Préparation Chariot (Wave Picking)', order: 7, visible: true, isNative: true, subTabs: [] },
     { id: 'shipping_labels', label: 'Expéditions & Étiquettes', order: 8, visible: true, isNative: true, subTabs: [] },
     { id: 'online_visitors', label: 'Visiteurs en ligne', order: 9, visible: true, isNative: true, subTabs: [] },
+    { id: 'consumables', label: 'Consommables', order: 10, visible: true, isNative: true, subTabs: [] },
   ],
   sav: [
     { id: 'inbox', label: 'Boîte SAV unifiée', order: 1, visible: true, isNative: true, subTabs: [] },

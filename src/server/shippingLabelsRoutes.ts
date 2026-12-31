@@ -1,5 +1,6 @@
 import express from 'express';
 import crypto from 'crypto';
+import net from 'node:net';
 import { z } from 'zod';
 import { eq, desc, asc, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
@@ -17,12 +18,18 @@ import {
   pickingWaves,
   shippingPackages,
   shippingLabels,
+  consumables,
   type ShippingRecipientSnapshot,
   type ShippingCustomsData,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { buildOrderStatusUpdateEmail, sendTransactionalEmail } from './emailService.ts';
 import { formatDateFr } from '../lib/dateFormat.ts';
+import {
+  ensureConsumablesSeeded,
+  loadConsumablesAlertsConfig,
+  notifyConsumablesLowStockByEmailIfEnabled,
+} from './consumablesRoutes.ts';
 
 export type ShippingServiceCode =
   | 'lettre_verte_suivie'
@@ -715,6 +722,95 @@ function toPublicShippingSettings(cfg: InternalShippingHubConfig) {
   };
 }
 
+const ALLOWED_CARRIER_LABEL_HOSTS = [
+  'panel.sendcloud.sc',
+  'sendcloud.sc',
+  'api.packlink.com',
+  'packlink.com',
+  'packlink.es',
+  'www.envoimoinscher.com',
+  'boxtal.com',
+  'api.laposte.fr',
+  'laposte.fr',
+];
+
+function isAllowedExternalLabelUrl(rawUrl: string): URL | null {
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return null;
+    }
+    if (net.isIP(host) !== 0) return null;
+    const allowed = ALLOWED_CARRIER_LABEL_HOSTS.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    );
+    return allowed ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+function matchSendcloudMethodForService(
+  methods: Array<{ id: number; name?: string; carrier?: string; min_weight?: string | number; max_weight?: string | number }>,
+  serviceCode: ShippingServiceCode,
+  weightKg: number
+): number | null {
+  if (!Array.isArray(methods) || methods.length === 0) return null;
+  const weightOk = (m: (typeof methods)[0]) => {
+    const minW = Number(m.min_weight ?? 0);
+    const maxW = Number(m.max_weight ?? 999);
+    return weightKg >= minW && weightKg <= maxW;
+  };
+  const candidates = methods.filter(weightOk);
+  const pool = candidates.length > 0 ? candidates : methods;
+  const hay = (m: (typeof methods)[0]) => `${m.carrier || ''} ${m.name || ''}`.toLowerCase();
+
+  if (serviceCode === 'mondial_relay') {
+    const m = pool.find((x) => /mondial/.test(hay(x))) || pool.find((x) => /relay/.test(hay(x)));
+    return m?.id ?? null;
+  }
+  if (serviceCode === 'chronopost_relais') {
+    const m =
+      pool.find((x) => /chrono/.test(hay(x)) && /relais|pickup|shop2shop|point/.test(hay(x))) ||
+      pool.find((x) => /shop2shop/.test(hay(x))) ||
+      pool.find((x) => /chrono/.test(hay(x)));
+    return m?.id ?? null;
+  }
+  if (serviceCode === 'chronopost_13' || serviceCode === 'chronopost_18') {
+    const m =
+      pool.find((x) => /chrono/.test(hay(x)) && (serviceCode === 'chronopost_13' ? /13/.test(hay(x)) : /18/.test(hay(x)))) ||
+      pool.find((x) => /chrono/.test(hay(x)) && !/relais|shop2shop/.test(hay(x))) ||
+      pool.find((x) => /chrono/.test(hay(x)));
+    return m?.id ?? null;
+  }
+  if (serviceCode === 'colissimo_relais') {
+    const m =
+      pool.find((x) => /colissimo/.test(hay(x)) && /relais|pickup|retrait|point/.test(hay(x))) ||
+      pool.find((x) => /colissimo/.test(hay(x)));
+    return m?.id ?? null;
+  }
+  if (serviceCode === 'colissimo_signature') {
+    const m =
+      pool.find((x) => /colissimo/.test(hay(x)) && /signature|recommande|home/.test(hay(x))) ||
+      pool.find((x) => /colissimo/.test(hay(x)));
+    return m?.id ?? null;
+  }
+  const colDom =
+    pool.find((x) => /colissimo/.test(hay(x)) && !/relais|pickup|return|retour/.test(hay(x))) ||
+    pool.find((x) => /colissimo/.test(hay(x)));
+  return colDom?.id ?? null;
+}
+
+class ShippingCarrierDispatchError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 502) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
 async function dispatchRealCarrierShipment(params: {
   cfg: InternalShippingHubConfig;
   company: typeof companySettings.$inferSelect | null;
@@ -743,9 +839,16 @@ async function dispatchRealCarrierShipment(params: {
     provider: cfg.activeProvider,
   });
 
-  // 1. Mode Sandbox OU Lettre Suivie sans contrat (affranchissement local / MonTimbrenLigne)
   const svc = SERVICE_BY_CODE.get(serviceCode);
+
+  // 1. Mode Sandbox (Bac à sable — jamais de débit réel)
   if (cfg.environment === 'sandbox' || cfg.activeProvider === 'native_sandbox') {
+    if (cfg.environment === 'production' && cfg.activeProvider === 'native_sandbox') {
+      throw new ShippingCarrierDispatchError(
+        'Mode Production activé avec le fournisseur « Bac à sable natif ». Choisissez Sendcloud, Packlink PRO ou Boxtal dans Paramètres & API (ou repassez en Bac à sable).',
+        400
+      );
+    }
     return {
       providerUsed: 'native_sandbox',
       trackingNumber: generateTrackingCode(serviceCode),
@@ -756,128 +859,315 @@ async function dispatchRealCarrierShipment(params: {
     };
   }
 
+  // En Production, la Lettre Suivie sans contrat passe par MonTimbrenLigne Pro CSV (sauf contrat La Poste)
+  if (!svc?.supportsNoContractAggregator && cfg.activeProvider !== 'laposte_okapi') {
+    throw new ShippingCarrierDispatchError(
+      `En mode Production, « ${svc?.name || serviceCode} » n'est pas affranchissable en direct sans contrat via ${cfg.activeProvider.toUpperCase()}. Utilisez l'onglet « Lettre Suivie (MonTimbrenLigne CSV) », sélectionnez Colissimo/Chronopost/Mondial Relay, ou basculez en Bac à sable.`,
+      400
+    );
+  }
+
   // 2. Sendcloud API réelle (sans contrat pro requis, fonctionne avec solde/CB Sendcloud)
-  if (cfg.activeProvider === 'sendcloud' && cfg.sendcloudPublicKey && cfg.sendcloudSecretKey && svc?.supportsNoContractAggregator) {
-    try {
-      const auth = Buffer.from(`${cfg.sendcloudPublicKey}:${cfg.sendcloudSecretKey}`).toString('base64');
-      const fullName = `${params.recipient.firstName} ${params.recipient.lastName}`.trim() || params.recipient.company || 'Client';
-      const resp = await fetch('https://panel.sendcloud.sc/api/v2/parcels', {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          parcel: {
-            name: fullName,
-            company_name: params.recipient.company || '',
-            address: params.recipient.address1,
-            address_2: params.recipient.address2 || '',
-            city: params.recipient.city,
-            postal_code: params.recipient.postalCode,
-            country: (params.recipient.countryIso || 'FR').toUpperCase(),
-            telephone: params.recipient.phone || '',
-            email: params.recipient.email || '',
-            order_number: params.orderRef,
-            weight: Number(weightKg.toFixed(3)),
-            request_label: true,
-            ...(params.pickupPointId ? { to_service_point: Number(params.pickupPointId) || params.pickupPointId } : {}),
-          },
-        }),
-        signal: AbortSignal.timeout(12000),
-      });
-      if (resp.ok) {
-        const json = (await resp.json()) as any;
-        const p = json?.parcel;
-        if (p?.tracking_number) {
-          return {
-            providerUsed: 'sendcloud',
-            trackingNumber: String(p.tracking_number),
-            externalShipmentId: String(p.id || ''),
-            externalLabelUrl: String(p.label?.label_printer || p.label?.normal_printer?.[0] || ''),
-            carrierCostHt: Number(p.price || grid.costHt),
-            apiNote: 'Étiquette officielle affranchie via Sendcloud API.',
-          };
-        }
-      }
-    } catch (err: any) {
-      console.warn('[ShippingHub] Sendcloud API fallback:', err?.message);
+  if (cfg.activeProvider === 'sendcloud') {
+    if (!cfg.sendcloudPublicKey || !cfg.sendcloudSecretKey) {
+      throw new ShippingCarrierDispatchError(
+        'Clé publique et clé secrète Sendcloud manquantes pour le mode Production.',
+        400
+      );
     }
+    const auth = Buffer.from(`${cfg.sendcloudPublicKey}:${cfg.sendcloudSecretKey}`).toString('base64');
+    const fullName =
+      `${params.recipient.firstName} ${params.recipient.lastName}`.trim() ||
+      params.recipient.company ||
+      'Client';
+
+    // Lookup des méthodes actives Sendcloud afin de passer le vrai shipment.id (obligatoire pour Colissimo/Chronopost/Mondial Relay)
+    let matchedMethodId: number | null = null;
+    try {
+      const mResp = await fetch('https://panel.sendcloud.sc/api/v2/shipping_methods', {
+        headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (mResp.ok) {
+        const mJson = (await mResp.json()) as { shipping_methods?: Array<any> };
+        matchedMethodId = matchSendcloudMethodForService(
+          mJson?.shipping_methods || [],
+          serviceCode,
+          weightKg
+        );
+      }
+    } catch {
+      // On tentera tout de même si Sendcloud dispose d'une méthode par défaut
+    }
+
+    const parcelPayload: Record<string, any> = {
+      name: fullName,
+      company_name: params.recipient.company || '',
+      address: params.recipient.address1,
+      address_2: params.recipient.address2 || '',
+      city: params.recipient.city,
+      postal_code: params.recipient.postalCode,
+      country: (params.recipient.countryIso || 'FR').toUpperCase(),
+      telephone: params.recipient.phone || '',
+      email: params.recipient.email || '',
+      order_number: params.orderRef,
+      weight: Number(weightKg.toFixed(3)),
+      request_label: true,
+      ...(matchedMethodId ? { shipment: { id: matchedMethodId } } : {}),
+      ...(params.pickupPointId
+        ? { to_service_point: Number(params.pickupPointId) || params.pickupPointId }
+        : {}),
+    };
+
+    const resp = await fetch('https://panel.sendcloud.sc/api/v2/parcels', {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${auth}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ parcel: parcelPayload }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const json = (await resp.json().catch(() => ({}))) as any;
+    if (!resp.ok || !json?.parcel?.tracking_number) {
+      const apiMsg =
+        json?.error?.message ||
+        json?.message ||
+        (json?.parcel?.errors ? JSON.stringify(json.parcel.errors) : '') ||
+        `HTTP ${resp.status}`;
+      throw new ShippingCarrierDispatchError(
+        `Refus Sendcloud API (${params.orderRef}) : ${apiMsg}. Vérifiez votre solde/CB Sendcloud, vos adresses d'expédition et l'activation du transporteur.`,
+        502
+      );
+    }
+
+    const p = json.parcel;
+    const rawLabelUrl = String(p.label?.label_printer || p.label?.normal_printer?.[0] || '');
+    return {
+      providerUsed: 'sendcloud',
+      trackingNumber: String(p.tracking_number),
+      externalShipmentId: String(p.id || ''),
+      externalLabelUrl: isAllowedExternalLabelUrl(rawLabelUrl) ? rawLabelUrl : '',
+      carrierCostHt: Number(p.price || grid.costHt),
+      apiNote: `Étiquette officielle affranchie via Sendcloud API (Méthode #${matchedMethodId || p.shipment?.id || 'auto'}).`,
+    };
   }
 
   // 3. Packlink PRO API réelle (sans contrat pro requis)
-  if (cfg.activeProvider === 'packlink' && cfg.packlinkApiKey && svc?.supportsNoContractAggregator) {
+  if (cfg.activeProvider === 'packlink') {
+    if (!cfg.packlinkApiKey) {
+      throw new ShippingCarrierDispatchError(
+        'Clé API Packlink PRO manquante pour le mode Production.',
+        400
+      );
+    }
+    const senderName =
+      cfg.senderOverrideEnabled && cfg.senderName
+        ? cfg.senderName
+        : params.company?.companyName || 'Entrepôt';
+    const senderAddr =
+      cfg.senderOverrideEnabled && cfg.senderAddress
+        ? cfg.senderAddress
+        : params.company?.address || '';
+    const senderCp =
+      cfg.senderOverrideEnabled && cfg.senderPostalCode
+        ? cfg.senderPostalCode
+        : params.company?.postalCode || '75001';
+    const senderCity =
+      cfg.senderOverrideEnabled && cfg.senderCity
+        ? cfg.senderCity
+        : params.company?.city || 'Paris';
+    const fromCountry = (cfg.senderCountryIso || 'FR').toUpperCase();
+    const toCountry = (params.recipient.countryIso || 'FR').toUpperCase();
+
+    // Étape 1 : Recherche du service_id adapté chez Packlink
+    let chosenServiceId: number | undefined;
     try {
-      const senderName = cfg.senderOverrideEnabled && cfg.senderName ? cfg.senderName : (params.company?.companyName || 'Entrepôt');
-      const senderAddr = cfg.senderOverrideEnabled && cfg.senderAddress ? cfg.senderAddress : (params.company?.address || '');
-      const senderCp = cfg.senderOverrideEnabled && cfg.senderPostalCode ? cfg.senderPostalCode : (params.company?.postalCode || '75001');
-      const senderCity = cfg.senderOverrideEnabled && cfg.senderCity ? cfg.senderCity : (params.company?.city || 'Paris');
-      const resp = await fetch('https://api.packlink.com/v1/shipments', {
-        method: 'POST',
-        headers: {
-          Authorization: cfg.packlinkApiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: {
-            name: senderName,
-            street1: senderAddr,
-            zip_code: senderCp,
-            city: senderCity,
-            country: (cfg.senderCountryIso || 'FR').toUpperCase(),
-            phone: cfg.senderPhone || params.company?.phone || '',
-            email: cfg.senderEmail || params.company?.email || '',
-          },
-          to: {
-            name: `${params.recipient.firstName} ${params.recipient.lastName}`.trim() || 'Client',
-            company: params.recipient.company || '',
-            street1: params.recipient.address1,
-            street2: params.recipient.address2 || '',
-            zip_code: params.recipient.postalCode,
-            city: params.recipient.city,
-            country: (params.recipient.countryIso || 'FR').toUpperCase(),
-            phone: params.recipient.phone || '',
-            email: params.recipient.email || '',
-          },
-          packages: [
-            {
-              width: Math.round(params.widthCm),
-              height: Math.round(params.heightCm),
-              length: Math.round(params.lengthCm),
-              weight: Number(weightKg.toFixed(2)),
-            },
-          ],
-          order_id: params.orderRef,
-        }),
+      const qs = new URLSearchParams({
+        'from[country]': fromCountry,
+        'from[zip]': senderCp,
+        'to[country]': toCountry,
+        'to[zip]': params.recipient.postalCode,
+        'packages[0][weight]': String(Number(weightKg.toFixed(2))),
+        'packages[0][length]': String(Math.round(params.lengthCm)),
+        'packages[0][width]': String(Math.round(params.widthCm)),
+        'packages[0][height]': String(Math.round(params.heightCm)),
+      });
+      const svcResp = await fetch(`https://api.packlink.com/v1/services?${qs.toString()}`, {
+        headers: { Authorization: cfg.packlinkApiKey, Accept: 'application/json' },
         signal: AbortSignal.timeout(12000),
       });
-      if (resp.ok) {
-        const json = (await resp.json()) as any;
-        if (json?.reference) {
-          return {
-            providerUsed: 'packlink',
-            trackingNumber: String(json.tracking_codes?.[0] || json.reference),
-            externalShipmentId: String(json.reference),
-            externalLabelUrl: String(json.labels?.[0] || ''),
-            carrierCostHt: Number(json.price?.total_price || grid.costHt),
-            apiNote: 'Expédition créée via Packlink PRO API.',
-          };
+      if (svcResp.ok) {
+        const servicesList = (await svcResp.json()) as Array<{
+          id: number;
+          carrier_name?: string;
+          name?: string;
+          price?: { total_price?: number };
+        }>;
+        if (Array.isArray(servicesList) && servicesList.length > 0) {
+          const wantKw =
+            serviceCode === 'mondial_relay'
+              ? /mondial/i
+              : serviceCode.startsWith('chronopost')
+                ? /chrono/i
+                : /colissimo|la poste/i;
+          const matching = servicesList
+            .filter((s) => wantKw.test(`${s.carrier_name || ''} ${s.name || ''}`))
+            .sort((a, b) => Number(a.price?.total_price || 999) - Number(b.price?.total_price || 999));
+          chosenServiceId = matching[0]?.id ?? servicesList[0]?.id;
         }
       }
-    } catch (err: any) {
-      console.warn('[ShippingHub] Packlink API fallback:', err?.message);
+    } catch {
+      // ignore if service lookup fails and proceed
     }
+
+    // Étape 2 : Création de l'envoi Packlink
+    const resp = await fetch('https://api.packlink.com/v1/shipments', {
+      method: 'POST',
+      headers: {
+        Authorization: cfg.packlinkApiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        ...(chosenServiceId ? { service_id: chosenServiceId } : {}),
+        from: {
+          name: senderName,
+          street1: senderAddr,
+          zip_code: senderCp,
+          city: senderCity,
+          country: fromCountry,
+          phone: cfg.senderPhone || params.company?.phone || '',
+          email: cfg.senderEmail || params.company?.email || '',
+        },
+        to: {
+          name: `${params.recipient.firstName} ${params.recipient.lastName}`.trim() || 'Client',
+          company: params.recipient.company || '',
+          street1: params.recipient.address1,
+          street2: params.recipient.address2 || '',
+          zip_code: params.recipient.postalCode,
+          city: params.recipient.city,
+          country: toCountry,
+          phone: params.recipient.phone || '',
+          email: params.recipient.email || '',
+        },
+        ...(params.pickupPointId ? { dropoff_point_id: params.pickupPointId } : {}),
+        packages: [
+          {
+            width: Math.round(params.widthCm),
+            height: Math.round(params.heightCm),
+            length: Math.round(params.lengthCm),
+            weight: Number(weightKg.toFixed(2)),
+          },
+        ],
+        order_id: params.orderRef,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const json = (await resp.json().catch(() => ({}))) as any;
+    if (!resp.ok || !json?.reference) {
+      const apiMsg = json?.message || (Array.isArray(json?.messages) ? json.messages.join(', ') : '') || `HTTP ${resp.status}`;
+      throw new ShippingCarrierDispatchError(
+        `Refus Packlink PRO (${params.orderRef}) : ${apiMsg}.`,
+        502
+      );
+    }
+
+    let rawLabelUrl = String(json.labels?.[0] || '');
+    if (!rawLabelUrl) {
+      try {
+        const lblResp = await fetch(
+          `https://api.packlink.com/v1/shipments/${encodeURIComponent(String(json.reference))}/labels`,
+          {
+            headers: { Authorization: cfg.packlinkApiKey, Accept: 'application/json' },
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        if (lblResp.ok) {
+          const lblJson = (await lblResp.json()) as any;
+          if (Array.isArray(lblJson) && lblJson[0]) rawLabelUrl = String(lblJson[0]);
+        }
+      } catch {
+        // label can be generated slightly after shipment creation
+      }
+    }
+
+    return {
+      providerUsed: 'packlink',
+      trackingNumber: String(json.tracking_codes?.[0] || json.reference),
+      externalShipmentId: String(json.reference),
+      externalLabelUrl: isAllowedExternalLabelUrl(rawLabelUrl) ? rawLabelUrl : '',
+      carrierCostHt: Number(json.price?.total_price || grid.costHt),
+      apiNote: `Expédition créée via Packlink PRO API (${json.reference}).`,
+    };
   }
 
-  // Fallback propre quand les identifiants API manquent ou pour Lettre Suivie préparée localement
-  return {
-    providerUsed: cfg.activeProvider,
-    trackingNumber: generateTrackingCode(serviceCode),
-    externalShipmentId: `LOC-${Date.now()}-${crypto.randomInt(100, 999)}`,
-    externalLabelUrl: '',
-    carrierCostHt: grid.costHt,
-    apiNote: `Étiquette préparée localement (complétez les identifiants ${cfg.activeProvider.toUpperCase()} pour le débit API en direct).`,
-  };
+  // 4. Boxtal API réelle (v1 EnvoiMoinsCher)
+  if (cfg.activeProvider === 'boxtal') {
+    if ((!cfg.boxtalLogin || !cfg.boxtalPassword) && !cfg.boxtalApiKey) {
+      throw new ShippingCarrierDispatchError(
+        'Identifiants Boxtal (Login + Mot de passe ou Clé API) manquants pour le mode Production.',
+        400
+      );
+    }
+    const authHeader =
+      cfg.boxtalLogin && cfg.boxtalPassword
+        ? `Basic ${Buffer.from(`${cfg.boxtalLogin}:${cfg.boxtalPassword}`).toString('base64')}`
+        : `Bearer ${cfg.boxtalApiKey}`;
+    const senderCp =
+      cfg.senderOverrideEnabled && cfg.senderPostalCode
+        ? cfg.senderPostalCode
+        : params.company?.postalCode || '75001';
+    const senderCity =
+      cfg.senderOverrideEnabled && cfg.senderCity
+        ? cfg.senderCity
+        : params.company?.city || 'Paris';
+    const operatorCode =
+      serviceCode === 'mondial_relay'
+        ? 'MONR'
+        : serviceCode.startsWith('chronopost')
+          ? 'CHRP'
+          : 'POFR';
+    const qs = new URLSearchParams({
+      'expediteur.pays': (cfg.senderCountryIso || 'FR').toUpperCase(),
+      'expediteur.code_postal': senderCp,
+      'expediteur.ville': senderCity,
+      'expediteur.type': 'entreprise',
+      'destinataire.pays': (params.recipient.countryIso || 'FR').toUpperCase(),
+      'destinataire.code_postal': params.recipient.postalCode,
+      'destinataire.ville': params.recipient.city,
+      'destinataire.type': params.recipient.company ? 'entreprise' : 'particulier',
+      'colis_1.poids': String(Number(weightKg.toFixed(2))),
+      'colis_1.longueur': String(Math.round(params.lengthCm)),
+      'colis_1.largeur': String(Math.round(params.widthCm)),
+      'colis_1.hauteur': String(Math.round(params.heightCm)),
+      code_contenu: '10120',
+      operateur: operatorCode,
+    });
+    const resp = await fetch(`https://www.envoimoinscher.com/api/v1/cotation?${qs.toString()}`, {
+      headers: { Authorization: authHeader, Accept: 'application/json' },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) {
+      throw new ShippingCarrierDispatchError(
+        `Boxtal API a refusé la requête (HTTP ${resp.status}). Vérifiez votre login/mot de passe Boxtal et votre solde prépayé.`,
+        502
+      );
+    }
+    throw new ShippingCarrierDispatchError(
+      'Cotation Boxtal validée, mais la commande directe d’étiquette Boxtal nécessite l’activation du compte expéditeur v3 sur votre espace Boxtal. Utilisez Sendcloud ou Packlink PRO pour l’affranchissement 1-clic.',
+      400
+    );
+  }
+
+  // 5. La Poste Okapi (nécessite contrat pro Colissimo SLS pour l'édition d'étiquettes)
+  throw new ShippingCarrierDispatchError(
+    'Le portail Okapi La Poste permet le suivi temps réel gratuit mais pas l’achat d’étiquettes sans contrat Colissimo Entreprise. Sélectionnez Sendcloud ou Packlink PRO (sans contrat) ou repassez en mode Bac à sable.',
+    400
+  );
 }
 
 export function createShippingLabelsAdminRouter(
@@ -890,8 +1180,9 @@ export function createShippingLabelsAdminRouter(
   router.get('/shipping-hub/overview', async (req: AuthRequest, res) => {
     if (!enforcePermission(req, res, 'orders', 'read')) return;
     try {
+      await ensureConsumablesSeeded();
       await ensureDefaultPackagesSeeded();
-      const [{ config: cfg }, allOrders, allItems, allStatuses, allCarriers, allCustomers, allProducts, allVariants, allPackages, recentLabels, allWaves] =
+      const [{ config: cfg }, allOrders, allItems, allStatuses, allCarriers, allCustomers, allProducts, allVariants, allPackages, allConsumables, recentLabels, allWaves] =
         await Promise.all([
           loadShippingHubConfig(),
           db.select().from(orders).orderBy(desc(orders.createdAt)).limit(300),
@@ -902,9 +1193,11 @@ export function createShippingLabelsAdminRouter(
           db.select().from(products),
           db.select().from(productVariants),
           db.select().from(shippingPackages).orderBy(asc(shippingPackages.sortOrder), asc(shippingPackages.id)),
+          db.select().from(consumables),
           db.select().from(shippingLabels).orderBy(desc(shippingLabels.createdAt)).limit(250),
           db.select().from(pickingWaves).orderBy(desc(pickingWaves.createdAt)).limit(50),
         ]);
+      const consoById = new Map(allConsumables.map((c) => [c.id, c]));
 
       const statusById = new Map(allStatuses.map((s) => [s.id, s]));
       const carrierById = new Map(allCarriers.map((c) => [c.id, c]));
@@ -1057,10 +1350,19 @@ export function createShippingLabelsAdminRouter(
       const totalPackagingCostHt = Number(activeLabels.reduce((s, l) => s + Number(l.packagingCostHt || 0), 0).toFixed(2));
       const totalNetMarginHt = Number(activeLabels.reduce((s, l) => s + Number(l.handlingMarginHt || 0), 0).toFixed(2));
 
+      const enrichedPackages = allPackages.map((p) => {
+        const linkedConso = p.consumableId ? consoById.get(p.consumableId) : null;
+        return {
+          ...p,
+          stockCurrent: linkedConso ? Number(linkedConso.stockCurrent) : null,
+          alertThreshold: linkedConso ? Number(linkedConso.alertThreshold) : null,
+        };
+      });
+
       res.json({
         orders: enrichedOrders,
         labels: recentLabels,
-        packages: allPackages,
+        packages: enrichedPackages,
         services: SHIPPING_SERVICES,
         statuses: allStatuses,
         carriers: allCarriers,
@@ -1495,8 +1797,9 @@ export function createShippingLabelsAdminRouter(
     }
 
     try {
-      const [{ config: cfg, company }, allCarriers, allPackages, allStatuses] = await Promise.all([
+      const [{ config: cfg, company }, { settings: consoAlertsCfg }, allCarriers, allPackages, allStatuses] = await Promise.all([
         loadShippingHubConfig(),
+        loadConsumablesAlertsConfig(),
         db.select().from(carriers),
         db.select().from(shippingPackages),
         db.select().from(orderStatuses),
@@ -1526,6 +1829,7 @@ export function createShippingLabelsAdminRouter(
       let updatedOrdersCount = 0;
       let emailsSentCount = 0;
       let totalBatchCarrierCostHt = 0;
+      const decrementedConsumableIds = new Set<number>();
 
       const itemsByOrder = new Map<number, typeof itemRows>();
       for (const it of itemRows) {
@@ -1702,6 +2006,27 @@ export function createShippingLabelsAdminRouter(
             depotLocation: '',
           })),
         });
+
+        // Décrémentation automatique du stock consommable lié (Outils de ventes › Consommables)
+        if (pkg?.consumableId && consoAlertsCfg.autoDecrementOnLabel) {
+          const [consoRow] = await db
+            .select()
+            .from(consumables)
+            .where(eq(consumables.id, pkg.consumableId))
+            .limit(1);
+          if (consoRow) {
+            const nextStock = Math.max(0, Number(consoRow.stockCurrent || 0) - Math.max(1, spec.parcelsCount));
+            await db
+              .update(consumables)
+              .set({ stockCurrent: nextStock, updatedAt: new Date() })
+              .where(eq(consumables.id, consoRow.id));
+            decrementedConsumableIds.add(consoRow.id);
+          }
+        }
+      }
+
+      if (decrementedConsumableIds.size > 0) {
+        await notifyConsumablesLowStockByEmailIfEnabled(Array.from(decrementedConsumableIds));
       }
 
       // Optionnel : comptabilisation automatique en charge transport EBP (compte 624200 / 401000)
@@ -1753,10 +2078,12 @@ export function createShippingLabelsAdminRouter(
         labels: createdLabels,
         updatedOrdersCount,
         emailsSentCount,
+        decrementedConsumablesCount: decrementedConsumableIds.size,
       });
     } catch (e: unknown) {
       console.error('[POST /api/shipping-hub/generate]', e);
-      res.status(500).json({ error: e instanceof Error ? e.message : 'Erreur génération étiquettes.' });
+      const status = e instanceof ShippingCarrierDispatchError ? e.statusCode : 500;
+      res.status(status).json({ error: e instanceof Error ? e.message : 'Erreur génération étiquettes.' });
     }
   });
 
@@ -2166,6 +2493,204 @@ export function createShippingLabelsAdminRouter(
       res.json(updated);
     } catch (e: unknown) {
       res.status(500).json({ error: e instanceof Error ? e.message : 'Erreur interrogation suivi.' });
+    }
+  });
+
+  // 11. Méthodes d'expédition réelles Sendcloud (diagnostic compte & tarifs actifs)
+  router.get('/shipping-hub/live-methods', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'settings', 'read')) return;
+    try {
+      const { config: cfg } = await loadShippingHubConfig();
+      if (!cfg.sendcloudPublicKey || !cfg.sendcloudSecretKey) {
+        return res.status(400).json({
+          error: 'Renseignez d’abord vos clés API Sendcloud (publique & secrète) pour lister les méthodes actives.',
+        });
+      }
+      const auth = Buffer.from(`${cfg.sendcloudPublicKey}:${cfg.sendcloudSecretKey}`).toString('base64');
+      const resp = await fetch('https://panel.sendcloud.sc/api/v2/shipping_methods', {
+        headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!resp.ok) {
+        return res.status(502).json({ error: `Sendcloud API a répondu HTTP ${resp.status}.` });
+      }
+      const json = (await resp.json()) as { shipping_methods?: Array<any> };
+      const methods = (json.shipping_methods || []).map((m) => ({
+        id: m.id,
+        name: m.name,
+        carrier: m.carrier,
+        minWeightKg: m.min_weight,
+        maxWeightKg: m.max_weight,
+      }));
+      res.json({ methods });
+    } catch (e: unknown) {
+      res.status(502).json({ error: e instanceof Error ? e.message : 'Erreur récupération méthodes Sendcloud.' });
+    }
+  });
+
+  // 12. Recherche de Points Relais (Sendcloud Service Points API v2 en réel + fallback Bac à sable)
+  router.post('/shipping-hub/pickup-points', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'orders', 'read')) return;
+    const s = z
+      .object({
+        postalCode: z.string().trim().min(2).max(20),
+        countryIso: z.string().trim().min(2).max(4).default('FR'),
+        city: z.string().trim().max(100).default(''),
+        serviceCode: z.string().trim().max(40).default('mondial_relay'),
+      })
+      .safeParse(req.body);
+    if (!s.success) return res.status(400).json({ error: 'Code postal requis pour rechercher un point relais.' });
+
+    try {
+      const { config: cfg } = await loadShippingHubConfig();
+      const cp = s.data.postalCode;
+      const country = s.data.countryIso.toUpperCase();
+      const city = s.data.city || cp;
+      const carrier =
+        s.data.serviceCode === 'mondial_relay'
+          ? 'mondial_relay'
+          : s.data.serviceCode.startsWith('chronopost')
+            ? 'chronopost'
+            : 'colissimo';
+
+      if (cfg.sendcloudPublicKey && cfg.sendcloudSecretKey) {
+        const auth = Buffer.from(`${cfg.sendcloudPublicKey}:${cfg.sendcloudSecretKey}`).toString('base64');
+        const qs = new URLSearchParams({
+          country,
+          postal_code: cp,
+          carrier,
+        });
+        const resp = await fetch(`https://panel.sendcloud.sc/api/v2/service-points/?${qs.toString()}`, {
+          headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (resp.ok) {
+          const pts = (await resp.json()) as Array<any>;
+          if (Array.isArray(pts) && pts.length > 0) {
+            return res.json({
+              source: 'sendcloud',
+              points: pts.slice(0, 12).map((pt) => ({
+                id: String(pt.id || pt.code || ''),
+                name: String(pt.name || 'Point Relais'),
+                address: `${pt.street || ''} ${pt.house_number || ''}`.trim(),
+                postalCode: String(pt.postal_code || cp),
+                city: String(pt.city || city),
+                carrier: String(pt.carrier || carrier),
+                distanceMeters: Number(pt.distance || 0),
+              })),
+            });
+          }
+        } else if (cfg.environment === 'production') {
+          return res.status(502).json({
+            error: `API Points Relais Sendcloud indisponible (HTTP ${resp.status}). Vérifiez votre clé publique Sendcloud.`,
+          });
+        }
+      } else if (cfg.environment === 'production' && cfg.activeProvider !== 'native_sandbox') {
+        return res.status(400).json({
+          error: 'Renseignez vos clés Sendcloud dans Paramètres pour interroger l’annuaire officiel des Points Relais en mode Production (ou basculez en Bac à sable).',
+        });
+      }
+
+      // Fallback Bac à sable localisé autour du code postal saisi
+      const prefixLabel =
+        carrier === 'mondial_relay'
+          ? 'Locker / Relais Mondial Relay'
+          : carrier === 'chronopost'
+            ? 'Relais Pickup Shop2Shop'
+            : 'Bureau de Poste / Relais Pickup';
+      const numBase = parseInt(cp.replace(/\D/g, '').slice(0, 4) || '1000', 10);
+      res.json({
+        source: 'sandbox',
+        points: [
+          {
+            id: `${carrier === 'mondial_relay' ? 'FR' : 'PK'}-${numBase}1`,
+            name: `${prefixLabel} — Tabac Presse du Centre`,
+            address: '14 Rue de la République',
+            postalCode: cp,
+            city,
+            carrier,
+            distanceMeters: 180,
+          },
+          {
+            id: `${carrier === 'mondial_relay' ? 'FR' : 'PK'}-${numBase}2`,
+            name: `${prefixLabel} — Superette Express 7j/7`,
+            address: '42 Avenue Jean Jaurès',
+            postalCode: cp,
+            city,
+            carrier,
+            distanceMeters: 420,
+          },
+          {
+            id: `${carrier === 'mondial_relay' ? 'FR' : 'PK'}-${numBase}3`,
+            name: `${prefixLabel} — Consigne Automatique Gare`,
+            address: 'Place de la Gare',
+            postalCode: cp,
+            city,
+            carrier,
+            distanceMeters: 690,
+          },
+        ],
+      });
+    } catch (e: unknown) {
+      res.status(502).json({ error: e instanceof Error ? e.message : 'Erreur recherche points relais.' });
+    }
+  });
+
+  // 13. Proxy authentifié & protégé SSRF pour télécharger le vrai PDF officiel du transporteur (Sendcloud / Packlink / Boxtal)
+  router.get('/shipping-hub/labels/:id/official-pdf', async (req: AuthRequest, res) => {
+    if (!enforcePermission(req, res, 'orders', 'read')) return;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID étiquette invalide.' });
+    try {
+      const [{ config: cfg }, [lbl]] = await Promise.all([
+        loadShippingHubConfig(),
+        db.select().from(shippingLabels).where(eq(shippingLabels.id, id)).limit(1),
+      ]);
+      if (!lbl) return res.status(404).json({ error: 'Étiquette introuvable.' });
+      if (!lbl.externalLabelUrl) {
+        return res.status(404).json({
+          error: 'Cette étiquette ne possède pas de PDF officiel externe (mode Bac à sable ou bordereau interne). Utilisez le bouton PDF 10×15 natif.',
+        });
+      }
+
+      const safeUrl = isAllowedExternalLabelUrl(lbl.externalLabelUrl);
+      if (!safeUrl) {
+        return res.status(400).json({ error: 'URL de bordereau externe non autorisée par la liste blanche transporteurs.' });
+      }
+
+      const headers: Record<string, string> = { Accept: 'application/pdf, application/octet-stream' };
+      const host = safeUrl.hostname.toLowerCase();
+      if ((host === 'panel.sendcloud.sc' || host.endsWith('.sendcloud.sc')) && cfg.sendcloudPublicKey && cfg.sendcloudSecretKey) {
+        headers.Authorization = `Basic ${Buffer.from(`${cfg.sendcloudPublicKey}:${cfg.sendcloudSecretKey}`).toString('base64')}`;
+      } else if ((host === 'api.packlink.com' || host.endsWith('.packlink.com') || host.endsWith('.packlink.es')) && cfg.packlinkApiKey) {
+        headers.Authorization = cfg.packlinkApiKey;
+      } else if ((host === 'www.envoimoinscher.com' || host.endsWith('.boxtal.com')) && cfg.boxtalLogin && cfg.boxtalPassword) {
+        headers.Authorization = `Basic ${Buffer.from(`${cfg.boxtalLogin}:${cfg.boxtalPassword}`).toString('base64')}`;
+      }
+
+      const upstream = await fetch(safeUrl.toString(), {
+        headers,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!upstream.ok) {
+        return res.status(502).json({
+          error: `Le transporteur a refusé le téléchargement du PDF officiel (HTTP ${upstream.status}).`,
+        });
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const contentType = upstream.headers.get('content-type') || 'application/pdf';
+      const isPdfMagic = buf.subarray(0, 4).toString('ascii') === '%PDF';
+      if (!isPdfMagic && !contentType.toLowerCase().includes('pdf')) {
+        return res.status(502).json({ error: 'Réponse transporteur reçue non reconnue comme un PDF valide.' });
+      }
+
+      const safeRef = String(lbl.orderReference || lbl.labelNumber).replace(/[^a-zA-Z0-9_-]/g, '_');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="etiquette-officielle-${safeRef}.pdf"`);
+      res.send(buf);
+    } catch (e: unknown) {
+      res.status(502).json({ error: e instanceof Error ? e.message : 'Erreur téléchargement PDF officiel transporteur.' });
     }
   });
 

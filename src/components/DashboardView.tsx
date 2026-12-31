@@ -3,9 +3,10 @@ import {
   BootstrapData,
   MARKETPLACE_LABELS,
   formatEur,
+  type ConsumableActiveAlertsResponse,
 } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
-import { ArrowRight, AlertTriangle, Package, ShoppingCart, TrendingUp, Layers, Sparkles } from 'lucide-react';
+import { ArrowRight, AlertTriangle, Package, ShoppingCart, TrendingUp, Layers, Sparkles, Boxes } from 'lucide-react';
 import { AnalyticsProDashboard } from './AnalyticsProDashboard.tsx';
 import {
   TikTokLiveStatsPanel,
@@ -18,6 +19,8 @@ interface DashboardViewProps {
   onNavigate: (section: string, subId?: number) => void;
   onConfigureAnalyticsModule?: () => void;
   onOpenTikTokLive?: () => void;
+  consumablesAlerts?: ConsumableActiveAlertsResponse | null;
+  onOpenConsumables?: () => void;
 }
 
 const DashboardTikTokStatsBlock: React.FC<{ onOpenFullscreen?: () => void }> = ({ onOpenFullscreen }) => {
@@ -65,6 +68,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onConfigureAnalyticsModule,
   onOpenTikTokLive,
+  consumablesAlerts,
+  onOpenConsumables,
 }) => {
   const hasTikTokMod = data.modules.some((m) => m.code === 'tiktok_shop');
   const aiHubMod = data.modules.find((m) => m.code === 'ai_central_hub');
@@ -143,11 +148,62 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     </div>
   );
 
+  const showConsumablesWidget = Boolean(
+    consumablesAlerts?.shouldShowToCurrentEmployee &&
+      consumablesAlerts.displayLocations.includes('dashboard_widget') &&
+      consumablesAlerts.lowStockItems.length > 0
+  );
+
+  const consumablesWidgetCard = showConsumablesWidget && consumablesAlerts ? (
+    <div className="bg-amber-50 border border-amber-300 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-start gap-3 min-w-0">
+        <div className="w-9 h-9 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
+          <Boxes className="w-4 h-4" />
+        </div>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-amber-950">
+            <span>Alertes stock bas Consommables ({consumablesAlerts.lowStockItems.length})</span>
+            <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 border border-red-200 text-[10px] font-bold">
+              Réapprovisionnement conseillé
+            </span>
+          </div>
+          <div className="text-[11px] text-amber-900 mt-1 flex flex-wrap gap-x-3 gap-y-1">
+            {consumablesAlerts.lowStockItems.slice(0, 4).map((it) => (
+              <span key={it.id} className="inline-flex items-center gap-1">
+                <span className="font-semibold">{it.name}</span> :{' '}
+                <strong className="font-mono text-red-700">
+                  {it.stockCurrent} restant{it.stockCurrent > 1 ? 's' : ''}
+                </strong>
+                {it.stockIncoming > 0 ? (
+                  <span className="text-emerald-800 font-mono">(+{it.stockIncoming} en arrivage)</span>
+                ) : null}
+              </span>
+            ))}
+            {consumablesAlerts.lowStockItems.length > 4 && (
+              <span className="text-amber-800 font-semibold">
+                +{consumablesAlerts.lowStockItems.length - 4} autre(s)
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => (onOpenConsumables ? onOpenConsumables() : onNavigate('sales_tools'))}
+        className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+      >
+        <span>Gérer les Consommables</span>
+        <ArrowRight className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  ) : null;
+
   const analyticsMod = data.modules.find((m) => m.code === 'analytics_pro');
   if (analyticsMod && analyticsMod.isEnabled && analyticsMod.config?.replaceDashboard !== false) {
     return (
       <div className="space-y-4">
         {aiCreditsBanner}
+        {consumablesWidgetCard}
         {hasTikTokMod && <DashboardTikTokStatsBlock onOpenFullscreen={onOpenTikTokLive} />}
         <AnalyticsProDashboard
           data={data}
@@ -194,6 +250,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-6">
       {aiCreditsBanner}
+      {consumablesWidgetCard}
       {hasTikTokMod && <DashboardTikTokStatsBlock onOpenFullscreen={onOpenTikTokLive} />}
 
       {/* Ligne KPI 4 colonnes */}

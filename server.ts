@@ -151,6 +151,7 @@ import {
 } from './src/server/securityRoutes.ts';
 import { createWavePickingAdminRouter } from './src/server/wavePickingRoutes.ts';
 import { createShippingLabelsAdminRouter } from './src/server/shippingLabelsRoutes.ts';
+import { createConsumablesAdminRouter } from './src/server/consumablesRoutes.ts';
 import { createAnalyticsAndClipperAdminRouter } from './src/server/analyticsAndClipperRoutes.ts';
 import {
   createPublicVisitorTrackingRouter,
@@ -5515,6 +5516,7 @@ async function startServer() {
   api.use(createSecurityAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createWavePickingAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createShippingLabelsAdminRouter(enforcePermission, logEmployeeAction));
+  api.use(createConsumablesAdminRouter(enforcePermission, logEmployeeAction));
   api.use(createVisitorTrackingAdminRouter(enforcePermission, logEmployeeAction));
   registerEmailSettingsRoutes(api, enforcePermission, logEmployeeAction);
   registerPaymentWebhookRoutes(app, api, enforcePermission);

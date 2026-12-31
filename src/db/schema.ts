@@ -2567,6 +2567,111 @@ export interface ShippingCustomsData {
   contentsDescription: string;
 }
 
+// ============================================================================
+// CONSOMMABLES ENTREPÔT, FOURNISSEURS, COMMANDES & SYNCHRO EXPÉDITIONS / EBP
+// ============================================================================
+export const consumableSuppliers = pgTable('consumable_suppliers', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  websiteUrl: text('website_url').notNull().default(''),
+  contactEmail: text('contact_email').notNull().default(''),
+  contactPhone: text('contact_phone').notNull().default(''),
+  accountNumberEbp: text('account_number_ebp').notNull().default('401000'),
+  auxiliaryAccount: text('auxiliary_account').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  isDefault: boolean('is_default').notNull().default(false),
+  isActive: boolean('is_active').notNull().default(true),
+  sortOrder: integer('sort_order').notNull().default(10),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_conso_suppliers_active').on(t.isActive, t.sortOrder),
+]);
+
+export const consumables = pgTable('consumables', {
+  id: serial('id').primaryKey(),
+  sku: text('sku').notNull().unique(),
+  name: text('name').notNull(),
+  category: text('category').notNull().default('box'), // envelope | extra_flat | box | tube | tape | label_roll | toner | protection | other
+  supplierId: integer('supplier_id').references(() => consumableSuppliers.id, { onDelete: 'set null' }),
+  supplierProductRef: text('supplier_product_ref').notNull().default(''),
+  supplierProductUrl: text('supplier_product_url').notNull().default(''),
+  photoUrl: text('photo_url').notNull().default(''),
+  purchasePriceHt: doublePrecision('purchase_price_ht').notNull().default(0),
+  vatRate: doublePrecision('vat_rate').notNull().default(20),
+  purchasePriceTtc: doublePrecision('purchase_price_ttc').notNull().default(0),
+  unitLabel: text('unit_label').notNull().default('pièce'),
+  packQuantity: integer('pack_quantity').notNull().default(1),
+  stockCurrent: integer('stock_current').notNull().default(0),
+  stockIncoming: integer('stock_incoming').notNull().default(0),
+  alertThreshold: integer('alert_threshold').notNull().default(10),
+  maxLengthCm: doublePrecision('max_length_cm').notNull().default(25),
+  maxWidthCm: doublePrecision('max_width_cm').notNull().default(18),
+  maxHeightCm: doublePrecision('max_height_cm').notNull().default(10),
+  tareWeightGrams: integer('tare_weight_grams').notNull().default(50),
+  maxWeightKg: doublePrecision('max_weight_kg').notNull().default(5),
+  isLettreSuivieCompatible: boolean('is_lettre_suivie_compatible').notNull().default(false),
+  useInShippingHub: boolean('use_in_shipping_hub').notNull().default(false),
+  accountingAccount: text('accounting_account').notNull().default('602600'),
+  notes: text('notes').notNull().default(''),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_consumables_cat_active').on(t.category, t.isActive),
+  index('idx_consumables_supplier').on(t.supplierId),
+  index('idx_consumables_shipping').on(t.useInShippingHub, t.isActive),
+]);
+
+export const consumableOrders = pgTable('consumable_orders', {
+  id: serial('id').primaryKey(),
+  orderNumber: text('order_number').notNull().unique(),
+  supplierId: integer('supplier_id').references(() => consumableSuppliers.id, { onDelete: 'set null' }),
+  supplierName: text('supplier_name').notNull(),
+  status: text('status').notNull().default('a_commander'), // a_commander | en_cours | expediee | recue_partiel | recue | annulee
+  supplierOrderRef: text('supplier_order_ref').notNull().default(''),
+  carrierName: text('carrier_name').notNull().default(''),
+  trackingNumber: text('tracking_number').notNull().default(''),
+  trackingUrl: text('tracking_url').notNull().default(''),
+  shippingCostHt: doublePrecision('shipping_cost_ht').notNull().default(0),
+  vatRate: doublePrecision('vat_rate').notNull().default(20),
+  totalHt: doublePrecision('total_ht').notNull().default(0),
+  taxTotal: doublePrecision('tax_total').notNull().default(0),
+  totalTtc: doublePrecision('total_ttc').notNull().default(0),
+  ebpSynced: boolean('ebp_synced').notNull().default(false),
+  ebpPieceRef: text('ebp_piece_ref').notNull().default(''),
+  ebpAccountingDocId: integer('ebp_accounting_doc_id').references(() => accountingDocuments.id, { onDelete: 'set null' }),
+  expectedDate: text('expected_date').notNull().default(''),
+  receivedAt: timestamp('received_at'),
+  notes: text('notes').notNull().default(''),
+  createdBy: text('created_by').notNull().default('Admin'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_conso_orders_status').on(t.status, t.createdAt),
+  index('idx_conso_orders_supplier').on(t.supplierId),
+]);
+
+export const consumableOrderItems = pgTable('consumable_order_items', {
+  id: serial('id').primaryKey(),
+  consumableOrderId: integer('consumable_order_id').references(() => consumableOrders.id, { onDelete: 'cascade' }).notNull(),
+  consumableId: integer('consumable_id').references(() => consumables.id, { onDelete: 'set null' }),
+  sku: text('sku').notNull().default(''),
+  name: text('name').notNull(),
+  supplierProductRef: text('supplier_product_ref').notNull().default(''),
+  supplierProductUrl: text('supplier_product_url').notNull().default(''),
+  qtyOrdered: integer('qty_ordered').notNull().default(1),
+  qtyReceived: integer('qty_received').notNull().default(0),
+  unitPriceHt: doublePrecision('unit_price_ht').notNull().default(0),
+  vatRate: doublePrecision('vat_rate').notNull().default(20),
+  unitPriceTtc: doublePrecision('unit_price_ttc').notNull().default(0),
+  lineTotalHt: doublePrecision('line_total_ht').notNull().default(0),
+  lineTotalTtc: doublePrecision('line_total_ttc').notNull().default(0),
+}, (t) => [
+  index('idx_conso_order_items_order').on(t.consumableOrderId),
+  index('idx_conso_order_items_conso').on(t.consumableId),
+]);
+
 export const shippingPackages = pgTable('shipping_packages', {
   id: serial('id').primaryKey(),
   code: text('code').notNull().unique(),
@@ -2583,6 +2688,7 @@ export const shippingPackages = pgTable('shipping_packages', {
   isDefault: boolean('is_default').notNull().default(false),
   isActive: boolean('is_active').notNull().default(true),
   sortOrder: integer('sort_order').notNull().default(10),
+  consumableId: integer('consumable_id').references(() => consumables.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 }, (t) => [
   index('idx_shipping_packages_active_sort').on(t.isActive, t.sortOrder),
