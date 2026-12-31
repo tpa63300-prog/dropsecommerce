@@ -23,6 +23,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateTimeFr } from '../lib/dateFormat.ts';
 import type { BootstrapData, CronExecutionLog } from '../types/erp.ts';
 import { LogPeriodPurgeBar } from './LogPeriodPurgeBar.tsx';
 
@@ -409,7 +410,7 @@ export const MarketplaceCronCenterView: React.FC<Props> = ({ onRefresh, onToast,
           </div>
           <div className="text-[11px] text-slate-500">
             {schedulerStatus?.nextRunAt && config.internalSchedulerEnabled
-              ? `Prochain passage : ${new Date(schedulerStatus.nextRunAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
+              ? `Prochain passage : ${formatDateTimeFr(schedulerStatus.nextRunAt)}`
               : 'Sans besoin de Crontab externe'}
           </div>
         </div>

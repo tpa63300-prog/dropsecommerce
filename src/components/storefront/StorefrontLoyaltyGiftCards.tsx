@@ -9,6 +9,7 @@ import {
   Ticket,
   Users,
 } from 'lucide-react';
+import { formatDateFr } from '../../lib/dateFormat.ts';
 
 export interface LoyaltyAccountData {
   email: string;
@@ -189,7 +190,7 @@ export const StorefrontLoyaltyAccountPanel: React.FC<AccountPanelProps> = ({
                   </div>
                   {gc.expiresAt && (
                     <div className="text-[10px] text-slate-400">
-                      Expire le {new Date(gc.expiresAt).toLocaleDateString('fr-FR')}
+                      Expire le {formatDateFr(gc.expiresAt)}
                     </div>
                   )}
                 </div>
@@ -220,7 +221,7 @@ export const StorefrontLoyaltyAccountPanel: React.FC<AccountPanelProps> = ({
                 <div>
                   <div className="font-semibold text-slate-800">{row.note || row.type}</div>
                   <div className="text-[11px] text-slate-400">
-                    {new Date(row.createdAt).toLocaleDateString('fr-FR')} {row.orderReference ? `· ${row.orderReference}` : ''}
+                    {formatDateFr(row.createdAt)} {row.orderReference ? `· ${row.orderReference}` : ''}
                   </div>
                 </div>
                 <div className={`font-bold font-mono shrink-0 ${row.pointsDelta >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>

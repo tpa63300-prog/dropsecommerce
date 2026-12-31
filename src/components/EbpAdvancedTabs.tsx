@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import {
   formatEur,
   type AccountingExpenseReport,
@@ -661,7 +662,7 @@ export const EbpLedgerSepaTab: React.FC<{
                       {it.iban && <div className="text-[10px] font-mono text-slate-500">IBAN: {it.iban}</div>}
                     </td>
                     <td className="py-2 px-3 font-mono font-bold text-slate-800">{it.pieceRef}</td>
-                    <td className="py-2 px-3 font-mono">{it.dueDate}</td>
+                    <td className="py-2 px-3 font-mono">{formatDateFr(it.dueDate)}</td>
                     <td className="py-2 px-3 text-right font-mono">{formatEur(it.amountTotal)}</td>
                     <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
                       {formatEur(it.remainingAmount)}
@@ -1126,7 +1127,7 @@ export const EbpExpenseReportsTab: React.FC<{
                 <tr key={ex.id} className="hover:bg-slate-50">
                   <td className="py-2 px-3 font-mono">
                     <div className="font-bold text-slate-900">{ex.reportNumber}</div>
-                    <div className="text-[11px] text-slate-500">{ex.expenseDate}</div>
+                    <div className="text-[11px] text-slate-500">{formatDateFr(ex.expenseDate)}</div>
                   </td>
                   <td className="py-2 px-3 font-semibold text-slate-800">{ex.employeeName}</td>
                   <td className="py-2 px-3">
@@ -1508,7 +1509,7 @@ export const EbpFixedAssetsTab: React.FC<{
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        Mise en service : {a.commissioningDate} · {a.durationYears} ans ({a.depreciationMode}) · Dernière dotation :{' '}
+                        Mise en service : {formatDateFr(a.commissioningDate)} · {a.durationYears} ans ({a.depreciationMode}) · Dernière dotation :{' '}
                         {a.lastBookedYear > 0 ? a.lastBookedYear : 'Aucune'}
                       </div>
                     </div>

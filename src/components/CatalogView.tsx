@@ -26,6 +26,7 @@ import {
   formatEur,
 } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import { getActiveDropshipSuppliers } from '../lib/activeSuppliers.ts';
 import {
   getMarketplaceVisualMeta,
@@ -3067,7 +3068,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600">
                           {m.expirationDate
-                            ? `Jusqu’au ${new Date(m.expirationDate).toLocaleDateString('fr-FR')}`
+                            ? `Jusqu’au ${formatDateFr(m.expirationDate)}`
                             : m.expirationDays
                             ? `${m.expirationDays} jour(s)`
                             : 'Illimité'}
@@ -3347,7 +3348,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                             <p className="text-xs text-slate-500 mt-0.5">
                               Fournisseur : <strong><HighlightText text={sup?.name || `#${dr.supplierId}`} query={draftSearch} /></strong>
                               {pl.salePriceTtc ? ` · Vente est. : ${formatEur(Number(pl.salePriceTtc))}` : ''}
-                              {dr.updatedAt ? ` · Modifié le ${new Date(dr.updatedAt).toLocaleDateString('fr-FR')}` : ''}
+                              {dr.updatedAt ? ` · Modifié le ${formatDateFr(dr.updatedAt)}` : ''}
                             </p>
                           </div>
                         </div>
@@ -7391,7 +7392,7 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                             </div>
                             {pr.endDate && (
                               <div className="text-[10px] text-slate-400">
-                                Fin : {new Date(pr.endDate).toLocaleDateString('fr-FR')}
+                                Fin : {formatDateFr(pr.endDate)}
                               </div>
                             )}
                           </div>
@@ -8216,8 +8217,8 @@ const ProductEditor: React.FC<ProductEditorProps> = ({
                         )}
                         <div className="text-[10.5px] text-slate-500 mt-0.5">
                           État : <strong>{ord.statusLabel}</strong>
-                          {ord.orderedAt && ` · Commandé le ${new Date(ord.orderedAt).toLocaleDateString('fr-FR')}`}
-                          {ord.expectedDeliveryAt && ` · Livraison est. ${new Date(ord.expectedDeliveryAt).toLocaleDateString('fr-FR')}`}
+                          {ord.orderedAt && ` · Commandé le ${formatDateFr(ord.orderedAt)}`}
+                          {ord.expectedDeliveryAt && ` · Livraison est. ${formatDateFr(ord.expectedDeliveryAt)}`}
                         </div>
                       </div>
                       <span className="font-mono font-black text-sky-800 text-sm">

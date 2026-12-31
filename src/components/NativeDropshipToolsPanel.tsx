@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr, formatDateTimeFr } from '../lib/dateFormat.ts';
 import type { BootstrapData } from '../types/erp.ts';
 
 type ToolTab =
@@ -707,8 +708,8 @@ export const NativeDropshipToolsPanel: React.FC<Props> = ({
                     <span>{ev.name}</span>
                   </div>
                   <div className="text-slate-500">
-                    Du <strong className="font-mono">{ev.startDate}</strong> au{' '}
-                    <strong className="font-mono">{ev.endDate}</strong> · <strong>+{ev.extraDays} jour(s)</strong>
+                    Du <strong className="font-mono">{formatDateFr(ev.startDate)}</strong> au{' '}
+                    <strong className="font-mono">{formatDateFr(ev.endDate)}</strong> · <strong>+{ev.extraDays} jour(s)</strong>
                     {ev.notes ? ` · ${ev.notes}` : ''}
                   </div>
                 </div>
@@ -973,7 +974,7 @@ export const NativeDropshipToolsPanel: React.FC<Props> = ({
               {cfg.costHistory.snapshots.slice(0, 6).map((sn: any) => (
                 <div key={sn.id} className="p-3 rounded-md bg-slate-50 border border-slate-200">
                   <div className="text-[11px] font-mono text-slate-500">
-                    {new Date(sn.capturedAt).toLocaleString('fr-FR')}
+                    {formatDateTimeFr(sn.capturedAt)}
                   </div>
                   <div className="text-sm font-extrabold text-slate-900 mt-0.5">
                     Achat moy. {Number(sn.avgPurchaseHt).toFixed(2)} € HT
@@ -1269,7 +1270,7 @@ export const NativeDropshipToolsPanel: React.FC<Props> = ({
                       {s.supplierSku && <span className="font-mono text-[10px] text-slate-500">({s.supplierSku})</span>}
                     </div>
                     <div className="text-slate-500">
-                      {s.supplierName} · Commandé le {s.orderedAt} · {Number(s.costEur).toFixed(2)} € · Note qualité {s.qualityScore}/10
+                      {s.supplierName} · Commandé le {formatDateFr(s.orderedAt)} · {Number(s.costEur).toFixed(2)} € · Note qualité {s.qualityScore}/10
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">

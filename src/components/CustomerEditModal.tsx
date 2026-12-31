@@ -7,6 +7,7 @@ import {
   MARKETPLACE_LABELS,
 } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import {
   Plus,
   Trash2,
@@ -770,7 +771,7 @@ export const CustomerEditModal: React.FC<CustomerEditModalProps> = ({
                   <p className="font-semibold text-slate-900">État du mot de passe vitrine</p>
                   <p className="text-[11px] text-slate-500">
                     {modalCustomer.hasPassword
-                      ? `Un mot de passe sécurisé (chiffré) est défini${modalCustomer.passwordUpdatedAt ? ` · Mis à jour le ${String(modalCustomer.passwordUpdatedAt).slice(0, 10)}` : ''}.`
+                      ? `Un mot de passe sécurisé (chiffré) est défini${modalCustomer.passwordUpdatedAt ? ` · Mis à jour le ${formatDateFr(modalCustomer.passwordUpdatedAt)}` : ''}.`
                       : 'Aucun mot de passe défini pour le moment sur ce compte.'}
                   </p>
                 </div>

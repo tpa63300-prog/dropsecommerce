@@ -17,6 +17,7 @@ import {
   formatEur,
 } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr, formatDateTimeFr } from '../lib/dateFormat.ts';
 import { SortableTh, useTableSort } from './SortableTableHeader.tsx';
 import { normalizeGridBlocks } from './OrderLayoutGridBuilder.tsx';
 import {
@@ -2996,13 +2997,13 @@ const OrderDetailView: React.FC<{
                       {(order.refundDetails.chequePayee || order.refundDetails.chequeDate) && (
                         <div>
                           {order.refundDetails.chequePayee ? `Ordre : ${order.refundDetails.chequePayee}` : ''}
-                          {order.refundDetails.chequeDate ? ` · Émis le ${order.refundDetails.chequeDate}` : ''}
+                          {order.refundDetails.chequeDate ? ` · Émis le ${formatDateFr(order.refundDetails.chequeDate)}` : ''}
                         </div>
                       )}
                     </div>
                   )}
                   <div className="text-[10px] text-indigo-700 flex flex-wrap gap-2 pt-0.5">
-                    <span>Le {new Date(order.refundDetails.refundedAt).toLocaleString('fr-FR')}</span>
+                    <span>Le {formatDateTimeFr(order.refundDetails.refundedAt)}</span>
                     {order.refundDetails.refundedBy && <span>· Par {order.refundDetails.refundedBy}</span>}
                     {order.refundDetails.notes && <span>· {order.refundDetails.notes}</span>}
                   </div>

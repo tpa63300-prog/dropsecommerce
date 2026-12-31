@@ -18,9 +18,21 @@ import {
   Settings,
   Check,
   X,
+  Power,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { formatDateTimeFr } from '../lib/dateFormat';
 import type { DeleteRequest } from './ConfirmDeleteModal';
+
+interface VisitorCartItemRow {
+  productId: number;
+  variantId?: number | null;
+  sku: string;
+  name: string;
+  variantLabel?: string;
+  qty: number;
+  unitPriceTtc: number;
+}
 
 interface VisitorSessionRow {
   id: number;
@@ -42,12 +54,22 @@ interface VisitorSessionRow {
   languageIso: string;
   source: string;
   referrer: string;
+  landingUrl?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  entryPath?: string;
   currentPath: string;
   currentPageTitle: string;
   currentPageType: string;
+  behaviorStage?: string;
+  behaviorLabel?: string;
   pageViewsCount: number;
   cartItemsCount: number;
   cartTotalTtc: number;
+  cartItemsJson?: VisitorCartItemRow[];
+  exitPath?: string;
+  exitedAt?: string | null;
   firstSeenAt: string;
   lastSeenAt: string;
 }
@@ -62,7 +84,9 @@ interface VisitorEventRow {
   locationLabel: string;
   path: string;
   pageTitle: string;
+  referrer?: string;
   eventType: string;
+  details?: string;
   createdAt: string;
 }
 
@@ -112,11 +136,71 @@ const fmtTime = (iso?: string | null) => {
   return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 };
 
-const fmtDateTime = (iso?: string | null) => {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const fmtDateTime = (iso?: string | null) => formatDateTimeFr(iso, '—', true);
+
+const SOURCE_LABELS: Record<string, { label: string; cls: string }> = {
+  seo: { label: 'SEO / Recherche', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  ads: { label: 'Publicité (Ads)', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+  social: { label: 'Réseaux sociaux', cls: 'bg-pink-50 text-pink-800 border-pink-200' },
+  marketplace: { label: 'Marketplace', cls: 'bg-orange-50 text-orange-800 border-orange-200' },
+  newsletter: { label: 'Newsletter', cls: 'bg-cyan-50 text-cyan-800 border-cyan-200' },
+  referral: { label: 'Lien externe', cls: 'bg-violet-50 text-violet-800 border-violet-200' },
+  direct: { label: 'Accès direct', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
+  other: { label: 'Autre source', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
+};
+
+const BEHAVIOR_STYLES: Record<string, { label: string; cls: string }> = {
+  payment_module_redirect: { label: 'Sortie Module Paiement', cls: 'bg-purple-100 text-purple-900 border-purple-300' },
+  paying: { label: 'Paiement en cours', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
+  order_confirmed: { label: 'Commande payée', cls: 'bg-green-100 text-green-900 border-green-300' },
+  registering: { label: 'Inscription en cours', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
+  logging_in: { label: 'Connexion compte', cls: 'bg-sky-100 text-sky-900 border-sky-200' },
+  checkout: { label: 'Tunnel commande', cls: 'bg-blue-100 text-blue-900 border-blue-200' },
+  cart: { label: 'Dans le panier', cls: 'bg-indigo-100 text-indigo-900 border-indigo-200' },
+  viewing_product: { label: 'Fiche produit', cls: 'bg-slate-100 text-slate-800 border-slate-200' },
+  browsing: { label: 'Navigation', cls: 'bg-slate-50 text-slate-600 border-slate-200' },
+};
+
+const renderSourceBadge = (source?: string, referrer?: string, utmSource?: string) => {
+  const cfg = SOURCE_LABELS[source || 'direct'] || SOURCE_LABELS.direct;
+  return (
+    <div className="space-y-0.5">
+      <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${cfg.cls}`}>
+        {cfg.label}
+      </span>
+      {utmSource && (
+        <div className="text-[10px] text-indigo-700 font-mono truncate max-w-[170px]" title={`UTM: ${utmSource}`}>
+          utm: {utmSource}
+        </div>
+      )}
+      {referrer && (
+        <div className="text-[10px] text-slate-500 truncate max-w-[170px]" title={referrer}>
+          Lien : {referrer.replace(/^https?:\/\//i, '')}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const renderBehaviorBadge = (stage?: string, label?: string, exitPath?: string) => {
+  const st = BEHAVIOR_STYLES[stage || 'browsing'] || BEHAVIOR_STYLES.browsing;
+  return (
+    <div className="space-y-0.5">
+      <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${st.cls}`}>
+        {st.label}
+      </span>
+      {label && (
+        <div className="text-[10px] text-slate-600 truncate max-w-[180px]" title={label}>
+          {label}
+        </div>
+      )}
+      {exitPath && (
+        <div className="text-[10px] font-mono text-rose-700 truncate max-w-[180px]" title={`Sortie : ${exitPath}`}>
+          Sortie : {exitPath}
+        </div>
+      )}
+    </div>
+  );
 };
 
 export const OnlineVisitorsTab: React.FC<Props> = ({
@@ -164,6 +248,7 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
     ignoredIps: '',
   });
   const [savingSettings, setSavingSettings] = useState(false);
+  const [togglingEnabled, setTogglingEnabled] = useState(false);
 
   // Purge modal state
   const [purgeTarget, setPurgeTarget] = useState<'logs' | 'sessions' | 'both'>('both');
@@ -201,15 +286,21 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
     }
   }, [onToast]);
 
-  // Polling live data
+  const isTrackingEnabled = liveData?.settings ? liveData.settings.enabled : settingsForm.enabled;
+
+  // Polling live data (uniquement lorsque le suivi est activé)
   useEffect(() => {
     if (subTab !== 'live') return;
     void loadLive();
+  }, [subTab, loadLive]);
+
+  useEffect(() => {
+    if (subTab !== 'live' || !isTrackingEnabled) return;
     const interval = setInterval(() => {
       void loadLive();
     }, Math.max(3, autoRefreshSec) * 1000);
     return () => clearInterval(interval);
-  }, [subTab, autoRefreshSec, loadLive]);
+  }, [subTab, autoRefreshSec, isTrackingEnabled, loadLive]);
 
   const loadHistory = useCallback(async () => {
     setLoadingHist(true);
@@ -285,12 +376,45 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
       if (res?.settings) {
         setSettingsForm(res.settings);
         setAutoRefreshSec(res.settings.refreshIntervalSec);
+        setLiveData((prev) => (prev ? { ...prev, settings: res.settings } : prev));
       }
       onToast('Paramétrage du suivi visiteurs enregistré.', 'success');
     } catch (err: any) {
       onToast(err?.message || 'Erreur enregistrement paramètres.', 'error');
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleToggleTrackingEnabled = async () => {
+    if (!canWrite || togglingEnabled) return;
+    const nextEnabled = !isTrackingEnabled;
+    setTogglingEnabled(true);
+    try {
+      const res = await apiFetch<{ settings: LivePayload['settings'] }>('/api/visitors/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      if (res?.settings) {
+        setSettingsForm(res.settings);
+        setLiveData((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+      } else {
+        setSettingsForm((prev) => ({ ...prev, enabled: nextEnabled }));
+        setLiveData((prev) => (prev ? { ...prev, settings: { ...prev.settings, enabled: nextEnabled } } : prev));
+      }
+      onToast(
+        nextEnabled
+          ? 'Suivi des visiteurs en ligne activé.'
+          : 'Suivi des visiteurs en ligne complètement désactivé.',
+        'success'
+      );
+      if (nextEnabled && subTab === 'live') {
+        void loadLive();
+      }
+    } catch (err: any) {
+      onToast(err?.message || 'Erreur modification statut suivi visiteurs.', 'error');
+    } finally {
+      setTogglingEnabled(false);
     }
   };
 
@@ -350,61 +474,126 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
-      {/* En-tête & Sous-onglets */}
+      {/* En-tête, bouton Activer/Désactiver & Sous-onglets */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
         <div>
-          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Activity className="w-4 h-4 text-emerald-600 animate-pulse" />
+          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+            <Activity
+              className={`w-4 h-4 ${isTrackingEnabled ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`}
+            />
             <span>Visiteurs en ligne, Clients & Robots en Direct</span>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wide ${
+                isTrackingEnabled
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-rose-50 text-rose-700 border-rose-200'
+              }`}
+            >
+              {isTrackingEnabled ? 'Activé' : 'Désactivé'}
+            </span>
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             Suivi temps réel de l’activité sur la vitrine, identification des clients connectés, géolocalisation IP et classification automatique des robots (Googlebot, IA, SEO).
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-lg border border-slate-200 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => setSubTab('live')}
-            className={`px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-              subTab === 'live' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5 text-emerald-600" />
-            <span>En direct ({counts.totalOnline})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('history')}
-            className={`px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-              subTab === 'history' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5 text-blue-600" />
-            <span>Historique Sessions</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('logs')}
-            className={`px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-              subTab === 'logs' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5 text-violet-600" />
-            <span>Journaux / Logs</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('settings')}
-            className={`px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-              subTab === 'settings' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Settings className="w-3.5 h-3.5 text-slate-600" />
-            <span>Paramétrage & Purge</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {canWrite && (
+            <button
+              type="button"
+              disabled={togglingEnabled}
+              onClick={() => void handleToggleTrackingEnabled()}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                isTrackingEnabled
+                  ? 'bg-emerald-50 hover:bg-rose-50 text-emerald-800 hover:text-rose-800 border-emerald-300 hover:border-rose-300'
+                  : 'bg-rose-600 hover:bg-emerald-600 text-white border-rose-600 hover:border-emerald-600 shadow-xs'
+              }`}
+              title={
+                isTrackingEnabled
+                  ? 'Cliquer pour désactiver complètement le suivi des visiteurs'
+                  : 'Cliquer pour réactiver le suivi des visiteurs'
+              }
+            >
+              <Power className="w-3.5 h-3.5" />
+              <span>
+                {togglingEnabled
+                  ? 'Mise à jour...'
+                  : isTrackingEnabled
+                    ? 'Désactiver le suivi'
+                    : 'Activer le suivi'}
+              </span>
+            </button>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-lg border border-slate-200 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setSubTab('live')}
+              className={`px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                subTab === 'live' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5 text-emerald-600" />
+              <span>En direct ({counts.totalOnline})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('history')}
+              className={`px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                subTab === 'history' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5 text-blue-600" />
+              <span>Historique Sessions</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('logs')}
+              className={`px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                subTab === 'logs' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5 text-violet-600" />
+              <span>Journaux / Logs</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('settings')}
+              className={`px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                subTab === 'settings' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5 text-slate-600" />
+              <span>Paramétrage & Purge</span>
+            </button>
+          </div>
         </div>
       </div>
+
+      {!isTrackingEnabled && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5 text-amber-950">
+            <Power className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">Suivi des visiteurs en ligne actuellement désactivé</div>
+              <div className="text-amber-800 mt-0.5">
+                La vitrine n’envoie plus aucune requête de suivi, les passages robots sont ignorés et aucune session n’est enregistrée en base. Les données passées restent consultables dans Historique & Logs.
+              </div>
+            </div>
+          </div>
+          {canWrite && (
+            <button
+              type="button"
+              disabled={togglingEnabled}
+              onClick={() => void handleToggleTrackingEnabled()}
+              className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Power className="w-3.5 h-3.5" />
+              <span>Réactiver maintenant</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* SOUS-ONGLET 1 : EN DIRECT */}
       {subTab === 'live' && (
@@ -480,8 +669,9 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                   <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-slate-500">
                     <tr>
                       <th className="py-2.5 px-3">Type & Identité</th>
+                      <th className="py-2.5 px-3">Source & Lien</th>
                       <th className="py-2.5 px-3">Localisation & IP</th>
-                      <th className="py-2.5 px-3">Page actuelle</th>
+                      <th className="py-2.5 px-3">Page & Comportement</th>
                       <th className="py-2.5 px-3 text-right">Panier / Vues</th>
                       <th className="py-2.5 px-3 text-right">Dernière vue</th>
                     </tr>
@@ -491,6 +681,7 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                       const isBot = s.visitorType !== 'human';
                       const isCustomer = Boolean(s.customerId);
                       const hasCart = Number(s.cartItemsCount || 0) > 0;
+                      const cartPreview = Array.isArray(s.cartItemsJson) ? s.cartItemsJson : [];
                       return (
                         <tr
                           key={s.id}
@@ -514,12 +705,12 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                               )}
                               <div className="min-w-0">
                                 <div className="font-semibold text-slate-900 truncate">
-                                  {isBot ? s.botName || 'Robot crawler' : isCustomer ? s.customerName || s.customerEmail : 'Visiteur anonyme'}
+                                  {isBot ? s.botName || 'Robot crawler' : isCustomer ? s.customerName || s.customerEmail : s.customerName || 'Visiteur anonyme'}
                                 </div>
                                 <div className="text-[10px] text-slate-500 truncate flex items-center gap-1.5">
                                   {isBot ? (
                                     <span className="text-violet-700 font-medium">{s.botCategory || 'robot'}</span>
-                                  ) : isCustomer ? (
+                                  ) : s.customerEmail ? (
                                     <span className="text-blue-700 font-medium">{s.customerEmail}</span>
                                   ) : (
                                     <span>{s.browser} · {s.os}</span>
@@ -530,6 +721,10 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                           </td>
 
                           <td className="py-2.5 px-3">
+                            {renderSourceBadge(s.source, s.referrer, s.utmSource)}
+                          </td>
+
+                          <td className="py-2.5 px-3">
                             <div className="font-medium text-slate-800 flex items-center gap-1">
                               <Globe className="w-3 h-3 text-slate-400 shrink-0" />
                               <span>{s.city ? `${s.city}, ${s.countryCode}` : s.countryName || '—'}</span>
@@ -537,19 +732,27 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                             <div className="text-[10px] font-mono text-slate-500 mt-0.5">{s.ipAddress}</div>
                           </td>
 
-                          <td className="py-2.5 px-3 max-w-[220px]">
+                          <td className="py-2.5 px-3 max-w-[230px]">
                             <div className="font-medium text-slate-900 truncate" title={s.currentPageTitle || s.currentPath}>
                               {s.currentPageTitle || s.currentPath}
                             </div>
-                            <div className="text-[10px] font-mono text-slate-500 truncate mt-0.5">{s.currentPath}</div>
+                            <div className="text-[10px] font-mono text-slate-500 truncate mt-0.5 mb-1">{s.currentPath}</div>
+                            {!isBot && renderBehaviorBadge(s.behaviorStage, s.behaviorLabel, s.exitPath)}
                           </td>
 
                           <td className="py-2.5 px-3 text-right">
                             {hasCart ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-100 text-blue-900 font-mono text-[11px] font-bold">
-                                <ShoppingCart className="w-3 h-3" />
-                                {s.cartItemsCount} art. ({s.cartTotalTtc.toFixed(2)} €)
-                              </span>
+                              <div className="inline-flex flex-col items-end gap-0.5">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-100 text-blue-900 font-mono text-[11px] font-bold">
+                                  <ShoppingCart className="w-3 h-3" />
+                                  {s.cartItemsCount} art. ({s.cartTotalTtc.toFixed(2)} €)
+                                </span>
+                                {cartPreview.length > 0 && (
+                                  <span className="text-[10px] text-slate-600 truncate max-w-[160px]" title={cartPreview.map((c) => `${c.qty}x ${c.name}`).join(', ')}>
+                                    {cartPreview.map((c) => `${c.qty}× ${c.name}`).join(', ')}
+                                  </span>
+                                )}
+                              </div>
                             ) : (
                               <span className="font-mono text-slate-500">{s.pageViewsCount} vue(s)</span>
                             )}
@@ -563,7 +766,7 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                     })}
                     {(!liveData?.sessions || liveData.sessions.length === 0) && (
                       <tr>
-                        <td colSpan={5} className="py-12 text-center text-slate-400 text-xs">
+                        <td colSpan={6} className="py-12 text-center text-slate-400 text-xs">
                           Aucun visiteur ou robot actif dans la fenêtre des {liveData?.windowSec || 120} dernières secondes.
                         </td>
                       </tr>
@@ -593,6 +796,11 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                       <div className="font-medium text-slate-800 truncate" title={ev.pageTitle || ev.path}>
                         {ev.pageTitle || ev.path}
                       </div>
+                      {ev.details && (
+                        <div className="text-[10px] text-indigo-700 truncate" title={ev.details}>
+                          {ev.details}
+                        </div>
+                      )}
                       <div className="text-[10px] text-slate-500 flex items-center justify-between">
                         <span>{ev.locationLabel || ev.ipAddress}</span>
                         <span className="font-mono px-1 rounded bg-slate-200 text-slate-700">{ev.eventType}</span>
@@ -672,7 +880,8 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                   <tr>
                     <th className="py-2.5 px-3">Visiteur / Compte</th>
                     <th className="py-2.5 px-3">IP & Localisation</th>
-                    <th className="py-2.5 px-3">Source & Appareil</th>
+                    <th className="py-2.5 px-3">Source & Lien</th>
+                    <th className="py-2.5 px-3">Comportement & Sortie</th>
                     <th className="py-2.5 px-3 text-right">Vues / Panier</th>
                     <th className="py-2.5 px-3 text-right">Première & Dernière vue</th>
                   </tr>
@@ -691,10 +900,10 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                       >
                         <td className="py-2.5 px-3">
                           <div className="font-semibold text-slate-900">
-                            {isBot ? s.botName || 'Robot' : isCustomer ? s.customerName || s.customerEmail : 'Visiteur anonyme'}
+                            {isBot ? s.botName || 'Robot' : isCustomer ? s.customerName || s.customerEmail : s.customerName || 'Visiteur anonyme'}
                           </div>
                           <div className="text-[10px] text-slate-500 truncate">
-                            {isBot ? <span className="text-violet-700 font-medium">Robot ({s.botCategory})</span> : isCustomer ? s.customerEmail : 'Visiteur web'}
+                            {isBot ? <span className="text-violet-700 font-medium">Robot ({s.botCategory})</span> : s.customerEmail || `${s.browser} · ${s.deviceType}`}
                           </div>
                         </td>
 
@@ -704,8 +913,13 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                         </td>
 
                         <td className="py-2.5 px-3">
-                          <div className="font-medium text-slate-800 capitalize">{s.source || 'direct'}</div>
-                          <div className="text-[10px] text-slate-500">{s.browser} · {s.deviceType}</div>
+                          {renderSourceBadge(s.source, s.referrer, s.utmSource)}
+                        </td>
+
+                        <td className="py-2.5 px-3">
+                          {!isBot ? renderBehaviorBadge(s.behaviorStage, s.behaviorLabel, s.exitPath || s.currentPath) : (
+                            <span className="font-mono text-[10px] text-slate-500">{s.currentPath}</span>
+                          )}
                         </td>
 
                         <td className="py-2.5 px-3 text-right font-mono">
@@ -724,7 +938,7 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                   })}
                   {(!histData?.sessions || histData.sessions.length === 0) && (
                     <tr>
-                      <td colSpan={5} className="py-12 text-center text-slate-400 text-xs">
+                      <td colSpan={6} className="py-12 text-center text-slate-400 text-xs">
                         Aucune session enregistrée pour les filtres sélectionnés.
                       </td>
                     </tr>
@@ -1038,11 +1252,26 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500 uppercase font-bold">Localisation</div>
-                      <div className="font-semibold text-slate-900">{sessionDetail.session.city}, {sessionDetail.session.countryName}</div>
+                      <div className="font-semibold text-slate-900">{sessionDetail.session.city || '—'}, {sessionDetail.session.countryName || '—'}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500 uppercase font-bold">Appareil</div>
                       <div className="font-semibold text-slate-900">{sessionDetail.session.browser} ({sessionDetail.session.deviceType})</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500 uppercase font-bold">Source & Référent</div>
+                      {renderSourceBadge(sessionDetail.session.source, sessionDetail.session.referrer, sessionDetail.session.utmSource)}
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500 uppercase font-bold">Comportement / Tunnel</div>
+                      {renderBehaviorBadge(sessionDetail.session.behaviorStage, sessionDetail.session.behaviorLabel)}
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500 uppercase font-bold">Entrée & Page de sortie</div>
+                      <div className="font-mono text-[10.5px] text-slate-700 truncate">Entrée : {sessionDetail.session.entryPath || '/'}</div>
+                      <div className="font-mono text-[10.5px] text-rose-700 truncate" title={sessionDetail.session.exitPath || sessionDetail.session.currentPath}>
+                        Sortie : {sessionDetail.session.exitPath || sessionDetail.session.currentPath}
+                      </div>
                     </div>
                   </div>
 
@@ -1058,14 +1287,48 @@ export const OnlineVisitorsTab: React.FC<Props> = ({
                     </div>
                   )}
 
+                  {Array.isArray(sessionDetail.session.cartItemsJson) && sessionDetail.session.cartItemsJson.length > 0 && (
+                    <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg p-3.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-indigo-950 flex items-center gap-1.5">
+                          <ShoppingCart className="w-3.5 h-3.5 text-indigo-700" />
+                          Contenu du panier ({sessionDetail.session.cartItemsCount} article(s))
+                        </span>
+                        <span className="font-mono font-bold text-indigo-900">
+                          {Number(sessionDetail.session.cartTotalTtc || 0).toFixed(2)} € TTC
+                        </span>
+                      </div>
+                      <div className="divide-y divide-indigo-100 bg-white rounded border border-indigo-100">
+                        {sessionDetail.session.cartItemsJson.map((it, cIdx) => (
+                          <div key={`${it.productId}-${it.variantId ?? 'b'}-${cIdx}`} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                            <div className="min-w-0">
+                              <span className="font-semibold text-slate-900">{it.qty}× {it.name}</span>
+                              {it.variantLabel && <span className="text-slate-500 ml-1">({it.variantLabel})</span>}
+                              {it.sku && <span className="text-[10px] font-mono text-slate-400 ml-1.5">[{it.sku}]</span>}
+                            </div>
+                            <span className="font-mono font-semibold text-slate-800 shrink-0">
+                              {(it.unitPriceTtc * it.qty).toFixed(2)} €
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div>
-                    <h5 className="font-bold text-slate-900 mb-2">Historique des pages vues ({sessionDetail.history.length})</h5>
+                    <h5 className="font-bold text-slate-900 mb-2">Historique des actions & pages vues ({sessionDetail.history.length})</h5>
                     <div className="space-y-1.5 max-h-[300px] overflow-y-auto pr-1">
                       {sessionDetail.history.map((h, idx) => (
-                        <div key={idx} className="bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 flex items-center justify-between gap-3">
+                        <div key={h.id ?? idx} className="bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 flex items-center justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="font-semibold text-slate-900 truncate">{h.pageTitle || h.path}</div>
-                            <div className="text-[10px] font-mono text-slate-500 truncate">{h.path}</div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-mono text-[9.5px] font-bold uppercase shrink-0">
+                                {h.eventType}
+                              </span>
+                              <span className="font-semibold text-slate-900 truncate">{h.pageTitle || h.path}</span>
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-500 truncate mt-0.5">{h.path}</div>
+                            {h.details && <div className="text-[10px] text-indigo-700 truncate mt-0.5">{h.details}</div>}
                           </div>
                           <div className="text-right shrink-0 font-mono text-[10.5px] text-slate-600">
                             {fmtDateTime(h.createdAt)}

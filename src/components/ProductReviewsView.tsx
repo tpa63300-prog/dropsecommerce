@@ -20,6 +20,7 @@ import {
 import type { BootstrapData, ProductReview } from '../types/erp.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 
 interface Props {
   data: BootstrapData;
@@ -558,11 +559,7 @@ export function ProductReviewsView({
                         </span>
                         <span>•</span>
                         <span className="text-[11px] text-slate-400">
-                          {new Date(rev.createdAt).toLocaleDateString('fr-FR', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
+                          {formatDateFr(rev.createdAt)}
                         </span>
                       </div>
 

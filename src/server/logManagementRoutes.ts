@@ -17,6 +17,7 @@ import {
   webhookIdempotencyEvents,
 } from '../db/schema.ts';
 import { hasPermission, type AuthRequest } from '../middleware/auth.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import { clearSecurityEventsBuffer, getSecurityEventsSummary } from './adminModulesRoutes.ts';
 
 export type LogSectionId =
@@ -588,7 +589,7 @@ export function createLogManagementAdminRouter(
             ? 'toute la période'
             : mode === 'older_than_days'
               ? `plus de ${parsedBody.data.olderThanDays ?? 0} jours`
-              : `du ${parsedBody.data.startDate || '...'} au ${parsedBody.data.endDate || '...'}`;
+              : `du ${parsedBody.data.startDate ? formatDateFr(parsedBody.data.startDate) : '...'} au ${parsedBody.data.endDate ? formatDateFr(parsedBody.data.endDate) : '...'}`;
         const sectionDesc =
           sections === 'all'
             ? 'toutes les sections'

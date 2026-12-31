@@ -21,6 +21,7 @@ import {
   type ModuleMapping,
 } from '../types/erp.ts';
 import { findCurrency, formatMoney } from '../lib/currency.ts';
+import { formatDateFr, formatDateTimeFr } from '../lib/dateFormat.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { EbpCorporateAndAiTab } from './EbpCorporateAndAiTab.tsx';
 import { EbpLedgerSepaTab, EbpExpenseReportsTab, EbpFixedAssetsTab } from './EbpAdvancedTabs.tsx';
@@ -440,7 +441,7 @@ export function EbpAccountingView({
       await loadOverview();
       onToast(
         r.closedUntil
-          ? `Période comptable verrouillée jusqu'au ${r.closedUntil}.`
+          ? `Période comptable verrouillée jusqu'au ${formatDateFr(r.closedUntil)}.`
           : 'Verrouillage de période retiré.'
       );
     } catch (e: unknown) {
@@ -921,7 +922,7 @@ export function EbpAccountingView({
               {overview?.closedUntil && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
                   <Lock className="w-3 h-3" />
-                  Clôturée jusqu&apos;au {overview.closedUntil}
+                  Clôturée jusqu&apos;au {formatDateFr(overview.closedUntil)}
                 </span>
               )}
             </div>
@@ -941,10 +942,11 @@ export function EbpAccountingView({
                 const now = new Date();
                 const d = new Date(now.getFullYear(), now.getMonth() - idx, 1);
                 const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                const mmYyyy = `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
                 const lbl = d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
                 return (
                   <option key={ym} value={ym}>
-                    {lbl.charAt(0).toUpperCase() + lbl.slice(1)} ({ym})
+                    {lbl.charAt(0).toUpperCase() + lbl.slice(1)} ({mmYyyy})
                   </option>
                 );
               })}
@@ -1071,7 +1073,10 @@ export function EbpAccountingView({
               </div>
               {overviewPeriod !== 'all' && (
                 <span className="text-[11px] font-mono font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                  Période filtrée : {overviewPeriod}
+                  Période filtrée :{' '}
+                  {overviewPeriod.includes('-')
+                    ? `${overviewPeriod.split('-')[1]}/${overviewPeriod.split('-')[0]}`
+                    : overviewPeriod}
                 </span>
               )}
             </div>
@@ -1148,7 +1153,7 @@ export function EbpAccountingView({
                 <div>
                   <div className="font-bold text-slate-900">5. Export EBP / FEC</div>
                   <div className="text-[11px] text-slate-600 mt-0.5">
-                    {overview?.closedUntil ? `Clôturée au ${overview.closedUntil}` : 'Aucune période clôturée'}
+                    {overview?.closedUntil ? `Clôturée au ${formatDateFr(overview.closedUntil)}` : 'Aucune période clôturée'}
                   </div>
                 </div>
                 <button
@@ -1553,7 +1558,7 @@ export function EbpAccountingView({
                   .filter((d) => docSourceFilter === 'all' || Boolean(d.restockOrderId || d.restockOrderNumber))
                   .map((d) => (
                   <tr key={d.id} className="hover:bg-slate-50">
-                    <td className="px-3 py-2 font-mono text-slate-600">{d.documentDate || '—'}</td>
+                    <td className="px-3 py-2 font-mono text-slate-600">{formatDateFr(d.documentDate)}</td>
                     <td className="px-3 py-2">
                       <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
                         <span>{d.title}</span>
@@ -1905,7 +1910,7 @@ export function EbpAccountingView({
                         )}
                       </button>
                     </td>
-                    <td className="px-3 py-2 font-mono">{e.entryDate}</td>
+                    <td className="px-3 py-2 font-mono">{formatDateFr(e.entryDate)}</td>
                     <td className="px-2 py-2 font-mono font-bold text-[#1D4ED8]">{e.journalCode}</td>
                     <td className="px-3 py-2 font-mono">{e.accountNumber}</td>
                     <td className="px-3 py-2 font-mono text-slate-500">{e.pieceRef || e.entryNumber}</td>
@@ -2106,7 +2111,7 @@ export function EbpAccountingView({
                     {autoMatchSuggestions.slice(0, 8).map((m) => (
                       <div key={m.bankLineId} className="flex flex-wrap items-center justify-between gap-2 text-slate-700">
                         <span>
-                          <strong className="font-mono">{m.bankDate}</strong> {m.bankLabel} ({formatEur(m.amount)}) ↔{' '}
+                          <strong className="font-mono">{formatDateFr(m.bankDate)}</strong> {m.bankLabel} ({formatEur(m.amount)}) ↔{' '}
                           <strong className="font-mono">{m.pieceRef}</strong> {m.entryLabel}
                         </span>
                         <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-800 rounded font-mono font-bold">
@@ -2147,7 +2152,7 @@ export function EbpAccountingView({
                             )}
                           </button>
                         </td>
-                        <td className="px-3 py-2 font-mono">{l.txDate}</td>
+                        <td className="px-3 py-2 font-mono">{formatDateFr(l.txDate)}</td>
                         <td className="px-3 py-2 font-medium text-slate-900">
                           {l.label} {l.reference ? <span className="text-slate-400 font-mono">({l.reference})</span> : null}
                         </td>
@@ -2573,7 +2578,7 @@ export function EbpAccountingView({
                       <tr key={ord.id} className="hover:bg-slate-50">
                         <td className="px-3 py-2 font-mono font-bold text-slate-900">{ord.reference}</td>
                         <td className="px-3 py-2 text-slate-500">
-                          {new Date(ord.createdAt).toLocaleDateString('fr-FR')}
+                          {formatDateFr(ord.createdAt)}
                         </td>
                         <td className="px-3 py-2">
                           <input
@@ -2825,7 +2830,7 @@ export function EbpAccountingView({
               <tbody className="divide-y divide-slate-300">
                 {(overview?.exportLogs || []).map((log) => (
                   <tr key={log.id} className="hover:bg-slate-50">
-                    <td className="px-3 py-2 font-mono text-slate-500">{new Date(log.createdAt).toLocaleString('fr-FR')}</td>
+                    <td className="px-3 py-2 font-mono text-slate-500">{formatDateTimeFr(log.createdAt)}</td>
                     <td className="px-3 py-2">
                       <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${log.direction === 'export' ? 'bg-blue-50 text-blue-700' : 'bg-indigo-50 text-indigo-700'}`}>
                         {log.direction}

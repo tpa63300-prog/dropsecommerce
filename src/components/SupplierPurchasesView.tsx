@@ -30,6 +30,7 @@ import {
   getSupplierIdentifiersPolicyFromAdminUi,
 } from '../lib/supplierIdentifiersPolicy.ts';
 import { apiFetch } from '../lib/api';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import type { BootstrapData, SupplierRestockDocumentMeta } from '../types/erp';
 import { downloadSupplierRestockPdf, type RestockPdfOrder } from '../lib/supplierRestockPdf';
 import { convertFileToPdfDataUrl } from '../lib/pdfGenerator';
@@ -165,12 +166,7 @@ const ISSUE_TYPES = [
   { value: 'autre', label: 'Autre anomalie' },
 ];
 
-const fmtDate = (iso?: string | null) => {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-};
+const fmtDate = (iso?: string | null) => formatDateFr(iso, '—');
 
 const toDateInput = (iso?: string | null) => {
   if (!iso) return '';
@@ -2782,7 +2778,7 @@ const RestockDocumentsSection: React.FC<RestockDocumentsSectionProps> = ({
                     <span>(source : {doc.originalFileName})</span>
                   )}
                   {doc.documentRef && <span>Réf: {doc.documentRef}</span>}
-                  {doc.documentDate && <span>Date: {doc.documentDate}</span>}
+                  {doc.documentDate && <span>Date: {formatDateFr(doc.documentDate)}</span>}
                   {(doc.amountTtc > 0 || doc.amountHt > 0) && (
                     <span className="text-slate-700 font-semibold">
                       {doc.amountHt.toFixed(2)} € HT / {doc.amountTtc.toFixed(2)} € TTC

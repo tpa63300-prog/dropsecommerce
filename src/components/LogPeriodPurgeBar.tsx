@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Trash2, Calendar, AlertTriangle, Check, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal';
 
 export type LogPurgePeriodPreset = 'all' | '7' | '30' | '90' | 'date_range';
@@ -42,7 +43,7 @@ export const LogPeriodPurgeBar: React.FC<LogPeriodPurgeBarProps> = ({
 
   const describePeriod = () => {
     if (preset === 'all') return 'toute la période (suppression intégrale)';
-    if (preset === 'date_range') return `la plage du ${startDate || '...'} au ${endDate || '...'}`;
+    if (preset === 'date_range') return `la plage du ${startDate ? formatDateFr(startDate) : '...'} au ${endDate ? formatDateFr(endDate) : '...'}`;
     return `les entrées de plus de ${preset} jours`;
   };
 

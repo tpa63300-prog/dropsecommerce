@@ -31,6 +31,7 @@ import {
   PackageCheck,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api.ts';
+import { formatDateFr, formatDateTimeFr } from '../../lib/dateFormat.ts';
 import { LogPeriodPurgeBar } from '../LogPeriodPurgeBar.tsx';
 
 interface ModulePanelProps {
@@ -1750,7 +1751,7 @@ export const GithubUpdaterPanel: React.FC<ModulePanelProps> = ({ canWrite, onRef
             </div>
             <span className="font-mono text-[11px] text-blue-700">
               {status.lastDetectedNotice.appliedAt
-                ? new Date(status.lastDetectedNotice.appliedAt).toLocaleString('fr-FR')
+                ? formatDateTimeFr(status.lastDetectedNotice.appliedAt)
                 : ''}
             </span>
           </div>
@@ -1879,7 +1880,7 @@ export const GithubUpdaterPanel: React.FC<ModulePanelProps> = ({ canWrite, onRef
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-mono font-bold text-sm text-slate-900">v{rel.version}</span>
-                    {rel.date && <span className="text-xs text-slate-500">· {rel.date}</span>}
+                    {rel.date && <span className="text-xs text-slate-500">· {formatDateFr(rel.date)}</span>}
                     {isCurrent ? (
                       <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
                         Version installée
@@ -1959,7 +1960,7 @@ export const GithubUpdaterPanel: React.FC<ModulePanelProps> = ({ canWrite, onRef
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-mono text-[11px] text-slate-400">
-                    {new Date(l.at).toLocaleString('fr-FR')}
+                    {formatDateTimeFr(l.at, '—', true)}
                   </span>
                   {canControl && l.status !== 'rollback' && l.fromVersion && l.fromVersion !== status?.currentVersion && (
                     <button

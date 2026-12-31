@@ -13,6 +13,7 @@ import {
   ScrollText,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { formatDateFr, formatDateTimeFr } from '../lib/dateFormat.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal';
 import type { LogPurgePeriodPreset } from './LogPeriodPurgeBar';
 
@@ -43,18 +44,7 @@ interface Props {
   canDelete: boolean;
 }
 
-const fmtDateTime = (iso?: string | null) => {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString('fr-FR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
+const fmtDateTime = (iso?: string | null) => formatDateTimeFr(iso, '—');
 
 export const LogsManagementSettingsTab: React.FC<Props> = ({
   onToast,
@@ -102,7 +92,7 @@ export const LogsManagementSettingsTab: React.FC<Props> = ({
 
   const describePeriod = () => {
     if (preset === 'all') return 'toute la période (suppression intégrale)';
-    if (preset === 'date_range') return `du ${startDate || '...'} au ${endDate || '...'}`;
+    if (preset === 'date_range') return `du ${startDate ? formatDateFr(startDate) : '...'} au ${endDate ? formatDateFr(endDate) : '...'}`;
     return `de plus de ${preset} jours`;
   };
 

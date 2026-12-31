@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import { imagesToPdfDataUrl } from '../lib/pdfGenerator.ts';
 import type { BootstrapData, CompanyDocSection } from '../types/erp.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
@@ -392,12 +393,12 @@ export function CompanyDocVaultSection({
                 <td className="px-3 py-2">
                   <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">{d.docType}</span>
                 </td>
-                <td className="px-3 py-2 font-mono text-slate-600">{d.issueDate || '—'}</td>
+                <td className="px-3 py-2 font-mono text-slate-600">{formatDateFr(d.issueDate)}</td>
                 <td className="px-3 py-2 font-mono">
                   {d.expiryDate ? (
                     <span className={`inline-flex items-center gap-1 ${isExpiringSoon(d.expiryDate) ? 'text-red-600 font-bold' : 'text-slate-600'}`}>
                       {isExpiringSoon(d.expiryDate) && <AlertTriangle className="w-3 h-3" />}
-                      {d.expiryDate}
+                      {formatDateFr(d.expiryDate)}
                     </span>
                   ) : '—'}
                 </td>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BootstrapData, ErpModule } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr, formatDateTimeFr } from '../lib/dateFormat.ts';
 import { getMarketplaceVisualMeta } from '../lib/marketplaceMeta.ts';
 import {
   getPlacementSummary,
@@ -774,9 +775,9 @@ export const ModulesView: React.FC<ModulesViewProps> = ({
               <p className="text-[11px] text-slate-500 mt-0.5">
                 {watchState?.lastRunAt ? (
                   <>
-                    Dernier contrôle réel : <strong>{new Date(watchState.lastRunAt).toLocaleString('fr-FR')}</strong> ({watchState.lastTriggerSource === 'weekly_scheduler' ? 'Planificateur 7j' : 'Manuel'})
+                    Dernier contrôle réel : <strong>{formatDateTimeFr(watchState.lastRunAt)}</strong> ({watchState.lastTriggerSource === 'weekly_scheduler' ? 'Planificateur 7j' : 'Manuel'})
                     {watchState.nextRunAt && (
-                      <> · Prochain contrôle auto : <strong>{new Date(watchState.nextRunAt).toLocaleDateString('fr-FR')}</strong></>
+                      <> · Prochain contrôle auto : <strong>{formatDateFr(watchState.nextRunAt)}</strong></>
                     )}
                     {' · '}Durée : {(watchState.durationMs / 1000).toFixed(1)}s
                   </>

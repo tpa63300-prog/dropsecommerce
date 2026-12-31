@@ -23,6 +23,7 @@ import type {
   Promotion,
 } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { NativeLoyaltyAdminPanel } from './NativeLoyaltyAdminPanel.tsx';
 
@@ -480,8 +481,8 @@ export function PromotionsNewsletterView({
                         : `${(p.categoryIds || []).length} catégorie(s)`}
                     </td>
                     <td className="py-2.5 px-3 text-slate-600">
-                      {p.startDate ? String(p.startDate).slice(0, 10) : 'Imm.'} →{' '}
-                      {p.endDate ? String(p.endDate).slice(0, 10) : 'Sans fin'}
+                      {p.startDate ? formatDateFr(p.startDate, 'Imm.') : 'Imm.'} →{' '}
+                      {p.endDate ? formatDateFr(p.endDate, 'Sans fin') : 'Sans fin'}
                     </td>
                     <td className="py-2.5 px-3 text-slate-600">
                       {(p.displayZones || []).length} zone(s)

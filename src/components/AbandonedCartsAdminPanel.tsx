@@ -17,6 +17,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateTimeFr } from '../lib/dateFormat.ts';
 import { formatEur, type BootstrapData } from '../types/erp.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 
@@ -566,12 +567,7 @@ export const AbandonedCartsAdminPanel: React.FC<AbandonedCartsAdminPanelProps> =
                       <td className="px-3.5 py-3 whitespace-nowrap">
                         <div className="text-slate-700 font-medium">{formatRelativeAge(c.updatedAt || c.createdAt)}</div>
                         <div className="text-[10.5px] text-slate-400">
-                          {new Date(c.updatedAt || c.createdAt).toLocaleString('fr-FR', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          {formatDateTimeFr(c.updatedAt || c.createdAt)}
                         </div>
                         {isEligible && (
                           <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-semibold">

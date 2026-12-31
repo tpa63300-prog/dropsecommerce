@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import net from 'net';
 import { and, count, desc, eq, gte, ilike, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../db/index.ts';
+import { createPool, db } from '../db/index.ts';
 import {
   companySettings,
   customers,
@@ -10,8 +10,96 @@ import {
   pageViews,
   visitorActivityLogs,
   visitorSessions,
+  type VisitorCartItemSnapshot,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
+
+let visitorTablesVerified = false;
+let visitorTablesPromise: Promise<void> | null = null;
+
+function extractPgErrorMessage(err: unknown): string {
+  if (!err || typeof err !== 'object') return 'Erreur base de données visiteurs.';
+  const e = err as { message?: string; cause?: { message?: string; code?: string } };
+  const causeMsg = e.cause?.message;
+  if (causeMsg && e.message && !e.message.includes(causeMsg)) {
+    return `${causeMsg} (${e.message.slice(0, 120)})`;
+  }
+  return causeMsg || e.message || 'Erreur base de données visiteurs.';
+}
+
+export async function ensureVisitorTablesReady(force = false): Promise<void> {
+  if (visitorTablesVerified && !force) return;
+  if (visitorTablesPromise && !force) return visitorTablesPromise;
+
+  visitorTablesPromise = (async () => {
+    const pool = createPool();
+    const client = await pool.connect();
+    try {
+      const colCheck = await client.query<{ table_name: string; column_name: string }>(
+        `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('visitor_sessions', 'visitor_activity_logs')`
+      );
+      const sessionCols = new Set(
+        colCheck.rows.filter((r) => r.table_name === 'visitor_sessions').map((r) => r.column_name)
+      );
+      const logCols = new Set(
+        colCheck.rows.filter((r) => r.table_name === 'visitor_activity_logs').map((r) => r.column_name)
+      );
+
+      const requiredSessionCols = [
+        'landing_url',
+        'utm_source',
+        'utm_medium',
+        'utm_campaign',
+        'behavior_stage',
+        'behavior_label',
+        'cart_items_json',
+        'exit_path',
+        'exited_at',
+      ];
+      const hasAllSessionCols = sessionCols.size > 0 && requiredSessionCols.every((c) => sessionCols.has(c));
+      const hasAllLogCols = logCols.size > 0 && logCols.has('details');
+
+      if (hasAllSessionCols && hasAllLogCols) {
+        visitorTablesVerified = true;
+        return;
+      }
+
+      const stmts = [
+        `CREATE TABLE IF NOT EXISTS "visitor_sessions" ("id" serial PRIMARY KEY NOT NULL, "session_key" text NOT NULL UNIQUE, "visitor_type" text DEFAULT 'human' NOT NULL, "bot_name" text DEFAULT '' NOT NULL, "bot_category" text DEFAULT '' NOT NULL, "customer_id" integer REFERENCES "customers"("id") ON DELETE SET NULL, "customer_name" text DEFAULT '' NOT NULL, "customer_email" text DEFAULT '' NOT NULL, "ip_address" text DEFAULT '' NOT NULL, "country_code" text DEFAULT '' NOT NULL, "country_name" text DEFAULT '' NOT NULL, "region" text DEFAULT '' NOT NULL, "city" text DEFAULT '' NOT NULL, "latitude" double precision, "longitude" double precision, "isp" text DEFAULT '' NOT NULL, "user_agent" text DEFAULT '' NOT NULL, "device_type" text DEFAULT 'desktop' NOT NULL, "browser" text DEFAULT '' NOT NULL, "os" text DEFAULT '' NOT NULL, "language_iso" text DEFAULT 'fr' NOT NULL, "source" text DEFAULT 'direct' NOT NULL, "referrer" text DEFAULT '' NOT NULL, "landing_url" text DEFAULT '' NOT NULL, "utm_source" text DEFAULT '' NOT NULL, "utm_medium" text DEFAULT '' NOT NULL, "utm_campaign" text DEFAULT '' NOT NULL, "entry_path" text DEFAULT '/' NOT NULL, "current_path" text DEFAULT '/' NOT NULL, "current_page_title" text DEFAULT '' NOT NULL, "current_page_type" text DEFAULT 'home' NOT NULL, "current_product_id" integer, "behavior_stage" text DEFAULT 'browsing' NOT NULL, "behavior_label" text DEFAULT '' NOT NULL, "page_views_count" integer DEFAULT 1 NOT NULL, "cart_items_count" integer DEFAULT 0 NOT NULL, "cart_total_ttc" double precision DEFAULT 0 NOT NULL, "cart_items_json" jsonb DEFAULT '[]'::jsonb NOT NULL, "exit_path" text DEFAULT '' NOT NULL, "exited_at" timestamp, "first_seen_at" timestamp DEFAULT now() NOT NULL, "last_seen_at" timestamp DEFAULT now() NOT NULL)`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "landing_url" text DEFAULT '' NOT NULL`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "utm_source" text DEFAULT '' NOT NULL`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "utm_medium" text DEFAULT '' NOT NULL`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "utm_campaign" text DEFAULT '' NOT NULL`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "behavior_stage" text DEFAULT 'browsing' NOT NULL`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "behavior_label" text DEFAULT '' NOT NULL`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "cart_items_json" jsonb DEFAULT '[]'::jsonb NOT NULL`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "exit_path" text DEFAULT '' NOT NULL`,
+        `ALTER TABLE "visitor_sessions" ADD COLUMN IF NOT EXISTS "exited_at" timestamp`,
+        `CREATE INDEX IF NOT EXISTS "idx_visitor_sessions_last_seen" ON "visitor_sessions" USING btree ("last_seen_at")`,
+        `CREATE INDEX IF NOT EXISTS "idx_visitor_sessions_type" ON "visitor_sessions" USING btree ("visitor_type")`,
+        `CREATE INDEX IF NOT EXISTS "idx_visitor_sessions_customer" ON "visitor_sessions" USING btree ("customer_id")`,
+        `CREATE INDEX IF NOT EXISTS "idx_visitor_sessions_ip" ON "visitor_sessions" USING btree ("ip_address")`,
+        `CREATE TABLE IF NOT EXISTS "visitor_activity_logs" ("id" serial PRIMARY KEY NOT NULL, "session_id" integer REFERENCES "visitor_sessions"("id") ON DELETE CASCADE, "session_key" text NOT NULL, "visitor_type" text DEFAULT 'human' NOT NULL, "bot_name" text DEFAULT '' NOT NULL, "customer_id" integer, "customer_email" text DEFAULT '' NOT NULL, "ip_address" text DEFAULT '' NOT NULL, "location_label" text DEFAULT '' NOT NULL, "country_code" text DEFAULT '' NOT NULL, "page_type" text DEFAULT 'home' NOT NULL, "path" text DEFAULT '/' NOT NULL, "page_title" text DEFAULT '' NOT NULL, "product_id" integer, "category_id" integer, "referrer" text DEFAULT '' NOT NULL, "user_agent" text DEFAULT '' NOT NULL, "device_type" text DEFAULT 'desktop' NOT NULL, "duration_sec" integer DEFAULT 0 NOT NULL, "event_type" text DEFAULT 'pageview' NOT NULL, "details" text DEFAULT '' NOT NULL, "created_at" timestamp DEFAULT now() NOT NULL)`,
+        `ALTER TABLE "visitor_activity_logs" ADD COLUMN IF NOT EXISTS "details" text DEFAULT '' NOT NULL`,
+        `CREATE INDEX IF NOT EXISTS "idx_visitor_logs_created" ON "visitor_activity_logs" USING btree ("created_at")`,
+        `CREATE INDEX IF NOT EXISTS "idx_visitor_logs_session" ON "visitor_activity_logs" USING btree ("session_key")`,
+        `CREATE INDEX IF NOT EXISTS "idx_visitor_logs_type" ON "visitor_activity_logs" USING btree ("visitor_type")`,
+        `CREATE INDEX IF NOT EXISTS "idx_visitor_logs_customer" ON "visitor_activity_logs" USING btree ("customer_id")`,
+      ];
+      for (const s of stmts) {
+        await client.query(s);
+      }
+      visitorTablesVerified = true;
+    } catch (err) {
+      console.warn('[visitor-tracker] ensureVisitorTablesReady warning:', extractPgErrorMessage(err));
+    } finally {
+      client.release();
+      visitorTablesPromise = null;
+    }
+  })();
+
+  return visitorTablesPromise;
+}
 
 export interface VisitorTrackerSettings {
   enabled: boolean;
@@ -415,16 +503,27 @@ interface RecordVisitInput {
   languageIso?: string;
   source?: string;
   referrer?: string;
+  landingUrl?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  behaviorStage?: string;
+  behaviorLabel?: string;
   durationSec?: number;
   customerId?: number | null;
   customerEmail?: string;
   customerName?: string;
   cartItemsCount?: number;
   cartTotalTtc?: number;
-  eventType: 'pageview' | 'heartbeat' | 'cart_update' | 'bot_hit';
+  cartItems?: VisitorCartItemSnapshot[];
+  exitPath?: string;
+  isExit?: boolean;
+  details?: string;
+  eventType: 'pageview' | 'heartbeat' | 'cart_update' | 'registering' | 'checkout' | 'paying' | 'exit' | 'bot_hit';
 }
 
 export async function recordVisitorEvent(input: RecordVisitInput): Promise<{ tracked: boolean; visitorType?: string }> {
+  await ensureVisitorTablesReady();
   const settings = await getVisitorTrackerSettings(false);
   if (!settings.enabled) return { tracked: false };
 
@@ -475,7 +574,21 @@ export async function recordVisitorEvent(input: RecordVisitInput): Promise<{ tra
   const cleanPath = String(input.path || '/').slice(0, 300);
   const cleanTitle = String(input.pageTitle || '').slice(0, 240);
   const cleanPageType = String(input.pageType || 'home').slice(0, 40);
+  const cleanBehaviorStage = String(input.behaviorStage || (cleanPageType === 'product' ? 'viewing_product' : cleanPageType === 'cart' ? 'cart' : 'browsing')).slice(0, 60);
+  const cleanBehaviorLabel = String(input.behaviorLabel || '').slice(0, 160);
+  const cleanCartItems: VisitorCartItemSnapshot[] | undefined = Array.isArray(input.cartItems)
+    ? input.cartItems.slice(0, 40).map((it) => ({
+        productId: Number(it.productId || 0),
+        variantId: it.variantId ?? null,
+        sku: String(it.sku || '').slice(0, 80),
+        name: String(it.name || 'Produit').slice(0, 160),
+        variantLabel: it.variantLabel ? String(it.variantLabel).slice(0, 120) : undefined,
+        qty: Math.max(1, Number(it.qty || 1)),
+        unitPriceTtc: Math.max(0, Number(it.unitPriceTtc || 0)),
+      }))
+    : undefined;
   const isPageNav = input.eventType === 'pageview' || input.eventType === 'bot_hit';
+  const cleanExitPath = input.exitPath ? String(input.exitPath).slice(0, 500) : input.isExit ? cleanPath : '';
 
   const [existing] = await db
     .select()
@@ -507,15 +620,24 @@ export async function recordVisitorEvent(input: RecordVisitInput): Promise<{ tra
         browser: agent.browser || existing.browser,
         os: agent.os || existing.os,
         languageIso: (input.languageIso || existing.languageIso || 'fr').slice(0, 10),
-        source: input.source || existing.source || 'direct',
-        referrer: input.referrer ? String(input.referrer).slice(0, 500) : existing.referrer,
+        source: existing.source && existing.source !== 'direct' ? existing.source : (input.source || existing.source || 'direct'),
+        referrer: existing.referrer || (input.referrer ? String(input.referrer).slice(0, 500) : ''),
+        landingUrl: existing.landingUrl || (input.landingUrl ? String(input.landingUrl).slice(0, 600) : ''),
+        utmSource: existing.utmSource || (input.utmSource ? String(input.utmSource).slice(0, 120) : ''),
+        utmMedium: existing.utmMedium || (input.utmMedium ? String(input.utmMedium).slice(0, 120) : ''),
+        utmCampaign: existing.utmCampaign || (input.utmCampaign ? String(input.utmCampaign).slice(0, 160) : ''),
         currentPath: cleanPath,
         currentPageTitle: cleanTitle || existing.currentPageTitle,
         currentPageType: cleanPageType,
         currentProductId: input.productId !== undefined ? input.productId : existing.currentProductId,
+        behaviorStage: cleanBehaviorStage || existing.behaviorStage,
+        behaviorLabel: cleanBehaviorLabel || existing.behaviorLabel,
         pageViewsCount: isPageNav ? existing.pageViewsCount + 1 : existing.pageViewsCount,
         cartItemsCount: input.cartItemsCount !== undefined ? Math.max(0, input.cartItemsCount) : existing.cartItemsCount,
         cartTotalTtc: input.cartTotalTtc !== undefined ? Math.max(0, input.cartTotalTtc) : existing.cartTotalTtc,
+        cartItemsJson: cleanCartItems !== undefined ? cleanCartItems : existing.cartItemsJson,
+        exitPath: cleanExitPath || existing.exitPath,
+        exitedAt: input.isExit ? now : (input.eventType === 'pageview' ? null : existing.exitedAt),
         lastSeenAt: now,
       })
       .where(eq(visitorSessions.id, existing.id))
@@ -547,14 +669,23 @@ export async function recordVisitorEvent(input: RecordVisitInput): Promise<{ tra
         languageIso: (input.languageIso || 'fr').slice(0, 10),
         source: input.source || 'direct',
         referrer: String(input.referrer || '').slice(0, 500),
+        landingUrl: String(input.landingUrl || '').slice(0, 600),
+        utmSource: String(input.utmSource || '').slice(0, 120),
+        utmMedium: String(input.utmMedium || '').slice(0, 120),
+        utmCampaign: String(input.utmCampaign || '').slice(0, 160),
         entryPath: cleanPath,
         currentPath: cleanPath,
         currentPageTitle: cleanTitle,
         currentPageType: cleanPageType,
         currentProductId: input.productId ?? null,
+        behaviorStage: cleanBehaviorStage,
+        behaviorLabel: cleanBehaviorLabel,
         pageViewsCount: 1,
         cartItemsCount: Math.max(0, Number(input.cartItemsCount || 0)),
         cartTotalTtc: Math.max(0, Number(input.cartTotalTtc || 0)),
+        cartItemsJson: cleanCartItems || [],
+        exitPath: cleanExitPath,
+        exitedAt: input.isExit ? now : null,
         firstSeenAt: now,
         lastSeenAt: now,
       })
@@ -584,6 +715,7 @@ export async function recordVisitorEvent(input: RecordVisitInput): Promise<{ tra
       deviceType: agent.deviceType,
       durationSec: Math.max(0, Number(input.durationSec || 0)),
       eventType: input.eventType,
+      details: String(input.details || cleanBehaviorLabel || '').slice(0, 400),
     });
   }
 
@@ -595,6 +727,7 @@ const botHitCooldownMap = new Map<string, number>();
 
 export function passiveBotTrackerMiddleware(req: Request, _res: Response, next: NextFunction) {
   if (req.method !== 'GET') return next();
+  if (cachedTrackerSettings && !cachedTrackerSettings.data.enabled) return next();
   const p = req.path || '/';
   if (
     p.startsWith('/api/') ||
@@ -639,6 +772,16 @@ export function passiveBotTrackerMiddleware(req: Request, _res: Response, next: 
 // ============================================================================
 // PUBLIC STOREFRONT TRACKING ROUTER (/api/storefront)
 // ============================================================================
+const cartItemSnapshotSchema = z.object({
+  productId: z.number().int().nonnegative(),
+  variantId: z.number().int().nullable().optional(),
+  sku: z.string().max(80).default(''),
+  name: z.string().max(160).default('Produit'),
+  variantLabel: z.string().max(120).optional(),
+  qty: z.number().int().min(1).max(999).default(1),
+  unitPriceTtc: z.number().min(0).max(999999).default(0),
+});
+
 export function createPublicVisitorTrackingRouter() {
   const router = express.Router();
 
@@ -661,6 +804,12 @@ export function createPublicVisitorTrackingRouter() {
         languageIso: z.string().max(10).default('fr'),
         source: z.string().max(30).default('direct'),
         referrer: z.string().max(500).default(''),
+        landingUrl: z.string().max(600).default(''),
+        utmSource: z.string().max(120).default(''),
+        utmMedium: z.string().max(120).default(''),
+        utmCampaign: z.string().max(160).default(''),
+        behaviorStage: z.string().max(60).optional(),
+        behaviorLabel: z.string().max(160).optional(),
         sessionKey: z.string().max(120).default(''),
         durationSec: z.number().int().min(0).max(7200).default(0),
         customerId: z.number().int().positive().nullable().optional(),
@@ -668,6 +817,9 @@ export function createPublicVisitorTrackingRouter() {
         customerEmail: z.string().max(180).default(''),
         cartItemsCount: z.number().int().min(0).max(9999).optional(),
         cartTotalTtc: z.number().min(0).max(9999999).optional(),
+        cartItems: z.array(cartItemSnapshotSchema).max(40).optional(),
+        analyticsConsent: z.boolean().optional(),
+        details: z.string().max(400).optional(),
       })
       .safeParse(req.body);
 
@@ -676,26 +828,20 @@ export function createPublicVisitorTrackingRouter() {
     }
 
     try {
+      const settings = await getVisitorTrackerSettings(false);
+      if (!settings.enabled) {
+        return res.json({ ok: true, disabled: true });
+      }
       const d = parsed.data;
       const safePageType = ['home', 'product', 'category', 'cms', 'cart', 'checkout', 'search', 'contact', 'account'].includes(d.pageType)
         ? d.pageType
         : 'home';
-      const safeSource = ['direct', 'seo', 'marketplace', 'social', 'newsletter', 'other'].includes(d.source)
+      const safeSource = ['direct', 'seo', 'ads', 'marketplace', 'social', 'newsletter', 'referral', 'other'].includes(d.source)
         ? d.source
         : 'direct';
+      const legacySource = ['direct', 'seo', 'marketplace', 'social', 'newsletter', 'other'].includes(safeSource) ? safeSource : 'other';
 
-      await Promise.all([
-        db.insert(pageViews).values({
-          pageType: safePageType,
-          path: d.path.slice(0, 300),
-          pageTitle: d.pageTitle.slice(0, 240),
-          productId: d.productId ?? null,
-          categoryId: d.categoryId ?? null,
-          languageIso: d.languageIso.slice(0, 10).toLowerCase(),
-          source: safeSource,
-          sessionKey: d.sessionKey.slice(0, 80),
-          durationSec: d.durationSec,
-        }),
+      const tasks: Promise<any>[] = [
         recordVisitorEvent({
           req,
           sessionKey: d.sessionKey,
@@ -707,19 +853,45 @@ export function createPublicVisitorTrackingRouter() {
           languageIso: d.languageIso,
           source: safeSource,
           referrer: d.referrer,
+          landingUrl: d.landingUrl,
+          utmSource: d.utmSource,
+          utmMedium: d.utmMedium,
+          utmCampaign: d.utmCampaign,
+          behaviorStage: d.behaviorStage,
+          behaviorLabel: d.behaviorLabel,
           durationSec: d.durationSec,
           customerId: d.customerId ?? null,
           customerName: d.customerName,
           customerEmail: d.customerEmail,
           cartItemsCount: d.cartItemsCount,
           cartTotalTtc: d.cartTotalTtc,
+          cartItems: d.cartItems,
+          details: d.details,
           eventType: 'pageview',
         }),
-      ]);
+      ];
+
+      if (d.analyticsConsent !== false) {
+        tasks.push(
+          db.insert(pageViews).values({
+            pageType: safePageType,
+            path: d.path.slice(0, 300),
+            pageTitle: d.pageTitle.slice(0, 240),
+            productId: d.productId ?? null,
+            categoryId: d.categoryId ?? null,
+            languageIso: d.languageIso.slice(0, 10).toLowerCase(),
+            source: legacySource,
+            sessionKey: d.sessionKey.slice(0, 80),
+            durationSec: d.durationSec,
+          })
+        );
+      }
+
+      await Promise.all(tasks);
       res.status(201).json({ ok: true });
     } catch (err) {
       console.error('[track-view] error:', err);
-      res.status(500).json({ error: 'Erreur enregistrement visite.' });
+      res.status(500).json({ error: extractPgErrorMessage(err) });
     }
   });
 
@@ -733,12 +905,18 @@ export function createPublicVisitorTrackingRouter() {
         productId: z.number().int().positive().nullable().optional(),
         categoryId: z.number().int().positive().nullable().optional(),
         languageIso: z.string().max(10).default('fr'),
+        behaviorStage: z.string().max(60).optional(),
+        behaviorLabel: z.string().max(160).optional(),
         customerId: z.number().int().positive().nullable().optional(),
         customerName: z.string().max(140).default(''),
         customerEmail: z.string().max(180).default(''),
         cartItemsCount: z.number().int().min(0).max(9999).optional(),
         cartTotalTtc: z.number().min(0).max(9999999).optional(),
-        eventType: z.enum(['heartbeat', 'cart_update']).default('heartbeat'),
+        cartItems: z.array(cartItemSnapshotSchema).max(40).optional(),
+        exitPath: z.string().max(500).optional(),
+        isExit: z.boolean().optional(),
+        details: z.string().max(400).optional(),
+        eventType: z.enum(['heartbeat', 'cart_update', 'registering', 'checkout', 'paying', 'exit']).default('heartbeat'),
       })
       .safeParse(req.body);
 
@@ -747,6 +925,10 @@ export function createPublicVisitorTrackingRouter() {
     }
 
     try {
+      const settings = await getVisitorTrackerSettings(false);
+      if (!settings.enabled) {
+        return res.json({ ok: true, disabled: true });
+      }
       const d = parsed.data;
       await recordVisitorEvent({
         req,
@@ -757,17 +939,70 @@ export function createPublicVisitorTrackingRouter() {
         productId: d.productId ?? null,
         categoryId: d.categoryId ?? null,
         languageIso: d.languageIso,
+        behaviorStage: d.behaviorStage,
+        behaviorLabel: d.behaviorLabel,
         customerId: d.customerId ?? null,
         customerName: d.customerName,
         customerEmail: d.customerEmail,
         cartItemsCount: d.cartItemsCount,
         cartTotalTtc: d.cartTotalTtc,
+        cartItems: d.cartItems,
+        exitPath: d.exitPath,
+        isExit: d.isExit || d.eventType === 'exit',
+        details: d.details,
         eventType: d.eventType,
       });
       res.json({ ok: true });
-    } catch {
-      res.status(500).json({ error: 'Erreur heartbeat.' });
+    } catch (err) {
+      res.status(500).json({ error: extractPgErrorMessage(err) });
     }
+  });
+
+  // POST /api/storefront/track-exit — Compatible navigator.sendBeacon (JSON ou text/plain)
+  router.post('/track-exit', express.text({ type: '*/*', limit: '32kb' }), async (req, res) => {
+    try {
+      const settings = await getVisitorTrackerSettings(false);
+      if (!settings.enabled) return res.status(204).end();
+      const rawBody = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
+      const parsed = z
+        .object({
+          sessionKey: z.string().min(4).max(120),
+          path: z.string().max(300).default('/'),
+          pageTitle: z.string().max(240).default(''),
+          pageType: z.string().max(40).default('home'),
+          exitPath: z.string().max(500).default('/'),
+          behaviorStage: z.string().max(60).optional(),
+          behaviorLabel: z.string().max(160).optional(),
+          customerId: z.number().int().positive().nullable().optional(),
+          customerEmail: z.string().max(180).default(''),
+          cartItemsCount: z.number().int().min(0).max(9999).optional(),
+          cartTotalTtc: z.number().min(0).max(9999999).optional(),
+          details: z.string().max(400).optional(),
+        })
+        .safeParse(rawBody);
+      if (!parsed.success) return res.status(204).end();
+      const d = parsed.data;
+      await recordVisitorEvent({
+        req,
+        sessionKey: d.sessionKey,
+        pageType: d.pageType,
+        path: d.path,
+        pageTitle: d.pageTitle,
+        behaviorStage: d.behaviorStage,
+        behaviorLabel: d.behaviorLabel,
+        customerId: d.customerId ?? null,
+        customerEmail: d.customerEmail,
+        cartItemsCount: d.cartItemsCount,
+        cartTotalTtc: d.cartTotalTtc,
+        exitPath: d.exitPath || d.path,
+        isExit: true,
+        details: d.details || `Page de sortie : ${d.exitPath || d.path}`,
+        eventType: 'exit',
+      });
+    } catch {
+      // ignore beacon errors silently
+    }
+    res.status(204).end();
   });
 
   return router;
@@ -819,6 +1054,7 @@ export function createVisitorTrackingAdminRouter(
       return;
     }
     try {
+      await ensureVisitorTablesReady();
       const settings = await getVisitorTrackerSettings(false);
       const overrideWin = Number(req.query.windowSec);
       const windowSec = Number.isFinite(overrideWin) && overrideWin >= 15 && overrideWin <= 3600
@@ -837,7 +1073,7 @@ export function createVisitorTrackingAdminRouter(
         .select()
         .from(visitorActivityLogs)
         .orderBy(desc(visitorActivityLogs.createdAt))
-        .limit(40);
+        .limit(50);
 
       const humansOnline = onlineRows.filter((r) => r.visitorType === 'human');
       const botsOnline = onlineRows.filter((r) => r.visitorType !== 'human');
@@ -845,6 +1081,8 @@ export function createVisitorTrackingAdminRouter(
       const anonymousOnline = humansOnline.filter((r) => !r.customerId);
       const activeCarts = humansOnline.filter((r) => Number(r.cartItemsCount || 0) > 0);
       const activeCartsValueTtc = activeCarts.reduce((s, r) => s + Number(r.cartTotalTtc || 0), 0);
+      const registeringOnline = humansOnline.filter((r) => r.behaviorStage === 'registering' || r.behaviorStage === 'logging_in').length;
+      const payingOnline = humansOnline.filter((r) => ['checkout', 'paying', 'payment_module_redirect'].includes(r.behaviorStage)).length;
 
       // Today quick counters
       const startToday = new Date();
@@ -872,6 +1110,8 @@ export function createVisitorTrackingAdminRouter(
           botsOnline: botsOnline.length,
           activeCartsCount: activeCarts.length,
           activeCartsValueTtc: Number(activeCartsValueTtc.toFixed(2)),
+          registeringOnline,
+          payingOnline,
           totalSessionsToday: Number(todayStats?.totalSessionsToday || 0),
           humansToday: Number(todayStats?.humansToday || 0),
           botsToday: Number(todayStats?.botsToday || 0),
@@ -881,13 +1121,14 @@ export function createVisitorTrackingAdminRouter(
         recentEvents,
       });
     } catch (e: unknown) {
-      res.status(500).json({ error: e instanceof Error ? e.message : 'Erreur chargement visiteurs en direct.' });
+      res.status(500).json({ error: extractPgErrorMessage(e) });
     }
   });
 
   // GET /api/visitors/sessions — Historique filtrable + statistiques par période
   router.get('/visitors/sessions', async (req: AuthRequest, res) => {
     try {
+      await ensureVisitorTablesReady();
       const typeFilter = String(req.query.type || 'all'); // all | human | bot | customer | suspicious
       const period = String(req.query.period || '7d');
       const startDate = req.query.startDate ? String(req.query.startDate) : undefined;
@@ -978,7 +1219,7 @@ export function createVisitorTrackingAdminRouter(
         },
       });
     } catch (e: unknown) {
-      res.status(500).json({ error: e instanceof Error ? e.message : 'Erreur historique visiteurs.' });
+      res.status(500).json({ error: extractPgErrorMessage(e) });
     }
   });
 
@@ -989,6 +1230,7 @@ export function createVisitorTrackingAdminRouter(
       return res.status(400).json({ error: 'Identifiant session invalide.' });
     }
     try {
+      await ensureVisitorTablesReady();
       const [session] = await db.select().from(visitorSessions).where(eq(visitorSessions.id, id)).limit(1);
       if (!session) return res.status(404).json({ error: 'Session introuvable.' });
 
@@ -1021,13 +1263,14 @@ export function createVisitorTrackingAdminRouter(
 
       res.json({ session, customerDetails, history });
     } catch (e: unknown) {
-      res.status(500).json({ error: e instanceof Error ? e.message : 'Erreur chargement parcours visiteur.' });
+      res.status(500).json({ error: extractPgErrorMessage(e) });
     }
   });
 
   // GET /api/visitors/logs — Journaux bruts des passages pages & robots
   router.get('/visitors/logs', async (req: AuthRequest, res) => {
     try {
+      await ensureVisitorTablesReady();
       const typeFilter = String(req.query.type || 'all');
       const period = String(req.query.period || '7d');
       const startDate = req.query.startDate ? String(req.query.startDate) : undefined;
@@ -1052,7 +1295,8 @@ export function createVisitorTrackingAdminRouter(
           ilike(visitorActivityLogs.botName, pattern),
           ilike(visitorActivityLogs.path, pattern),
           ilike(visitorActivityLogs.pageTitle, pattern),
-          ilike(visitorActivityLogs.locationLabel, pattern)
+          ilike(visitorActivityLogs.locationLabel, pattern),
+          ilike(visitorActivityLogs.details, pattern)
         );
         if (searchOr) conds.push(searchOr);
       }
@@ -1063,7 +1307,7 @@ export function createVisitorTrackingAdminRouter(
 
       res.json({ logs });
     } catch (e: unknown) {
-      res.status(500).json({ error: e instanceof Error ? e.message : 'Erreur chargement logs visiteurs.' });
+      res.status(500).json({ error: extractPgErrorMessage(e) });
     }
   });
 

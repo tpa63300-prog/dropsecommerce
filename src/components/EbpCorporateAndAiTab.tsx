@@ -15,6 +15,7 @@ import {
 import type { AccountingEntry, BootstrapData } from '../types/erp.ts';
 import { formatEur } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 
 interface CorporateContractItem {
   id: string;
@@ -393,7 +394,7 @@ export const EbpCorporateAndAiTab: React.FC<{
                 <div>
                   <div className="font-semibold text-slate-900">{c.title}</div>
                   <div className="text-[11px] text-slate-500">
-                    {c.counterparty} · Échéance : <span className="font-mono">{c.renewalDate}</span>
+                    {c.counterparty} · Échéance : <span className="font-mono">{formatDateFr(c.renewalDate)}</span>
                     {c.amountEur > 0 ? ` · ${formatEur(c.amountEur)}/an` : ''}
                   </div>
                   {c.notes && <div className="text-[11px] text-slate-600 mt-0.5">{c.notes}</div>}

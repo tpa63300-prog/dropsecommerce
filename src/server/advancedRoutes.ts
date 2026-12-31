@@ -33,6 +33,7 @@ import {
   accountingFixedAssets,
 } from '../db/schema.ts';
 import { calculateFrenchMileageAllowance } from './totpUtils.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import {
   enforcePermission,
   hasPermission,
@@ -1063,7 +1064,7 @@ export function createAdvancedAdminRouter() {
         'period_lock',
         'accounting',
         s.data.closedUntil
-          ? `Période comptable verrouillée jusqu'au ${s.data.closedUntil}`
+          ? `Période comptable verrouillée jusqu'au ${formatDateFr(s.data.closedUntil)}`
           : 'Verrouillage de période comptable retiré par Super Admin'
       );
       res.json({ closedUntil: s.data.closedUntil });
@@ -1198,7 +1199,7 @@ export function createAdvancedAdminRouter() {
       const closedUntil = await getAccountingClosedUntil();
       if (closedUntil && s.data.entryDate <= closedUntil) {
         return res.status(409).json({
-          error: `Impossible de saisir une écriture au ${s.data.entryDate} : la période est clôturée jusqu'au ${closedUntil}.`,
+          error: `Impossible de saisir une écriture au ${formatDateFr(s.data.entryDate)} : la période est clôturée jusqu'au ${formatDateFr(closedUntil)}.`,
         });
       }
       const [row] = await db.insert(accountingEntries).values({
@@ -1248,7 +1249,7 @@ export function createAdvancedAdminRouter() {
       const closedUntil = await getAccountingClosedUntil();
       if (closedUntil && s.data.entryDate <= closedUntil) {
         return res.status(409).json({
-          error: `Période clôturée jusqu'au ${closedUntil} — saisie impossible à cette date.`,
+          error: `Période clôturée jusqu'au ${formatDateFr(closedUntil)} — saisie impossible à cette date.`,
         });
       }
       const journalCode = s.data.journalCode.trim().toUpperCase();
@@ -2996,7 +2997,7 @@ ${lineItemsXml}
         .where(eq(accountingLedgerItems.id, id));
       const senderName = comp?.companyName || 'Notre Société';
       const subject = `[Relance n°${nextCount}] Facture échue ${item.pieceRef} — ${remaining.toFixed(2)} €`;
-      const body = `Bonjour ${item.partyName},\n\nSauf erreur ou omission de notre part, la facture ${item.pieceRef} émise le ${item.issueDate} et arrivée à échéance le ${item.dueDate} reste impayée à hauteur de ${remaining.toFixed(2)} € TTC.\n\nNous vous remercions de bien vouloir procéder à son règlement dans les meilleurs délais par virement bancaire.\n\nRappel légal (Art. L441-10 Code de commerce) : tout retard de paiement entraîne de plein droit l'application d'une indemnité forfaitaire pour frais de recouvrement de 40 €.\n\nCordialement,\nService Comptabilité — ${senderName}`;
+      const body = `Bonjour ${item.partyName},\n\nSauf erreur ou omission de notre part, la facture ${item.pieceRef} émise le ${formatDateFr(item.issueDate)} et arrivée à échéance le ${formatDateFr(item.dueDate)} reste impayée à hauteur de ${remaining.toFixed(2)} € TTC.\n\nNous vous remercions de bien vouloir procéder à son règlement dans les meilleurs délais par virement bancaire.\n\nRappel légal (Art. L441-10 Code de commerce) : tout retard de paiement entraîne de plein droit l'application d'une indemnité forfaitaire pour frais de recouvrement de 40 €.\n\nCordialement,\nService Comptabilité — ${senderName}`;
       await logEmployeeAction(req, 'remind', 'accounting_ledger', `Relance n°${nextCount} générée pour ${item.pieceRef} (${item.partyName})`);
       res.json({ ok: true, reminderCount: nextCount, subject, body });
     } catch (e) {

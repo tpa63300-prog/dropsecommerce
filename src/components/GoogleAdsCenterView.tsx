@@ -32,6 +32,7 @@ import type {
 import { formatEur } from '../types/erp.ts';
 import type { DeleteRequest } from './ConfirmDeleteModal.tsx';
 import { apiFetch, getSimulatedEmployeeId } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import { auth } from '../lib/firebase.ts';
 
 interface Props {
@@ -2365,7 +2366,7 @@ export function GoogleAdsCenterView({
                           )}
                         </td>
                         <td className="py-2.5 px-2 font-mono tabular-nums text-slate-600">
-                          {pay.dueDate || '—'}
+                          {formatDateFr(pay.dueDate)}
                         </td>
                         <td className="py-2.5 px-2 text-slate-700">{pay.paymentMethod}</td>
                         <td className="py-2.5 px-2 text-right font-mono tabular-nums font-bold text-slate-900">
@@ -2382,7 +2383,7 @@ export function GoogleAdsCenterView({
                             }`}
                           >
                             {pay.status === 'paid'
-                              ? `Payé${pay.paidAt ? ` (${pay.paidAt})` : ''}`
+                              ? `Payé${pay.paidAt ? ` (${formatDateFr(pay.paidAt)})` : ''}`
                               : pay.status === 'overdue'
                                 ? 'En retard'
                                 : pay.status === 'scheduled'

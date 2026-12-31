@@ -10,6 +10,7 @@ import {
   Search,
   Truck,
 } from 'lucide-react';
+import { formatDateFr, formatDateTimeFr } from '../../lib/dateFormat.ts';
 
 interface TrackingResult {
   reference: string;
@@ -232,7 +233,7 @@ export const StorefrontTrackingPage: React.FC<Props> = ({
               <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-3">
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5" />
-                  Commandée le {new Date(result.createdAt).toLocaleDateString('fr-FR')}
+                  Commandée le {formatDateFr(result.createdAt)}
                 </span>
                 {result.destinationCity && (
                   <span className="inline-flex items-center gap-1">
@@ -343,7 +344,7 @@ export const StorefrontTrackingPage: React.FC<Props> = ({
                     <div className="font-bold text-slate-900">{ev.statusName}</div>
                     {ev.comment && <div className="text-slate-600 mt-0.5">{ev.comment}</div>}
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      {new Date(ev.createdAt).toLocaleString('fr-FR')}
+                      {formatDateTimeFr(ev.createdAt, '—', true)}
                     </div>
                   </div>
                 ))}

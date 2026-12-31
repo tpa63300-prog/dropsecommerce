@@ -12,6 +12,7 @@ import {
   MessageSquareText,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import { SortableTh, useTableSort } from './SortableTableHeader.tsx';
 import { DEFAULT_PDF_BLOCKS, resolvePdfTheme, type PdfBlockConfig } from '../lib/pdfThemes.ts';
 import type { BootstrapData, ErpDocument, Order } from '../types/erp.ts';
@@ -105,7 +106,7 @@ export function PrintableDocumentModal({
                 {DOCUMENT_TYPE_LABELS[doc.type] || doc.type}
               </div>
               <p className="text-base font-mono font-bold mt-1">{doc.number}</p>
-              <p className="text-xs opacity-80">Date : {String(doc.issueDate).slice(0, 10)}</p>
+              <p className="text-xs opacity-80">Date : {formatDateFr(doc.issueDate)}</p>
               {order && (
                 <p className="text-xs opacity-90">
                   Commande : <span className="font-mono font-semibold">{order.reference}</span>
@@ -857,7 +858,7 @@ export function DocumentsView({ data, onRefresh, notify, requestDelete, canWrite
                     <td className="px-4 py-2.5 text-slate-700">
                       {cust ? `${cust.firstName} ${cust.lastName}` : '—'}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-slate-600">{doc.issueDate}</td>
+                    <td className="px-4 py-2.5 font-mono text-slate-600">{formatDateFr(doc.issueDate)}</td>
                     <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-900">
                       {formatEur(doc.totalTtc)}
                     </td>

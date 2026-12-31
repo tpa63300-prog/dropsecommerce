@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { BootstrapData, ProductManual } from '../types/erp.ts';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 
 interface EmailItem {
   id: string;
@@ -301,7 +302,7 @@ export const SavEmailGmailPanel: React.FC<{
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="font-semibold text-slate-900 truncate">{folder === 'sent' ? m.to : m.from}</span>
                   <span className="text-[10px] text-slate-400 shrink-0">
-                    {new Date(m.date).toLocaleDateString('fr-FR')}
+                    {formatDateFr(m.date)}
                   </span>
                 </div>
                 <div className="text-xs font-medium text-slate-800 truncate mt-0.5">{m.subject}</div>

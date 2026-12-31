@@ -29,6 +29,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 import { RADIO_STATIONS } from '../lib/radioStations.ts';
 import type { BootstrapData, ErpModule } from '../types/erp.ts';
 import { SafeRichHtmlDisplay } from './RichHtmlEditor.tsx';
@@ -1595,7 +1596,7 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                                       <span className="text-[10px] text-slate-600 truncate">
                                         {firstOrd.supplierName} · <em>{firstOrd.statusLabel}</em>
                                         {firstOrd.expectedDeliveryAt
-                                          ? ` · est. ${new Date(firstOrd.expectedDeliveryAt).toLocaleDateString('fr-FR')}`
+                                          ? ` · est. ${formatDateFr(firstOrd.expectedDeliveryAt)}`
                                           : ''}
                                       </span>
                                     )}
@@ -3077,7 +3078,7 @@ export const TikTokLiveCenterPanel: React.FC<Props> = ({
                                           <span className="text-[9.5px] text-sky-200/80 truncate hidden sm:inline">
                                             {firstOrd.supplierName}
                                             {firstOrd.expectedDeliveryAt
-                                              ? ` · est. ${new Date(firstOrd.expectedDeliveryAt).toLocaleDateString('fr-FR')}`
+                                              ? ` · est. ${formatDateFr(firstOrd.expectedDeliveryAt)}`
                                               : ''}
                                           </span>
                                         )}

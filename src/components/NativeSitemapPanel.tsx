@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 
 interface NativeSitemapConfigState {
   includeProducts: boolean;
@@ -279,7 +280,7 @@ export const NativeSitemapPanel: React.FC<NativeSitemapPanelProps> = ({
             {cfg.gscSubmittedAt && (
               <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5 inline-flex items-center gap-1">
                 <CheckCircle2 className="w-3 h-3" />
-                Soumis le {new Date(cfg.gscSubmittedAt).toLocaleDateString('fr-FR')}
+                Soumis le {formatDateFr(cfg.gscSubmittedAt)}
               </span>
             )}
           </div>

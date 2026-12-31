@@ -2452,6 +2452,16 @@ export const accountingFixedAssets = pgTable('accounting_fixed_assets', {
 // ============================================================================
 // VISITEURS EN LIGNE & ROBOTS (Temps réel, Clients, IP, Géolocalisation & Historique)
 // ============================================================================
+export interface VisitorCartItemSnapshot {
+  productId: number;
+  variantId?: number | null;
+  sku: string;
+  name: string;
+  variantLabel?: string;
+  qty: number;
+  unitPriceTtc: number;
+}
+
 export const visitorSessions = pgTable('visitor_sessions', {
   id: serial('id').primaryKey(),
   sessionKey: text('session_key').notNull().unique(),
@@ -2476,14 +2486,23 @@ export const visitorSessions = pgTable('visitor_sessions', {
   languageIso: text('language_iso').notNull().default('fr'),
   source: text('source').notNull().default('direct'),
   referrer: text('referrer').notNull().default(''),
+  landingUrl: text('landing_url').notNull().default(''),
+  utmSource: text('utm_source').notNull().default(''),
+  utmMedium: text('utm_medium').notNull().default(''),
+  utmCampaign: text('utm_campaign').notNull().default(''),
   entryPath: text('entry_path').notNull().default('/'),
   currentPath: text('current_path').notNull().default('/'),
   currentPageTitle: text('current_page_title').notNull().default(''),
   currentPageType: text('current_page_type').notNull().default('home'),
   currentProductId: integer('current_product_id'),
+  behaviorStage: text('behavior_stage').notNull().default('browsing'), // browsing | viewing_product | cart | registering | logging_in | checkout | paying | payment_module_redirect | order_confirmed
+  behaviorLabel: text('behavior_label').notNull().default(''),
   pageViewsCount: integer('page_views_count').notNull().default(1),
   cartItemsCount: integer('cart_items_count').notNull().default(0),
   cartTotalTtc: doublePrecision('cart_total_ttc').notNull().default(0),
+  cartItemsJson: jsonb('cart_items_json').$type<VisitorCartItemSnapshot[]>().notNull().default([]),
+  exitPath: text('exit_path').notNull().default(''),
+  exitedAt: timestamp('exited_at'),
   firstSeenAt: timestamp('first_seen_at').defaultNow().notNull(),
   lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
 }, (t) => [
@@ -2513,7 +2532,8 @@ export const visitorActivityLogs = pgTable('visitor_activity_logs', {
   userAgent: text('user_agent').notNull().default(''),
   deviceType: text('device_type').notNull().default('desktop'),
   durationSec: integer('duration_sec').notNull().default(0),
-  eventType: text('event_type').notNull().default('pageview'), // pageview | heartbeat | cart_update | bot_hit
+  eventType: text('event_type').notNull().default('pageview'), // pageview | heartbeat | cart_update | registering | checkout | paying | exit | bot_hit
+  details: text('details').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 }, (t) => [
   index('idx_visitor_logs_created').on(t.createdAt),

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SafeRichHtmlDisplay } from './RichHtmlEditor.tsx';
 import { stripHtmlToText } from '../lib/htmlSanitizer.ts';
 import {
@@ -116,6 +116,7 @@ import {
   type Promotion,
 } from '../types/erp.ts';
 import { findCurrency, formatMoney } from '../lib/currency.ts';
+import { formatDateFr } from '../lib/dateFormat.ts';
 
 interface StorefrontProduct {
   id: number;
@@ -566,107 +567,20 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
   // Consentement CMP RGPD (bloque les statistiques jusqu'à acceptation explicite)
   const [cmpForceOpen, setCmpForceOpen] = useState(false);
   const [cookieConsentTick, setCookieConsentTick] = useState(0);
+  const [visitorTrackerEnabled, setVisitorTrackerEnabled] = useState(false);
 
-  // Suivi réel des pages visitées (Statistiques Pro 360°) — conditionné au consentement Cookies Statistiques (RGPD)
-  useEffect(() => {
-    if (!catalog || route.page === 'unsubscribe') return;
-    if (!hasCookieConsent('analytics')) return;
-    let sessionKey = '';
+  const getStorefrontSessionKey = useCallback((): string => {
     try {
-      sessionKey = sessionStorage.getItem('erp_sf_sid') || '';
+      let sessionKey = sessionStorage.getItem('erp_sf_sid') || '';
       if (!sessionKey) {
         sessionKey = `sf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
         sessionStorage.setItem('erp_sf_sid', sessionKey);
       }
+      return sessionKey;
     } catch {
-      sessionKey = `sf_${Date.now().toString(36)}`;
+      return `sf_${Date.now().toString(36)}`;
     }
-
-    let pageType: 'home' | 'product' | 'category' | 'cms' | 'cart' | 'contact' | 'account' = 'home';
-    let viewPath = '/';
-    let pageTitle = catalog.company?.tradeName || catalog.company?.companyName || 'Accueil boutique';
-    let productId: number | null = null;
-    let categoryId: number | null = null;
-
-    if (route.page === 'product') {
-      pageType = 'product';
-      productId = route.productId;
-      const prod = catalog.products.find((p) => p.id === route.productId);
-      viewPath = prod?.slug ? `/produit/${prod.slug}` : `/produit/${route.productId}`;
-      pageTitle = prod?.name || `Produit #${route.productId}`;
-    } else if (route.page === 'category') {
-      pageType = 'category';
-      categoryId = route.categoryId;
-      const cat = route.categoryId ? catalog.categories.find((c) => c.id === route.categoryId) : null;
-      viewPath = cat?.slug ? `/categorie/${cat.slug}` : '/catalogue';
-      pageTitle = cat?.name || 'Tout le catalogue';
-    } else if (route.page === 'brand') {
-      pageType = 'category';
-      const br = catalog.brands.find((b) => b.id === route.brandId);
-      viewPath = br?.slug ? `/marque/${br.slug}` : `/marque/${route.brandId}`;
-      pageTitle = br ? `Marque ${br.name}` : 'Marque';
-    } else if (route.page === 'facet') {
-      pageType = 'category';
-      viewPath = `/selection/${route.slug}`;
-      pageTitle = `Sélection ${route.slug}`;
-    } else if (route.page === 'promotions') {
-      pageType = 'category';
-      viewPath = '/promotions';
-      pageTitle = 'Promotions & Offres';
-    } else if (route.page === 'cms') {
-      pageType = 'cms';
-      const pg = catalog.cmsPages.find((p) => p.slug === route.slug);
-      viewPath = `/page/${route.slug}`;
-      pageTitle = pg?.title || route.slug;
-    } else if (route.page === 'cart') {
-      pageType = 'cart';
-      viewPath = '/panier';
-      pageTitle = 'Panier & Commande';
-    } else if (route.page === 'contact') {
-      pageType = 'contact';
-      viewPath = '/contact';
-      pageTitle = 'Contact & SAV';
-    } else if (route.page === 'tracking') {
-      pageType = 'contact';
-      viewPath = '/suivi-colis';
-      pageTitle = 'Suivi de colis';
-    } else if (route.page === 'compare') {
-      pageType = 'category';
-      viewPath = '/comparateur';
-      pageTitle = 'Comparateur produits';
-    } else if (route.page === 'gift_cards') {
-      pageType = 'category';
-      viewPath = '/cartes-cadeaux';
-      pageTitle = 'e-Cartes cadeaux';
-    } else if (route.page === 'account') {
-      pageType = 'account';
-      viewPath = '/mon-compte';
-      pageTitle = 'Espace client';
-    }
-
-    const ref = typeof document !== 'undefined' ? document.referrer.toLowerCase() : '';
-    const source =
-      ref.includes('google.') || ref.includes('bing.') || ref.includes('duckduckgo.')
-        ? 'seo'
-        : ref.includes('facebook.') || ref.includes('instagram.') || ref.includes('tiktok.')
-          ? 'social'
-          : 'direct';
-
-    void fetch('/api/storefront/track-view', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        pageType,
-        path: viewPath,
-        pageTitle,
-        productId,
-        categoryId,
-        languageIso: lang || 'fr',
-        source,
-        sessionKey,
-      }),
-    }).catch(() => {});
-  }, [route, catalog, lang, cookieConsentTick]);
+  }, []);
 
   // Cart persisted in localStorage
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -960,6 +874,324 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
   });
   const [savingAccountProfile, setSavingAccountProfile] = useState(false);
 
+  // Télémétrie complète Visiteurs en ligne (source, lien référant, panier détaillé, inscription, tunnel paiement, page de sortie)
+  const buildTrackingSnapshot = useCallback(() => {
+    if (!catalog) return null;
+    const sessionKey = getStorefrontSessionKey();
+
+    let pageType: 'home' | 'product' | 'category' | 'cms' | 'cart' | 'checkout' | 'contact' | 'account' = 'home';
+    let viewPath = '/';
+    let pageTitle = catalog.company?.tradeName || catalog.company?.companyName || 'Accueil boutique';
+    let productId: number | null = null;
+    let categoryId: number | null = null;
+
+    if (route.page === 'product') {
+      pageType = 'product';
+      productId = route.productId;
+      const prod = catalog.products.find((p) => p.id === route.productId);
+      viewPath = prod?.slug ? `/produit/${prod.slug}` : `/produit/${route.productId}`;
+      pageTitle = prod?.name || `Produit #${route.productId}`;
+    } else if (route.page === 'category') {
+      pageType = 'category';
+      categoryId = route.categoryId;
+      const cat = route.categoryId ? catalog.categories.find((c) => c.id === route.categoryId) : null;
+      viewPath = cat?.slug ? `/categorie/${cat.slug}` : '/catalogue';
+      pageTitle = cat?.name || 'Tout le catalogue';
+    } else if (route.page === 'brand') {
+      pageType = 'category';
+      const br = catalog.brands.find((b) => b.id === route.brandId);
+      viewPath = br?.slug ? `/marque/${br.slug}` : `/marque/${route.brandId}`;
+      pageTitle = br ? `Marque ${br.name}` : 'Marque';
+    } else if (route.page === 'facet') {
+      pageType = 'category';
+      viewPath = `/selection/${route.slug}`;
+      pageTitle = `Sélection ${route.slug}`;
+    } else if (route.page === 'promotions') {
+      pageType = 'category';
+      viewPath = '/promotions';
+      pageTitle = 'Promotions & Offres';
+    } else if (route.page === 'cms') {
+      pageType = 'cms';
+      const pg = catalog.cmsPages.find((p) => p.slug === route.slug);
+      viewPath = `/page/${route.slug}`;
+      pageTitle = pg?.title || route.slug;
+    } else if (route.page === 'cart') {
+      pageType = pendingPartnerPayment || checkoutBusy || selectedPaymentCode ? 'checkout' : 'cart';
+      viewPath = pendingPartnerPayment ? `/paiement/${pendingPartnerPayment.paymentMethodCode}` : '/panier';
+      pageTitle = pendingPartnerPayment
+        ? `Paiement ${pendingPartnerPayment.paymentMethodName}`
+        : 'Panier & Commande';
+    } else if (route.page === 'contact') {
+      pageType = 'contact';
+      viewPath = '/contact';
+      pageTitle = 'Contact & SAV';
+    } else if (route.page === 'tracking') {
+      pageType = 'contact';
+      viewPath = '/suivi-colis';
+      pageTitle = 'Suivi de colis';
+    } else if (route.page === 'compare') {
+      pageType = 'category';
+      viewPath = '/comparateur';
+      pageTitle = 'Comparateur produits';
+    } else if (route.page === 'gift_cards') {
+      pageType = 'category';
+      viewPath = '/cartes-cadeaux';
+      pageTitle = 'e-Cartes cadeaux';
+    } else if (route.page === 'account') {
+      pageType = 'account';
+      viewPath = '/mon-compte';
+      pageTitle = portalAuthTab === 'register' && !portalData ? 'Inscription client' : 'Espace client';
+    }
+
+    const cartItems = cart.map((item) => {
+      const prod = catalog.products.find((p) => p.id === item.productId);
+      const variant = prod && item.variantId ? prod.variants.find((v) => v.id === item.variantId) : null;
+      const unitPriceTtc = Number(variant?.salePriceTtc ?? prod?.salePriceTtc ?? 0);
+      return {
+        productId: item.productId,
+        variantId: item.variantId,
+        sku: variant?.sku || prod?.sku || '',
+        name: prod?.name || `Produit #${item.productId}`,
+        variantLabel: variant?.label || undefined,
+        qty: item.quantity,
+        unitPriceTtc,
+      };
+    });
+    const cartItemsCount = cartItems.reduce((s, it) => s + it.qty, 0);
+    const cartTotalTtc = Number(cartItems.reduce((s, it) => s + it.unitPriceTtc * it.qty, 0).toFixed(2));
+
+    let behaviorStage = 'browsing';
+    let behaviorLabel = 'Navigation sur la boutique';
+    if (pendingPartnerPayment) {
+      behaviorStage = 'payment_module_redirect';
+      behaviorLabel = `Module de paiement (${pendingPartnerPayment.paymentMethodName})`;
+    } else if (orderConfirmation) {
+      behaviorStage = 'order_confirmed';
+      behaviorLabel = `Commande confirmée (${orderConfirmation.reference})`;
+    } else if (checkoutBusy) {
+      behaviorStage = 'paying';
+      behaviorLabel = `Paiement en cours (${selectedPaymentCode || 'validation'})`;
+    } else if (route.page === 'cart' && cartItemsCount > 0) {
+      if (checkoutMode === 'account' || checkoutForm.createAccountPassword.trim().length > 0) {
+        behaviorStage = 'registering';
+        behaviorLabel = 'Panier : inscription / création compte';
+      } else if (selectedPaymentCode) {
+        behaviorStage = 'paying';
+        behaviorLabel = `Choix paiement (${selectedPaymentCode})`;
+      } else if (checkoutForm.email.trim() || checkoutForm.address1.trim()) {
+        behaviorStage = 'checkout';
+        behaviorLabel = 'Tunnel de commande (coordonnées / livraison)';
+      } else {
+        behaviorStage = 'cart';
+        behaviorLabel = `Consulte le panier (${cartItemsCount} art.)`;
+      }
+    } else if (route.page === 'account' && !portalData) {
+      if (portalAuthTab === 'register') {
+        behaviorStage = 'registering';
+        behaviorLabel = "En train de s'inscrire (nouveau compte)";
+      } else {
+        behaviorStage = 'logging_in';
+        behaviorLabel = 'Connexion à l’espace client';
+      }
+    } else if (route.page === 'product') {
+      behaviorStage = 'viewing_product';
+      behaviorLabel = `Consulte : ${pageTitle}`;
+    } else if (route.page === 'category') {
+      behaviorLabel = `Explore : ${pageTitle}`;
+    }
+
+    const rawReferrer = typeof document !== 'undefined' ? document.referrer || '' : '';
+    const refLow = rawReferrer.toLowerCase();
+    const searchParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+    const utmSource = searchParams.get('utm_source') || '';
+    const utmMedium = searchParams.get('utm_medium') || '';
+    const utmCampaign = searchParams.get('utm_campaign') || '';
+    const hasGclid = searchParams.has('gclid');
+    const hasFbclid = searchParams.has('fbclid');
+    const hasTtclid = searchParams.has('ttclid');
+
+    let source = 'direct';
+    if (hasGclid || utmMedium.toLowerCase().includes('cpc') || utmMedium.toLowerCase().includes('ads')) {
+      source = 'ads';
+    } else if (utmMedium.toLowerCase() === 'email' || utmSource.toLowerCase().includes('newsletter')) {
+      source = 'newsletter';
+    } else if (
+      hasFbclid ||
+      hasTtclid ||
+      refLow.includes('facebook.') ||
+      refLow.includes('instagram.') ||
+      refLow.includes('tiktok.') ||
+      refLow.includes('pinterest.') ||
+      refLow.includes('linkedin.') ||
+      refLow.includes('t.co') ||
+      utmSource.toLowerCase().match(/facebook|instagram|tiktok|social/)
+    ) {
+      source = 'social';
+    } else if (refLow.includes('google.') || refLow.includes('bing.') || refLow.includes('duckduckgo.') || refLow.includes('qwant.') || refLow.includes('yahoo.')) {
+      source = 'seo';
+    } else if (refLow.includes('amazon.') || refLow.includes('cdiscount.') || refLow.includes('ebay.') || refLow.includes('fnac.')) {
+      source = 'marketplace';
+    } else if (rawReferrer && typeof window !== 'undefined' && !refLow.startsWith(window.location.origin.toLowerCase())) {
+      source = 'referral';
+    } else if (utmSource) {
+      source = 'other';
+    }
+
+    const customerId = portalData?.customer?.id ?? null;
+    const customerName = portalData?.customer
+      ? `${portalData.customer.firstName} ${portalData.customer.lastName}`.trim()
+      : `${checkoutForm.firstName || registerForm.firstName} ${checkoutForm.lastName || registerForm.lastName}`.trim();
+    const customerEmail =
+      portalData?.customer?.email ||
+      checkoutForm.email.trim() ||
+      registerForm.email.trim() ||
+      '';
+
+    return {
+      sessionKey,
+      pageType,
+      path: viewPath,
+      pageTitle,
+      productId,
+      categoryId,
+      languageIso: lang || 'fr',
+      source,
+      referrer: rawReferrer,
+      landingUrl: typeof window !== 'undefined' ? window.location.href : '',
+      utmSource,
+      utmMedium,
+      utmCampaign,
+      behaviorStage,
+      behaviorLabel,
+      customerId,
+      customerName,
+      customerEmail,
+      cartItemsCount,
+      cartTotalTtc,
+      cartItems,
+      exitPath: pendingPartnerPayment?.partnerRedirectUrl || '',
+      analyticsConsent: hasCookieConsent('analytics'),
+    };
+  }, [
+    catalog,
+    getStorefrontSessionKey,
+    route,
+    lang,
+    cart,
+    portalData,
+    portalAuthTab,
+    checkoutMode,
+    checkoutForm.firstName,
+    checkoutForm.lastName,
+    checkoutForm.email,
+    checkoutForm.address1,
+    checkoutForm.createAccountPassword,
+    registerForm.firstName,
+    registerForm.lastName,
+    registerForm.email,
+    selectedPaymentCode,
+    checkoutBusy,
+    pendingPartnerPayment,
+    orderConfirmation,
+  ]);
+
+  const latestTelemetryRef = useRef<ReturnType<typeof buildTrackingSnapshot>>(null);
+  latestTelemetryRef.current = buildTrackingSnapshot();
+
+  // 1) Pageview à chaque changement de page/langue (uniquement si le suivi Visiteurs en ligne est activé)
+  useEffect(() => {
+    if (!catalog || !visitorTrackerEnabled || route.page === 'unsubscribe') return;
+    const snap = latestTelemetryRef.current;
+    if (!snap) return;
+    void fetch('/api/storefront/track-view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(snap),
+    }).catch(() => {});
+  }, [route, catalog, visitorTrackerEnabled, lang, cookieConsentTick]);
+
+  // 2) Événement temps réel sur changement de panier, inscription, tunnel paiement ou client connecté
+  const cartFingerprint = cart.map((c) => `${c.productId}:${c.variantId ?? 'b'}:${c.quantity}`).join('|');
+  const currentStageKey = `${pendingPartnerPayment?.paymentMethodCode || ''}|${checkoutBusy ? 1 : 0}|${selectedPaymentCode}|${checkoutMode}|${portalAuthTab}|${portalData?.customer?.id || ''}|${orderConfirmation?.reference || ''}`;
+  const prevCartFpRef = useRef(cartFingerprint);
+  const prevStageKeyRef = useRef(currentStageKey);
+
+  useEffect(() => {
+    if (!catalog || !visitorTrackerEnabled || route.page === 'unsubscribe') return;
+    const cartChanged = prevCartFpRef.current !== cartFingerprint;
+    const stageChanged = prevStageKeyRef.current !== currentStageKey;
+    prevCartFpRef.current = cartFingerprint;
+    prevStageKeyRef.current = currentStageKey;
+    if (!cartChanged && !stageChanged) return;
+
+    const snap = latestTelemetryRef.current;
+    if (!snap) return;
+    const eventType = cartChanged
+      ? 'cart_update'
+      : snap.behaviorStage === 'registering'
+        ? 'registering'
+        : snap.behaviorStage === 'paying' || snap.behaviorStage === 'payment_module_redirect'
+          ? 'paying'
+          : snap.behaviorStage === 'checkout'
+            ? 'checkout'
+            : 'heartbeat';
+
+    void fetch('/api/storefront/track-heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...snap,
+        eventType,
+        details: cartChanged
+          ? `Panier mis à jour (${snap.cartItemsCount} article(s), ${snap.cartTotalTtc.toFixed(2)} € TTC)`
+          : snap.behaviorLabel,
+      }),
+    }).catch(() => {});
+  }, [catalog, visitorTrackerEnabled, route.page, cartFingerprint, currentStageKey]);
+
+  // 3) Heartbeat continu + enregistrement automatique de la page de sortie (pagehide / beforeunload)
+  useEffect(() => {
+    if (!catalog || !visitorTrackerEnabled || route.page === 'unsubscribe') return;
+    const timer = setInterval(() => {
+      const snap = latestTelemetryRef.current;
+      if (!snap) return;
+      void fetch('/api/storefront/track-heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...snap, eventType: 'heartbeat' }),
+      }).catch(() => {});
+    }, 20000);
+
+    const handleExit = () => {
+      const snap = latestTelemetryRef.current;
+      if (!snap || typeof navigator === 'undefined' || !navigator.sendBeacon) return;
+      const exitTarget = snap.exitPath || snap.path;
+      const payload = JSON.stringify({
+        sessionKey: snap.sessionKey,
+        path: snap.path,
+        pageTitle: snap.pageTitle,
+        pageType: snap.pageType,
+        exitPath: exitTarget,
+        behaviorStage: snap.behaviorStage,
+        behaviorLabel: snap.behaviorLabel,
+        customerId: snap.customerId,
+        customerEmail: snap.customerEmail,
+        cartItemsCount: snap.cartItemsCount,
+        cartTotalTtc: snap.cartTotalTtc,
+        details: `Sortie du site depuis ${exitTarget}`,
+      });
+      navigator.sendBeacon('/api/storefront/track-exit', new Blob([payload], { type: 'text/plain' }));
+    };
+
+    window.addEventListener('pagehide', handleExit);
+    window.addEventListener('beforeunload', handleExit);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', handleExit);
+      window.removeEventListener('beforeunload', handleExit);
+    };
+  }, [catalog, visitorTrackerEnabled, route.page]);
+
   // Live Admin Drag & Drop Layout Editor State
   const [liveEditMode, setLiveEditMode] = useState(false);
   const [liveEditTab, setLiveEditTab] = useState<'header' | 'nav' | 'home' | 'product' | 'footer'>('header');
@@ -1101,13 +1333,22 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
     (async () => {
       setLoading(true);
       try {
-        const [res, revRes] = await Promise.all([
+        const [res, revRes, trackerCfgRes] = await Promise.all([
           fetch('/api/storefront/catalog'),
           fetch('/api/storefront/reviews').catch(() => null),
+          fetch('/api/storefront/tracker-config').catch(() => null),
         ]);
         if (!res.ok) throw new Error('Impossible de charger la boutique.');
         const data: StorefrontCatalogPayload = await res.json();
         if (!active) return;
+        if (trackerCfgRes && trackerCfgRes.ok) {
+          const trackerCfg = await trackerCfgRes.json().catch(() => null);
+          if (trackerCfg && active) {
+            setVisitorTrackerEnabled(trackerCfg.enabled !== false);
+          }
+        } else if (active) {
+          setVisitorTrackerEnabled(true);
+        }
         setCatalog(data);
         if (revRes && revRes.ok) {
           const revJson = await revRes.json().catch(() => null);
@@ -3183,7 +3424,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                     <div className="font-mono font-bold text-slate-900">
                       {r.rmaNumber}{' '}
                       <span className="font-sans font-normal text-[11px] text-slate-500">
-                        · {new Date(r.createdAt).toLocaleDateString('fr-FR')}
+                        · {formatDateFr(r.createdAt)}
                       </span>
                     </div>
                     <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${st.cls}`}>
@@ -3835,7 +4076,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
               </div>
               {promo && promo.showEndDate && promo.endDate && (
                 <span className="text-[10px]" style={{ color: theme.promoColor }}>
-                  Jusqu’au {new Date(promo.endDate).toLocaleDateString('fr-FR')}
+                  Jusqu’au {formatDateFr(promo.endDate)}
                 </span>
               )}
             </div>
@@ -4192,7 +4433,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
             </span>
             {promo.showEndDate && promo.endDate && (
               <span className="font-normal opacity-90">
-                · Fin le {new Date(promo.endDate).toLocaleDateString('fr-FR')}
+                · Fin le {formatDateFr(promo.endDate)}
               </span>
             )}
           </div>
@@ -5596,7 +5837,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                         <div className="text-xs opacity-90">
                           {promoBanner.badgeText}
                           {promoBanner.showEndDate && promoBanner.endDate
-                            ? ` · Valable jusqu’au ${new Date(promoBanner.endDate).toLocaleDateString('fr-FR')}`
+                            ? ` · Valable jusqu’au ${formatDateFr(promoBanner.endDate)}`
                             : ''}
                         </div>
                       </div>
@@ -6342,7 +6583,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                         <div className="text-xs" style={{ color: theme.mutedColor }}>
                           Réduction : <strong>-{pr.discountValue}{pr.discountType === 'percentage' ? '%' : '€'}</strong>
                           {pr.minOrderTtc > 0 ? ` · Dès ${formatEur(pr.minOrderTtc)}` : ''}
-                          {pr.showEndDate && pr.endDate ? ` · Fin le ${new Date(pr.endDate).toLocaleDateString('fr-FR')}` : ''}
+                          {pr.showEndDate && pr.endDate ? ` · Fin le ${formatDateFr(pr.endDate)}` : ''}
                         </div>
                       </div>
                       {pr.code ? (
@@ -6534,7 +6775,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                                     )}
                                   </div>
                                   <span className="text-[11px]" style={{ color: theme.mutedColor }}>
-                                    {new Date(rev.createdAt).toLocaleDateString('fr-FR')}
+                                    {formatDateFr(rev.createdAt)}
                                   </span>
                                 </div>
                                 {rev.title && (
@@ -6746,6 +6987,28 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                         href={pendingPartnerPayment.partnerRedirectUrl}
                         target="_top"
                         rel="noopener noreferrer"
+                        onClick={() => {
+                          const snap = latestTelemetryRef.current;
+                          if (snap) {
+                            const payload = JSON.stringify({
+                              sessionKey: snap.sessionKey,
+                              path: snap.path,
+                              pageTitle: `Sortie vers ${pendingPartnerPayment.paymentMethodName}`,
+                              pageType: 'checkout',
+                              exitPath: pendingPartnerPayment.partnerRedirectUrl,
+                              behaviorStage: 'payment_module_redirect',
+                              behaviorLabel: `Redirection paiement : ${pendingPartnerPayment.paymentMethodName}`,
+                              customerId: snap.customerId,
+                              customerEmail: snap.customerEmail || pendingPartnerPayment.email,
+                              cartItemsCount: snap.cartItemsCount,
+                              cartTotalTtc: snap.cartTotalTtc,
+                              details: `Sortie vers module de paiement ${pendingPartnerPayment.paymentMethodName} (${pendingPartnerPayment.partnerRedirectUrl})`,
+                            });
+                            if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
+                              navigator.sendBeacon('/api/storefront/track-exit', new Blob([payload], { type: 'text/plain' }));
+                            }
+                          }
+                        }}
                         className="flex-1 py-3 px-4 text-xs font-bold rounded text-white flex items-center justify-center gap-2 text-center"
                         style={{ backgroundColor: '#059669' }}
                       >
@@ -8363,7 +8626,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                               Commande {guestTrackResult.order.reference}
                             </div>
                             <div className="text-[11px] text-slate-500">
-                              Passée le {new Date(guestTrackResult.order.createdAt).toLocaleDateString('fr-FR')} · Client :{' '}
+                              Passée le {formatDateFr(guestTrackResult.order.createdAt)} · Client :{' '}
                               {guestTrackResult.customerSummary.firstName} {guestTrackResult.customerSummary.lastName}
                             </div>
                           </div>
@@ -9039,7 +9302,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                           <div>
                             <div className="font-bold font-mono text-sm">{ord.reference}</div>
                             <div className="text-xs" style={{ color: theme.mutedColor }}>
-                              Passée le {new Date(ord.createdAt).toLocaleDateString('fr-FR')} · Total : <strong>{formatEur(ord.totalTtc)}</strong>
+                              Passée le {formatDateFr(ord.createdAt)} · Total : <strong>{formatEur(ord.totalTtc)}</strong>
                               {ord.discountTtc > 0 ? ` (Remise -${formatEur(ord.discountTtc)})` : ''}
                             </div>
                           </div>
@@ -9093,7 +9356,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                                       {dl.expiresAt
                                         ? dl.isExpired
                                           ? 'Lien expiré'
-                                          : `Disponible jusqu’au ${new Date(dl.expiresAt).toLocaleDateString('fr-FR')}`
+                                          : `Disponible jusqu’au ${formatDateFr(dl.expiresAt)}`
                                         : 'Sans date d’expiration'}
                                     </div>
                                   </div>
@@ -9503,7 +9766,7 @@ export const StorefrontView: React.FC<StorefrontViewProps> = ({
                         <option value="">— Question générale (sans commande spécifique) —</option>
                         {portalData.orders.map((o) => (
                           <option key={o.id} value={o.id}>
-                            {o.reference} — {new Date(o.createdAt).toLocaleDateString('fr-FR')} ({formatEur(o.totalTtc)})
+                            {o.reference} — {formatDateFr(o.createdAt)} ({formatEur(o.totalTtc)})
                           </option>
                         ))}
                       </select>

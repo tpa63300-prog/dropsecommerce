@@ -1,5 +1,6 @@
 import React from 'react';
 import { Sparkles, CheckCircle2, PackageCheck, Shield, X } from 'lucide-react';
+import { formatDateFr } from '../lib/dateFormat.ts';
 
 export interface SoftwareUpdateNoticePayload {
   id: string;
@@ -151,7 +152,7 @@ export const SoftwareUpdateInfoModal: React.FC<SoftwareUpdateInfoModalProps> = (
             </button>
           ) : (
             <span className="text-[11px] text-slate-400">
-              {notice.appliedAt ? `Appliquée le ${new Date(notice.appliedAt).toLocaleDateString('fr-FR')}` : ''}
+              {notice.appliedAt ? `Appliquée le ${formatDateFr(notice.appliedAt)}` : ''}
             </span>
           )}
           <button

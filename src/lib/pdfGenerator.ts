@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { formatDateFr } from './dateFormat.ts';
 import type { ManualLangContent, ProductManual } from '../types/erp.ts';
 
 /**
@@ -747,7 +748,7 @@ export function downloadOfficialOrderDocumentPdf(params: OfficialOrderDocumentPd
   doc.text(`N° ${params.docNumber}`, m, 20.5);
   doc.setFontSize(8.5);
   doc.text(
-    `Date d’émission : ${new Date(params.issueDate || params.order.createdAt).toLocaleDateString('fr-FR')}   |   Commande : ${params.order.reference}`,
+    `Date d’émission : ${formatDateFr(params.issueDate || params.order.createdAt)}   |   Commande : ${params.order.reference}`,
     m,
     26.5
   );

@@ -24,6 +24,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { formatDateFr, formatDateTimeFr } from '../lib/dateFormat.ts';
 import type {
   BootstrapData,
   ErpModule,
@@ -876,7 +877,7 @@ export const SavCenterView: React.FC<SavCenterViewProps> = ({
                       >
                         <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1">
                           <span className="font-semibold text-slate-800">{m.senderName}</span>
-                          <span>{new Date(m.createdAt).toLocaleString('fr-FR')}</span>
+                          <span>{formatDateTimeFr(m.createdAt)}</span>
                         </div>
                         <p className="text-slate-800 whitespace-pre-wrap leading-relaxed">{m.body}</p>
                       </div>
@@ -1270,7 +1271,7 @@ export const SavCenterView: React.FC<SavCenterViewProps> = ({
                       </td>
                       <td className="py-3 px-4">{WARRANTY_TYPE_LABELS[w.warrantyType]}</td>
                       <td className="py-3 px-4 font-mono text-[11px] tabular-nums">
-                        {w.startDate} → <strong>{w.endDate}</strong>
+                        {formatDateFr(w.startDate)} → <strong>{formatDateFr(w.endDate)}</strong>
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums">
                         {w.extensionPriceEur > 0 ? formatEur(w.extensionPriceEur) : 'Incluse'}
