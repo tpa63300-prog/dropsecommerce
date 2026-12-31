@@ -8,6 +8,7 @@ import {
   BellRing,
   Blocks,
   PackageCheck,
+  PackagePlus,
   Users,
 } from 'lucide-react';
 import type { BootstrapData } from '../types/erp.ts';
@@ -18,6 +19,7 @@ import { AiAssistantView } from './AiAssistantView.tsx';
 import { AbandonedCartsAdminPanel } from './AbandonedCartsAdminPanel.tsx';
 import { StockAlertsAdminPanel } from './StockAlertsAdminPanel.tsx';
 import { WavePickingTab } from './WavePickingTab.tsx';
+import { ShippingLabelsTab } from './ShippingLabelsTab.tsx';
 import { OnlineVisitorsTab } from './OnlineVisitorsTab.tsx';
 import { CustomTabContentPanel } from './CustomTabContentPanel.tsx';
 import { getAttachedTabModules, type AdminMenuId } from '../lib/modulePlacement.ts';
@@ -31,17 +33,23 @@ export type SalesToolsTab =
   | 'abandoned_carts'
   | 'stock_alerts'
   | 'wave_picking'
+  | 'shipping_labels'
   | 'online_visitors';
 
 interface Props {
   data: BootstrapData;
   externalTabId?: string | null;
   externalSubTabId?: string | null;
+  initialShippingOrderId?: number | null;
+  initialShippingWaveId?: number | null;
+  onClearShippingFilter?: () => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, type?: 'success' | 'error') => void;
   requestDelete: (req: DeleteRequest) => void;
   canWrite: boolean;
   canDelete: boolean;
+  canWriteOrders?: boolean;
+  canDeleteOrders?: boolean;
   roleName: string;
   onNavigateMenu: (menuId: AdminMenuId) => void;
 }
@@ -54,6 +62,7 @@ const NATIVE_SALES_TOOL_IDS = new Set<string>([
   'abandoned_carts',
   'stock_alerts',
   'wave_picking',
+  'shipping_labels',
   'online_visitors',
 ]);
 
@@ -61,11 +70,16 @@ export const SalesToolsMenuView: React.FC<Props> = ({
   data,
   externalTabId,
   externalSubTabId,
+  initialShippingOrderId,
+  initialShippingWaveId,
+  onClearShippingFilter,
   onRefresh,
   onToast,
   requestDelete,
   canWrite,
   canDelete,
+  canWriteOrders,
+  canDeleteOrders,
   roleName,
   onNavigateMenu,
 }) => {
@@ -122,6 +136,11 @@ export const SalesToolsMenuView: React.FC<Props> = ({
             id: 'wave_picking' as const,
             label: 'Préparation Chariot (Wave Picking)',
             icon: <PackageCheck className="w-3.5 h-3.5" />,
+          },
+          {
+            id: 'shipping_labels' as const,
+            label: 'Expéditions & Étiquettes',
+            icon: <PackagePlus className="w-3.5 h-3.5" />,
           },
           {
             id: 'online_visitors' as const,
@@ -265,8 +284,28 @@ export const SalesToolsMenuView: React.FC<Props> = ({
           onRefresh={onRefresh}
           onToast={onToast}
           requestDelete={requestDelete}
-          canWrite={canWrite}
-          canDelete={canDelete}
+          canWrite={canWriteOrders ?? canWrite}
+          canDelete={canDeleteOrders ?? canDelete}
+          onOpenShippingLabels={(waveId) => {
+            setSelectedTabId('shipping_labels');
+            onNavigateMenu(`sales_tools:shipping_labels` as AdminMenuId);
+            void onClearShippingFilter?.();
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('erp-open-shipping-wave', { detail: { waveId } }));
+            }
+          }}
+        />
+      ) : activeTabItem?.id === 'shipping_labels' ? (
+        <ShippingLabelsTab
+          data={data}
+          initialOrderId={initialShippingOrderId}
+          initialWaveId={initialShippingWaveId}
+          onClearExternalFilter={onClearShippingFilter}
+          onRefresh={onRefresh}
+          onToast={onToast}
+          requestDelete={requestDelete}
+          canWrite={canWriteOrders ?? canWrite}
+          canDelete={canDeleteOrders ?? canDelete}
         />
       ) : activeTabItem?.id === 'online_visitors' ? (
         <OnlineVisitorsTab

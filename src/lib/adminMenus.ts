@@ -132,7 +132,8 @@ export const DEFAULT_NATIVE_TABS_BY_MENU: Record<string, AdminCustomTabConfig[]>
     { id: 'abandoned_carts', label: 'Paniers abandonnés', order: 5, visible: true, isNative: true, subTabs: [] },
     { id: 'stock_alerts', label: 'Alertes retour en stock', order: 6, visible: true, isNative: true, subTabs: [] },
     { id: 'wave_picking', label: 'Préparation Chariot (Wave Picking)', order: 7, visible: true, isNative: true, subTabs: [] },
-    { id: 'online_visitors', label: 'Visiteurs en ligne', order: 8, visible: true, isNative: true, subTabs: [] },
+    { id: 'shipping_labels', label: 'Expéditions & Étiquettes', order: 8, visible: true, isNative: true, subTabs: [] },
+    { id: 'online_visitors', label: 'Visiteurs en ligne', order: 9, visible: true, isNative: true, subTabs: [] },
   ],
   sav: [
     { id: 'inbox', label: 'Boîte SAV unifiée', order: 1, visible: true, isNative: true, subTabs: [] },

@@ -95,6 +95,7 @@ interface OrdersViewProps {
   canWrite: boolean;
   canDelete: boolean;
   onNavigateMenu?: (menuId: string) => void;
+  onOpenShippingHubForOrder?: (orderId: number) => void;
 }
 
 const DEFAULT_BLOCKS: OrderLayoutBlock[] = [
@@ -214,6 +215,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   canWrite,
   canDelete,
   onNavigateMenu,
+  onOpenShippingHubForOrder,
 }) => {
   const [activeTab, setActiveTab] = useState<string>(externalTabId || 'orders_list');
   const [search, setSearch] = useState('');
@@ -390,6 +392,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         canWrite={canWrite}
         canDelete={canDelete}
         searchQuery={deferredSearch}
+        onOpenShippingHubForOrder={onOpenShippingHubForOrder}
       />
     );
   }
@@ -1084,7 +1087,19 @@ const OrderDetailView: React.FC<{
   canWrite: boolean;
   canDelete: boolean;
   searchQuery?: string;
-}> = ({ order, data, onBack, onRefresh, onToast, requestDelete, canWrite, canDelete, searchQuery = '' }) => {
+  onOpenShippingHubForOrder?: (orderId: number) => void;
+}> = ({
+  order,
+  data,
+  onBack,
+  onRefresh,
+  onToast,
+  requestDelete,
+  canWrite,
+  canDelete,
+  searchQuery = '',
+  onOpenShippingHubForOrder,
+}) => {
   const [newStatusId, setNewStatusId] = useState<number>(order.statusId || data.orderStatuses[0]?.id || 1);
   const [statusComment, setStatusComment] = useState('');
   const [sendEmail, setSendEmail] = useState<boolean>(
@@ -2371,14 +2386,26 @@ const OrderDetailView: React.FC<{
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowParcelLabelModal(true)}
-                className="px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold rounded-md inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Générer l’étiquette colis (10×15)
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenShippingHubForOrder && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenShippingHubForOrder(order.id)}
+                    className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-md inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Truck className="w-3.5 h-3.5" />
+                    Affranchir &amp; Étiquette Pro
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowParcelLabelModal(true)}
+                  className="px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold rounded-md inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Générer l’étiquette colis (10×15)
+                </button>
+              </div>
             </div>
             <div className="p-5 space-y-4">
 

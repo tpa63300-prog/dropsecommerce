@@ -2542,6 +2542,123 @@ export const visitorActivityLogs = pgTable('visitor_activity_logs', {
   index('idx_visitor_logs_customer').on(t.customerId),
 ]);
 
+// ============================================================================
+// EXPÉDITIONS, COLISAGE & AFFRANCHISSEMENT ÉTIQUETTES TRANSPORTEURS (NATIF)
+// ============================================================================
+export interface ShippingRecipientSnapshot {
+  firstName: string;
+  lastName: string;
+  company: string;
+  address1: string;
+  address2: string;
+  postalCode: string;
+  city: string;
+  countryIso: string;
+  phone: string;
+  email: string;
+}
+
+export interface ShippingCustomsData {
+  enabled: boolean;
+  category: 'merchandise' | 'gift' | 'documents' | 'commercial_sample' | 'returned_goods';
+  hsCode: string;
+  originCountryIso: string;
+  declaredValueEur: number;
+  contentsDescription: string;
+}
+
+export const shippingPackages = pgTable('shipping_packages', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  packageType: text('package_type').notNull().default('box'), // envelope | extra_flat | box | tube
+  carrierHint: text('carrier_hint').notNull().default('any'), // lettre_suivie | colissimo | chronopost | mondial_relay | any
+  maxLengthCm: doublePrecision('max_length_cm').notNull().default(24),
+  maxWidthCm: doublePrecision('max_width_cm').notNull().default(16),
+  maxHeightCm: doublePrecision('max_height_cm').notNull().default(3),
+  tareWeightGrams: integer('tare_weight_grams').notNull().default(25),
+  maxWeightKg: doublePrecision('max_weight_kg').notNull().default(2),
+  packagingCostHt: doublePrecision('packaging_cost_ht').notNull().default(0.35),
+  isLettreSuivieCompatible: boolean('is_lettre_suivie_compatible').notNull().default(false),
+  isDefault: boolean('is_default').notNull().default(false),
+  isActive: boolean('is_active').notNull().default(true),
+  sortOrder: integer('sort_order').notNull().default(10),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_shipping_packages_active_sort').on(t.isActive, t.sortOrder),
+]);
+
+export const shippingLabels = pgTable('shipping_labels', {
+  id: serial('id').primaryKey(),
+  labelNumber: text('label_number').notNull().unique(),
+  orderId: integer('order_id').references(() => orders.id, { onDelete: 'cascade' }).notNull(),
+  orderReference: text('order_reference').notNull(),
+  waveId: integer('wave_id').references(() => pickingWaves.id, { onDelete: 'set null' }),
+  provider: text('provider').notNull().default('native_sandbox'), // boxtal | sendcloud | packlink | laposte_okapi | montimbrenligne_csv | native_sandbox
+  serviceCode: text('service_code').notNull().default('colissimo_domicile'), // lettre_verte_suivie | lettre_plus_suivie | colissimo_domicile | colissimo_signature | colissimo_relais | chronopost_13 | chronopost_18 | chronopost_relais | mondial_relay
+  serviceName: text('service_name').notNull().default('Colissimo Domicile'),
+  carrierId: integer('carrier_id').references(() => carriers.id, { onDelete: 'set null' }),
+  carrierName: text('carrier_name').notNull().default('Colissimo'),
+  trackingNumber: text('tracking_number').notNull().default(''),
+  trackingUrl: text('tracking_url').notNull().default(''),
+  packageId: integer('package_id').references(() => shippingPackages.id, { onDelete: 'set null' }),
+  packageName: text('package_name').notNull().default(''),
+  weightKg: doublePrecision('weight_kg').notNull().default(0.5),
+  lengthCm: doublePrecision('length_cm').notNull().default(20),
+  widthCm: doublePrecision('width_cm').notNull().default(15),
+  heightCm: doublePrecision('height_cm').notNull().default(10),
+  parcelsCount: integer('parcels_count').notNull().default(1),
+  insuranceEur: doublePrecision('insurance_eur').notNull().default(0),
+  signatureRequired: boolean('signature_required').notNull().default(false),
+  isReturnLabel: boolean('is_return_label').notNull().default(false),
+  clientShippingPaidHt: doublePrecision('client_shipping_paid_ht').notNull().default(0),
+  clientShippingPaidTtc: doublePrecision('client_shipping_paid_ttc').notNull().default(0),
+  carrierCostHt: doublePrecision('carrier_cost_ht').notNull().default(0),
+  packagingCostHt: doublePrecision('packaging_cost_ht').notNull().default(0),
+  handlingMarginHt: doublePrecision('handling_margin_ht').notNull().default(0),
+  currency: text('currency').notNull().default('EUR'),
+  status: text('status').notNull().default('generated'), // generated | printed | manifested | in_transit | delivered | cancelled | awaiting_reimport
+  recipientSnapshot: jsonb('recipient_snapshot').$type<ShippingRecipientSnapshot>().notNull().default({
+    firstName: '',
+    lastName: '',
+    company: '',
+    address1: '',
+    address2: '',
+    postalCode: '',
+    city: '',
+    countryIso: 'FR',
+    phone: '',
+    email: '',
+  }),
+  pickupPointId: text('pickup_point_id').notNull().default(''),
+  pickupPointName: text('pickup_point_name').notNull().default(''),
+  customsData: jsonb('customs_data').$type<ShippingCustomsData>().notNull().default({
+    enabled: false,
+    category: 'merchandise',
+    hsCode: '',
+    originCountryIso: 'FR',
+    declaredValueEur: 0,
+    contentsDescription: '',
+  }),
+  labelFormat: text('label_format').notNull().default('10x15'), // 10x15 | a4_4up
+  externalShipmentId: text('external_shipment_id').notNull().default(''),
+  externalLabelUrl: text('external_label_url').notNull().default(''),
+  manifestBatchRef: text('manifest_batch_ref').notNull().default(''),
+  liveTrackingStatus: text('live_tracking_status').notNull().default(''),
+  liveTrackingCheckedAt: timestamp('live_tracking_checked_at'),
+  notes: text('notes').notNull().default(''),
+  printedAt: timestamp('printed_at'),
+  cancelledAt: timestamp('cancelled_at'),
+  createdBy: text('created_by').notNull().default('Magasinier'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_shipping_labels_order').on(t.orderId, t.createdAt),
+  index('idx_shipping_labels_status').on(t.status, t.createdAt),
+  index('idx_shipping_labels_tracking').on(t.trackingNumber),
+  index('idx_shipping_labels_provider').on(t.provider, t.serviceCode),
+]);
+
 // Relations
 export const productsRelations = relations(products, ({ one, many }) => ({
   category: one(categories, { fields: [products.categoryId], references: [categories.id] }),

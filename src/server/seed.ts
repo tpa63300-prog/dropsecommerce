@@ -2267,7 +2267,7 @@ async function backfillUpgrades(): Promise<void> {
           repoUrl: legacyCfg.repoUrl || '',
           branch: legacyCfg.branch || 'main',
           githubToken: legacyCfg.githubToken || '',
-          currentVersion: legacyCfg.currentVersion || '2.8.0',
+          currentVersion: legacyCfg.currentVersion || '2.9.0',
           autoBackupBeforeUpdate: legacyCfg.autoBackupBeforeUpdate !== false,
           autoApplyDetectedUpdates: true,
           showUpdateModalToEmployees: true,

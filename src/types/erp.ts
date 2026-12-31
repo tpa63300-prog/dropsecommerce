@@ -2474,6 +2474,121 @@ export interface AccountingFixedAsset {
   schedule?: DepreciationYearRow[];
 }
 
+export interface ShippingPackage {
+  id: number;
+  code: string;
+  name: string;
+  packageType: 'envelope' | 'extra_flat' | 'box' | 'tube';
+  carrierHint: 'lettre_suivie' | 'colissimo' | 'chronopost' | 'mondial_relay' | 'any';
+  maxLengthCm: number;
+  maxWidthCm: number;
+  maxHeightCm: number;
+  tareWeightGrams: number;
+  maxWeightKg: number;
+  packagingCostHt: number;
+  isLettreSuivieCompatible: boolean;
+  isDefault: boolean;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface ShippingLabelRecord {
+  id: number;
+  labelNumber: string;
+  orderId: number;
+  orderReference: string;
+  waveId: number | null;
+  provider: 'boxtal' | 'sendcloud' | 'packlink' | 'laposte_okapi' | 'montimbrenligne_csv' | 'native_sandbox';
+  serviceCode: string;
+  serviceName: string;
+  carrierId: number | null;
+  carrierName: string;
+  trackingNumber: string;
+  trackingUrl: string;
+  packageId: number | null;
+  packageName: string;
+  weightKg: number;
+  lengthCm: number;
+  widthCm: number;
+  heightCm: number;
+  parcelsCount: number;
+  insuranceEur: number;
+  signatureRequired: boolean;
+  isReturnLabel: boolean;
+  clientShippingPaidHt: number;
+  clientShippingPaidTtc: number;
+  carrierCostHt: number;
+  packagingCostHt: number;
+  handlingMarginHt: number;
+  currency: string;
+  status: 'generated' | 'printed' | 'manifested' | 'in_transit' | 'delivered' | 'cancelled' | 'awaiting_reimport';
+  recipientSnapshot: {
+    firstName: string;
+    lastName: string;
+    company: string;
+    address1: string;
+    address2: string;
+    postalCode: string;
+    city: string;
+    countryIso: string;
+    phone: string;
+    email: string;
+  };
+  pickupPointId: string;
+  pickupPointName: string;
+  customsData?: {
+    enabled: boolean;
+    category: 'merchandise' | 'gift' | 'documents' | 'commercial_sample' | 'returned_goods';
+    hsCode: string;
+    originCountryIso: string;
+    declaredValueEur: number;
+    contentsDescription: string;
+  };
+  labelFormat: '10x15' | 'a4_4up';
+  externalShipmentId: string;
+  externalLabelUrl: string;
+  manifestBatchRef: string;
+  liveTrackingStatus: string;
+  liveTrackingCheckedAt: string | null;
+  notes: string;
+  printedAt: string | null;
+  cancelledAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  itemsSummary?: Array<{ sku: string; name: string; quantity: number; depotLocation: string }>;
+}
+
+export interface ShippingHubSettings {
+  activeProvider: 'native_sandbox' | 'boxtal' | 'sendcloud' | 'packlink' | 'laposte_okapi';
+  environment: 'sandbox' | 'production';
+  defaultLabelFormat: '10x15' | 'a4_4up';
+  autoTargetOrderStatusId: number | null;
+  autoSendTrackingEmail: boolean;
+  autoOptimizeCheaperService: boolean;
+  allowDowngradeColissimoToLettreSuivie: boolean;
+  defaultHandlingMarkupEur: number;
+  defaultHandlingMarkupPct: number;
+  autoBookAccountingExpense: boolean;
+  senderOverrideEnabled: boolean;
+  senderName: string;
+  senderAddress: string;
+  senderPostalCode: string;
+  senderCity: string;
+  senderCountryIso: string;
+  senderPhone: string;
+  senderEmail: string;
+  boxtalLogin: string;
+  boxtalHasPassword: boolean;
+  boxtalHasApiKey: boolean;
+  sendcloudHasPublicKey: boolean;
+  sendcloudHasSecretKey: boolean;
+  packlinkHasApiKey: boolean;
+  laposteOkapiHasKey: boolean;
+  laposteContractNumber: string;
+}
+
 export function formatEur(amount: number): string {
   return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(amount || 0);
 }

@@ -183,7 +183,9 @@ export default function App() {
       secCandidate === 'ai' ||
       secCandidate === 'abandoned_carts' ||
       secCandidate === 'stock_alerts' ||
-      secCandidate === 'wave_picking'
+      secCandidate === 'wave_picking' ||
+      secCandidate === 'shipping_labels' ||
+      secCandidate === 'online_visitors'
     ) {
       return { section: 'sales_tools', orderId: null, catalogTab: secCandidate };
     }
@@ -247,6 +249,10 @@ export default function App() {
   } | null>(null);
   const clipHandledRef = useRef(false);
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(initialAdminUrl.orderId);
+  const [shippingTargetFilter, setShippingTargetFilter] = useState<{
+    orderId: number | null;
+    waveId: number | null;
+  }>({ orderId: null, waveId: null });
   const [editProductIdFromStorefront, setEditProductIdFromStorefront] = useState<number | null>(initialEditProductId);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
@@ -553,10 +559,20 @@ export default function App() {
     container.addEventListener('input', handleDirtyEvent, true);
     container.addEventListener('change', handleDirtyEvent, true);
     window.addEventListener('erp-admin-dirty', handleCustomDirty);
+    const handleOpenShippingWave = (ev: Event) => {
+      const waveId = Number((ev as CustomEvent<{ waveId?: number }>).detail?.waveId || 0);
+      if (waveId > 0) {
+        setShippingTargetFilter({ orderId: null, waveId });
+        setSidebarTabTarget({ menuId: 'sales_tools', tabId: 'shipping_labels', subTabId: null });
+        setSection('sales_tools');
+      }
+    };
+    window.addEventListener('erp-open-shipping-wave', handleOpenShippingWave);
     return () => {
       container.removeEventListener('input', handleDirtyEvent, true);
       container.removeEventListener('change', handleDirtyEvent, true);
       window.removeEventListener('erp-admin-dirty', handleCustomDirty);
+      window.removeEventListener('erp-open-shipping-wave', handleOpenShippingWave);
     };
   }, [storefrontMode, section, sectionResetKey, data !== null]);
 
@@ -1244,7 +1260,15 @@ export default function App() {
         setSection('sales_tools');
         return;
       }
-      if (target === 'promotions' || target === 'newsletter' || target === 'reviews' || target === 'ai') {
+      if (
+        target === 'promotions' ||
+        target === 'newsletter' ||
+        target === 'reviews' ||
+        target === 'ai' ||
+        target === 'wave_picking' ||
+        target === 'shipping_labels' ||
+        target === 'online_visitors'
+      ) {
         setSidebarTabTarget({
           menuId: 'sales_tools',
           tabId: target,
@@ -2448,6 +2472,16 @@ export default function App() {
                   canWrite={canWrite('orders')}
                   canDelete={canDelete('orders')}
                   onNavigateMenu={(menuId) => handleNavigate(menuId)}
+                  onOpenShippingHubForOrder={(orderId) => {
+                    setShippingTargetFilter({ orderId, waveId: null });
+                    setSidebarTabTarget({
+                      menuId: 'sales_tools',
+                      tabId: 'shipping_labels',
+                      subTabId: null,
+                      tabLabel: 'Expéditions & Étiquettes',
+                    });
+                    setSection('sales_tools');
+                  }}
                 />
               )}
               {section === 'customers' && (
@@ -2501,11 +2535,16 @@ export default function App() {
                   data={data}
                   externalTabId={sidebarTabTarget?.menuId === 'sales_tools' ? sidebarTabTarget.tabId : null}
                   externalSubTabId={sidebarTabTarget?.menuId === 'sales_tools' ? sidebarTabTarget.subTabId : null}
+                  initialShippingOrderId={shippingTargetFilter.orderId}
+                  initialShippingWaveId={shippingTargetFilter.waveId}
+                  onClearShippingFilter={() => setShippingTargetFilter({ orderId: null, waveId: null })}
                   onRefresh={loadBootstrap}
                   onToast={showToast}
                   requestDelete={setDeleteReq}
                   canWrite={canWrite('catalog')}
                   canDelete={canDelete('catalog')}
+                  canWriteOrders={canWrite('orders') || canWrite('catalog')}
+                  canDeleteOrders={canDelete('orders') || canDelete('catalog')}
                   roleName={emp?.roleName || 'Administrateur'}
                   onNavigateMenu={(menuId) => handleNavigate(menuId)}
                 />

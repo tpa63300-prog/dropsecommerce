@@ -72,6 +72,7 @@ interface Props {
   requestDelete: (req: DeleteRequest) => void;
   canWrite: boolean;
   canDelete: boolean;
+  onOpenShippingLabels?: (waveId: number) => void;
 }
 
 type WaveSubView = 'active' | 'create' | 'history';
@@ -130,6 +131,7 @@ export const WavePickingTab: React.FC<Props> = ({
   requestDelete,
   canWrite,
   canDelete,
+  onOpenShippingLabels,
 }) => {
   const [subView, setSubView] = useState<WaveSubView>('active');
   const [waves, setWaves] = useState<PickingWave[]>([]);
@@ -620,6 +622,16 @@ export const WavePickingTab: React.FC<Props> = ({
                       <Printer className="w-3.5 h-3.5" />
                       <span>Feuille de ramasse PDF</span>
                     </button>
+                    {onOpenShippingLabels && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenShippingLabels(activeWave.id)}
+                        className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <Truck className="w-3.5 h-3.5" />
+                        <span>Affranchir &amp; Étiquettes</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1142,6 +1154,15 @@ export const WavePickingTab: React.FC<Props> = ({
                     >
                       PDF
                     </button>
+                    {onOpenShippingLabels && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenShippingLabels(w.id)}
+                        className="text-emerald-700 hover:underline cursor-pointer font-semibold"
+                      >
+                        Étiquettes
+                      </button>
+                    )}
                     {canDelete && (
                       <button
                         type="button"
